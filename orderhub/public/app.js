@@ -1880,6 +1880,14 @@ function openBackfill() {
 }
 
 // ===================== 안 팔린 상품 정리 =====================
+// '쿠팡은' / '11번가는' (받침에 따라), 한글로 안 끝나면 '은(는)'
+function eunNeun(word) {
+  const w = String(word || '');
+  const code = w.charCodeAt(w.length - 1);
+  if (!(code >= 0xac00 && code <= 0xd7a3)) return `${w}은(는)`;
+  return `${w}${(code - 0xac00) % 28 ? '은' : '는'}`;
+}
+
 async function renderProducts() {
   setNav('sales');
   S.prod = S.prod || { months: 12, selected: new Set(), storeId: null, show: 'all' };
@@ -1938,9 +1946,37 @@ async function paintProducts(box) {
   const cov = r.coverage;
   const step1 = h('div', { class: 'card panel' }, h('h2', null, '① 판매 기록'));
   const slowBf = ['gmarket', 'auction'].includes(store.type);
+  const to6 = () => ((P.months = 6), (P.selected = new Set()), repaint());
+  // 지난 주문 불러오기 (마켓이 주는 기간까지만: 쿠팡은 최근 180일)
+  const bfDays = cov.limited ? Math.min(cov.needDays, cov.limited.days + 7) : cov.needDays;
+  const backfillBtn = (primary) =>
+    h(
+      'button',
+      {
+        class: `btn ${primary ? 'primary' : ''}`,
+        onclick: (e) =>
+          withBtn(e.currentTarget, async () => {
+            await api('POST', '/api/sales/backfill', { days: bfDays, storeId: r.storeId });
+            toast('지난 주문을 불러오기 시작했어요');
+            repaint();
+          }),
+      },
+      icon('download', 'sm'),
+      `지난 ${bfDays}일 주문 불러오기`
+    );
   if (bfRunning) append(step1, notice('info', h('b', null, `지난 ${bf.days}일 주문을 불러오는 중이에요. `), `${slowBf ? '주문조회가 5초에 1번만 돼서 30분쯤' : '몇 분'} 걸릴 수 있어요. 이 화면을 닫아도 계속 진행돼요.`));
   else if (cov.ok) append(step1, notice('ok', h('b', null, '충분해요. '), `${cov.from}부터 판매 기록이 있어요 (기준일 ${cov.cutoff}).`));
-  else {
+  else if (cov.limited && !cov.incomplete) {
+    append(
+      step1,
+      notice(
+        'warn',
+        h('b', null, `${eunNeun(c.label)} 지난 주문을 최근 ${cov.limited.days}일(약 6개월) 것만 알려줘요. `),
+        `그래서 지금은 ${periodLabel} 동안 팔렸는지 확인할 수 없어요. 오더허브가 주문을 계속 모으면 ${cov.limited.readyOn}부터 ${periodLabel} 기준도 쓸 수 있어요. 지금은 6개월 기준으로 보세요.`
+      ),
+      h('div', { class: 'btn-row', style: { marginTop: '8px' } }, h('button', { class: 'btn primary', onclick: to6 }, '6개월 기준으로 보기'), cov.canBackfill ? backfillBtn(false) : null)
+    );
+  } else {
     append(
       step1,
       cov.incomplete
@@ -1950,24 +1986,7 @@ async function paintProducts(box) {
             `판매 기록에 빠진 기간이 있을 수 있어서 다시 불러오기 전에는 정리할 수 없어요.${cov.incomplete.warnings.length ? ` (${cov.incomplete.warnings.join(' / ')})` : ''}`
           )
         : notice('warn', h('b', null, `판매 기록이 ${cov.from || '거의 없음'}부터만 있어요. `), `${periodLabel} 동안 팔렸는지 정확히 알려면 지난 주문을 먼저 불러와야 해요. 불러오기 전에는 판매중지·삭제를 할 수 없어요.`),
-      h(
-        'div',
-        { class: 'btn-row', style: { marginTop: '8px' } },
-        h(
-          'button',
-          {
-            class: 'btn primary',
-            onclick: (e) =>
-              withBtn(e.currentTarget, async () => {
-                await api('POST', '/api/sales/backfill', { days: cov.needDays, storeId: r.storeId });
-                toast('지난 주문을 불러오기 시작했어요');
-                repaint();
-              }),
-          },
-          icon('download', 'sm'),
-          `지난 ${cov.needDays}일 주문 불러오기`
-        )
-      ),
+      h('div', { class: 'btn-row', style: { marginTop: '8px' } }, backfillBtn(true)),
       slowBf ? h('p', { class: 'desc', style: { marginTop: '6px' } }, 'G마켓·옥션은 주문조회가 5초에 1번만 돼서 1년치를 불러오는 데 30분쯤 걸려요.') : null
     );
   }
@@ -2012,6 +2031,8 @@ async function paintProducts(box) {
   }
 
   // ③ 안 팔린 상품 (판매중지한 것 / 안 한 것 나눠 보기)
+  const bd = r.breakdown;
+  const n = (v) => Number(v || 0).toLocaleString('ko-KR');
   const all = r.candidates || [];
   const stopped = (p) => p.status === 'SUSPENSION' || !!p.suspended_at;
   const nStopped = all.filter(stopped).length;
@@ -2093,8 +2114,21 @@ async function paintProducts(box) {
     h(
       'p',
       { class: 'desc' },
-      `등록한 지 ${periodLabel}이 안 된 상품은 뺐어요${r.unknownReg ? ` (등록일을 알 수 없는 상품 ${r.unknownReg}개도 뺌)` : ''}. 골라서 ${[acts.suspend ? '판매중지(되돌릴 수 있음)' : '', acts.delete ? `${acts.delete}(되돌릴 수 없음)` : ''].filter(Boolean).join(' 또는 ')}를 하세요.`
+      `등록한 지 ${periodLabel}이 안 된 상품은 뺐어요. 골라서 ${[acts.suspend ? '판매중지(되돌릴 수 있음)' : '', acts.delete ? `${acts.delete}(되돌릴 수 없음)` : ''].filter(Boolean).join(' 또는 ')}를 하세요.`
     ),
+    // 왜 이만큼만 나왔는지: 등록 기간 안 됨 / 기간 안에 팔림 / 등록일 모름
+    bd && r.fetchedAt
+      ? h(
+          'div',
+          { class: 'prod-why' },
+          h('span', null, `상품 ${n(bd.total)}개 중`),
+          h('span', null, `등록 ${periodLabel} 안 됨 ${n(bd.recent)}개`),
+          h('span', null, `${periodLabel} 안에 팔림 ${n(bd.sold)}개`),
+          bd.unknownReg ? h('span', null, `등록일 모름 ${n(bd.unknownReg)}개`) : null,
+          h('b', null, `안 팔림 ${n(bd.unsold)}개`),
+          bd.oldestReg ? h('span', { class: 'muted' }, `가장 먼저 등록한 상품: ${fmtDT(bd.oldestReg, true).split(' ')[0]}`) : null
+        )
+      : null,
     r.guide ? notice('info', r.guide) : null,
     showPick,
     !r.fetchedAt ? h('div', { class: 'empty' }, '② 상품 목록을 먼저 불러와주세요.') : !all.length ? h('div', { class: 'empty' }, '안 팔린 상품이 없어요 👍') : null,
@@ -2104,7 +2138,16 @@ async function paintProducts(box) {
     list.length > shown.length ? h('div', { class: 'muted small' }, `처음 ${shown.length}개만 보여요 ([전체 선택]은 ${list.length}개 모두 선택)`) : null
   );
   paintBar();
-  box.replaceChildren(pick, period, step1, step2, jobBox, step3);
+  const step3Final = cov.limited
+    ? h(
+        'div',
+        { class: 'card panel' },
+        h('h2', null, `③ ${periodLabel} 동안 한 번도 안 팔린 상품`),
+        notice('info', `${eunNeun(c.label)} 판매 기록이 최근 ${cov.limited.days}일치뿐이라 ${periodLabel} 기준 목록은 아직 보여줄 수 없어요. 6개월 기준으로 보세요.`),
+        h('div', { class: 'btn-row', style: { marginTop: '8px' } }, h('button', { class: 'btn', onclick: to6 }, '6개월 기준으로 보기'))
+      )
+    : step3;
+  box.replaceChildren(pick, period, step1, step2, jobBox, step3Final);
   // 진행 중이면 2초마다 새로 고침
   if (busy) prodPoll = setTimeout(() => S.view === 'sales' && location.hash === '#/products' && paintProducts(box), 2000);
 }

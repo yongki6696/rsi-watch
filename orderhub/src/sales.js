@@ -3,6 +3,8 @@
 // 매출 = 취소·반품을 뺀 상품 결제금액 합계 (배송비는 따로), 날짜 = 결제일(KST) 기준
 const { safeJson, kstDate, HttpError } = require('./util');
 const { getAppSettings } = require('./settings');
+const { coverageStart } = require('./coverage');
+const { getConnector } = require('./connectors');
 const { cell, marketLabel } = require('./csv');
 
 const DAY_EXPR = "date(COALESCE(o.paid_at, o.ordered_at, o.created_at), '+9 hours')";
@@ -46,7 +48,13 @@ class SalesReport {
   // 이 날짜부터의 주문은 오더허브에 모두 있음 (첫 연결 때 불러온 기간 또는 지난 주문 불러오기)
   coverageFrom(store) {
     const state = safeJson(store.state, {});
-    if (state.coverageFrom) return state.coverageFrom;
+    if (state.coverageFrom) {
+      let connector = null;
+      try {
+        connector = getConnector(store.type);
+      } catch {}
+      return coverageStart(state, connector, store);
+    }
     const days = getAppSettings(this.db).initialDays || 7;
     return kstDate(new Date(Date.parse(store.created_at) - days * 86400000));
   }

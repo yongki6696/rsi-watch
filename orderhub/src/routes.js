@@ -304,6 +304,7 @@ function register(router, app) {
       fetchedAt: r.fetchedAt,
       total: r.total,
       unknownReg: r.unknownReg,
+      breakdown: r.breakdown,
       actions: products.actionsOf(r.connector),
       guide: r.connector.productGuide || '',
       candidates: r.candidates.map(({ extra, ...c }) => c),

@@ -307,6 +307,8 @@ ol.steps li { margin: 4px 0; }
 .prod-bar { position: sticky; top: calc(var(--top-h) + var(--safe-t) + 6px); }
 .prod-bar { gap: 6px; padding: 10px; }
 .prod-bar .btn { padding: 0 9px; font-size: 13px; }
+.prod-why { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 2px 0 8px; font-size: 13px; color: var(--text-2); }
+.prod-why b { color: var(--text); }
 .fail-list { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: var(--text-2); }
 .claim-why { display: grid; gap: 6px; margin-top: 10px; padding: 9px 11px; border-radius: 10px; background: var(--danger-soft, #fdecec); font-size: 13px; }
 .claim-sec .why-row + .why-row { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }

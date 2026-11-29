@@ -248,15 +248,19 @@ function resultForItems(items, r, defaultMessage) {
   };
 }
 
-// 지난 주문 불러오기: 모든 배송 단계를 7일씩 나눠 조회 (매출 집계용)
+// 쿠팡 발주서 API 는 최근 약 180일 주문만 준다 (그보다 오래된 기간은 오류 없이 0건)
+const ORDER_HISTORY_DAYS = 180;
+
+// 지난 주문 불러오기: 모든 배송 단계를 7일씩 나눠 조회 (매출 집계용) - 쿠팡이 주는 기간까지만
 async function backfill(ctx) {
+  const days = Math.min(ctx.backfillDays, ORDER_HISTORY_DAYS + 7);
   const state = { ...(ctx.state || {}) };
   const sheets = new Map();
   const warnings = [];
   let okStatuses = 0;
   for (const st of ['ACCEPT', 'INSTRUCT', 'DEPARTURE', 'DELIVERING', 'FINAL_DELIVERY', 'NONE_TRACKING']) {
     try {
-      for (const w of kstDateWindows(ctx.backfillDays, 7)) {
+      for (const w of kstDateWindows(days, 7)) {
         for (const s of await listSheets(ctx, state, st, w.from, w.to)) sheets.set(str(s.shipmentBoxId), s);
         await sleep(ctx.config.backfillGapMs ?? 150);
       }
@@ -279,6 +283,7 @@ const meta = {
   inquiries: true, // 상품 문의 + 고객센터 문의
   answerable: true, // 오더허브에서 답변 (답변자 = Wing 로그인 아이디)
   backfill: true,
+  orderHistoryDays: ORDER_HISTORY_DAYS, // 지난 주문은 최근 180일까지만 받을 수 있음
   sellerCenter: 'https://wing.coupang.com/',
   fields: [
     { key: 'vendorId', label: '업체코드 (Vendor ID)', placeholder: '예) A00012345', required: true },

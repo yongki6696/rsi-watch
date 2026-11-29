@@ -2,11 +2,12 @@
 // 안 팔린 상품 정리: 마켓 상품 목록 + 판매 기록 비교 → 판매중지 / 삭제
 const { getConnector } = require('./connectors');
 const { nowIso, safeJson, str, HttpError } = require('./util');
+const { coverageStart } = require('./coverage');
 
 const DAY = 86400000;
 const kstDay = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10);
-// 기간(개월) → 일수
-const PERIOD_DAYS = { 6: 183, 12: 365 };
+// 기간(개월) → 일수 (6개월은 쿠팡이 주는 지난 주문 기간 180일에 맞춤)
+const PERIOD_DAYS = { 6: 180, 12: 365 };
 const MONTHS = Object.keys(PERIOD_DAYS).map(Number);
 const DEFAULT_MONTHS = 12;
 const periodDays = (months) => PERIOD_DAYS[months] || PERIOD_DAYS[DEFAULT_MONTHS];
@@ -110,24 +111,36 @@ class ProductService {
   // 판매 기록이 그 기간을 다 덮는지 (모자라면 안 팔린 것처럼 보일 수 있어 정리 금지)
   coverage(store, months) {
     const state = safeJson(store.state, {}) || {};
+    let connector = null;
+    try {
+      connector = getConnector(store.type);
+    } catch {}
     const days = periodDays(months);
     const cutoff = kstDay(Date.now() - days * DAY);
-    const from = state.coverageFrom || null;
+    const from = coverageStart(state, connector, store);
+    // 마켓이 최근 N일 주문만 줌(쿠팡 180일): 그보다 긴 기준은 지난 주문을 불러와도 못 채움
+    const limitDays = connector?.orderHistoryDays || null;
+    const reachable = kstDay(Date.now() - Math.min(days + 7, limitDays || Infinity) * DAY);
     // 지난 주문 불러오기가 일부 실패했으면(마켓이 오래된 주문 일부를 안 줌 등) 다시 불러올 때까지 정리 금지
     const warn = state.coverageWarn || null;
     const oldest = this.db.get('SELECT MIN(COALESCE(paid_at, ordered_at, created_at)) AS t FROM orders WHERE store_id = ?', store.id)?.t || null;
     const oldestDay = oldest ? kstDay(Date.parse(oldest)) : null;
     // 판매 기록 시작일보다 한참 뒤에야 첫 주문이 있음: 새 스토어면 정상, 아니면 마켓이 오래된 주문을 안 줬을 수 있음
     const gap = !!(from && oldestDay && Date.parse(oldestDay) - Date.parse(from) > 45 * DAY);
+    const ok = !!from && from <= cutoff && !warn;
+    // 오더허브가 주문을 계속 모으면 이 기준을 쓸 수 있게 되는 날 (지금 불러올 수 있는 만큼 불러왔다고 치고)
+    const best = from && from < reachable ? from : reachable;
     return {
       from,
       cutoff,
       days,
-      ok: !!from && from <= cutoff && !warn,
+      ok,
       incomplete: warn ? { at: warn.at || null, warnings: warn.warnings || [] } : null,
       oldest: oldestDay,
       gap,
       needDays: days + 7,
+      canBackfill: !from || from > reachable, // 지난 주문 불러오기로 더 채울 수 있음
+      limited: !ok && limitDays && days > limitDays ? { days: limitDays, readyOn: kstDay(Date.parse(best) + days * DAY) } : null,
     };
   }
 
@@ -139,19 +152,29 @@ class ProductService {
     const all = this.products.list(store.id);
     const list = [];
     let unknownReg = 0;
+    let recent = 0;
+    let sold = 0;
+    let oldestReg = null;
     for (const p of all) {
       // 등록일을 모르면 새 상품일 수도 있어 뺌, 최근에 올린 상품도 아직 판단 이르니 제외
       if (!p.reg_at) {
         unknownReg++;
         continue;
       }
-      if (p.reg_at > cutoffIso) continue;
+      if (!oldestReg || p.reg_at < oldestReg) oldestReg = p.reg_at;
+      if (p.reg_at > cutoffIso) {
+        recent++;
+        continue;
+      }
       let lastAt = null;
       for (const k of p.match_keys) {
         const t = last.get(String(k));
         if (t && (!lastAt || t > lastAt)) lastAt = t;
       }
-      if (lastAt && lastAt >= cutoffIso) continue; // 기간 안에 팔림
+      if (lastAt && lastAt >= cutoffIso) {
+        sold++; // 기간 안에 팔림
+        continue;
+      }
       list.push({
         id: p.id,
         key: p.product_key,
@@ -168,7 +191,16 @@ class ProductService {
       });
     }
     const f = this.products.fetchedAt(store.id);
-    return { store, connector, candidates: list, total: all.length, unknownReg, fetchedAt: f?.t || null, coverage: this.coverage(store, months) };
+    return {
+      store,
+      connector,
+      candidates: list,
+      total: all.length,
+      unknownReg,
+      breakdown: { total: all.length, recent, sold, unknownReg, unsold: list.length, oldestReg },
+      fetchedAt: f?.t || null,
+      coverage: this.coverage(store, months),
+    };
   }
 
   // 화면에 보여줄 버튼 이름 (없으면 그 작업은 마켓 API 가 지원하지 않음)
@@ -262,7 +294,9 @@ class ProductService {
     if (!coverage.ok) {
       throw new HttpError(
         400,
-        coverage.incomplete
+        coverage.limited
+          ? `${connector.label}은(는) 마켓 API가 최근 ${coverage.limited.days}일 주문만 알려줘서 지금은 이 기간으로 정리할 수 없어요. 6개월로 바꿔서 해주세요`
+          : coverage.incomplete
           ? '지난 주문 불러오기가 일부 실패해서 판매 기록을 믿을 수 없어요. 지난 주문을 다시 불러와주세요'
           : `판매 기록이 ${coverage.from || '없음'}부터만 있어요. 지난 주문을 먼저 불러와야 안 팔린 상품을 정확히 고를 수 있어요`
       );

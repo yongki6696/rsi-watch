@@ -823,6 +823,9 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     assert.equal(r.total, 4);
     // 안 팔린 상품: 팔린 상품·새 상품 제외
     assert.deepEqual(r.candidates.map((c) => c.name).sort(), ['안 팔린 텀블러', '이미 판매중지한 상품']);
+    // 왜 빠졌는지 집계 (등록 1년 안 됨 / 1년 안에 팔림 / 등록일 모름 / 안 팔림) + 가장 먼저 등록한 상품
+    assert.deepEqual({ ...r.breakdown, oldestReg: undefined }, { total: 4, recent: 1, sold: 1, unknownReg: 0, unsold: 2, oldestReg: undefined });
+    assert.equal(r.breakdown.oldestReg, '2025-01-10T01:00:00.000Z');
     const tumbler = r.candidates.find((c) => c.name === '안 팔린 텀블러');
     assert.equal(tumbler.url, 'https://smartstore.naver.com/main/products/7700000002');
     assert.equal(tumbler.code, 'dmm123');
@@ -857,35 +860,59 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
       { sellerProductId: 5002, sellerProductName: '안 팔린 쿠팡 장갑', statusName: '승인완료', createdAt: '2025-02-01T10:00:00', productId: 307000002, items: [{ vendorItemId: 880001, name: 'M' }, { vendorItemId: 880002, name: 'L' }] },
       { sellerProductId: 5003, sellerProductName: '안 팔린 쿠팡 의자', statusName: '승인완료', createdAt: '2025-03-01T10:00:00', items: [{ vendorItemId: 880003, name: '카키' }] }
     );
+    const kst = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10);
+    const listBefore = mock.state.coupang.calls.list.length;
     await call('POST', '/api/sales/backfill', { days: 372, storeId: coupang.id });
     await waitBackfill();
+    // 쿠팡 발주서는 최근 약 180일까지만 주므로 불러오기도 187일까지만 (오래된 기간은 헛걸음)
+    const oldestAsked = mock.state.coupang.calls.list.slice(listBefore).map((c) => c.from).sort()[0];
+    assert.ok(oldestAsked >= kst(Date.now() - 188 * 86400000), `가장 오래된 조회 ${oldestAsked}`);
     await call('POST', '/api/products/fetch', { storeId: coupang.id });
     await waitJob();
     assert.ok(mock.state.coupang.calls.productList.length >= 2, 'nextToken 으로 다음 페이지');
     r = await call('GET', `/api/products?store=${coupang.id}`);
+    // 1년 기준: 판매 기록이 180일치뿐이라 '충분해요'가 아님 → 오더허브가 계속 모으면 되는 날 안내
+    assert.equal(r.coverage.ok, false);
+    assert.equal(r.coverage.limited.days, 180);
+    assert.equal(r.coverage.from, kst(Date.now() - 180 * 86400000));
+    assert.equal(r.coverage.limited.readyOn, kst(Date.parse(r.coverage.from) + 365 * 86400000));
+    await assert.rejects(call('POST', '/api/products/action', { storeId: coupang.id, action: 'suspend', ids: [1] }), /최근 180일 주문만/);
+    // 6개월(180일) 기준은 됨
+    r = await call('GET', `/api/products?store=${coupang.id}&months=6`);
     assert.equal(r.coverage.ok, true);
+    assert.equal(r.coverage.limited, null);
     assert.deepEqual(r.candidates.map((c) => c.name).sort(), ['안 팔린 쿠팡 의자', '안 팔린 쿠팡 장갑']);
     const gloves = r.candidates.find((c) => c.name === '안 팔린 쿠팡 장갑');
     assert.equal(gloves.url, 'https://www.coupang.com/vp/products/307000002');
     const chair = r.candidates.find((c) => c.name === '안 팔린 쿠팡 의자');
-    await call('POST', '/api/products/action', { storeId: coupang.id, action: 'suspend', ids: [chair.id] });
+    await call('POST', '/api/products/action', { storeId: coupang.id, action: 'suspend', ids: [chair.id], months: 6 });
     job = await waitJob();
     assert.equal(job.ok, 1);
     assert.deepEqual(mock.state.coupang.calls.itemStop, ['880003']);
-    await call('POST', '/api/products/action', { storeId: coupang.id, action: 'delete', ids: [gloves.id] });
+    await call('POST', '/api/products/action', { storeId: coupang.id, action: 'delete', ids: [gloves.id], months: 6 });
     job = await waitJob();
     assert.equal(job.ok, 1, JSON.stringify(job.failed));
     assert.deepEqual(mock.state.coupang.calls.itemStop.slice(1), ['880001', '880002'], '삭제 전에 옵션 전부 판매중지');
     assert.deepEqual(mock.state.coupang.calls.productDelete, ['5002']);
-    r = await call('GET', `/api/products?store=${coupang.id}`);
+    r = await call('GET', `/api/products?store=${coupang.id}&months=6`);
     assert.deepEqual(r.candidates.map((c) => c.name), ['안 팔린 쿠팡 의자']);
     // 쿠팡 목록엔 판매중지 여부가 안 나오니, 다시 불러와도 오더허브에서 판매중지한 기록은 남김
     await call('POST', '/api/products/fetch', { storeId: coupang.id });
     await waitJob();
-    r = await call('GET', `/api/products?store=${coupang.id}`);
+    r = await call('GET', `/api/products?store=${coupang.id}&months=6`);
     const chair2 = r.candidates.find((c) => c.name === '안 팔린 쿠팡 의자');
     assert.equal(chair2.status_label, '승인완료');
     assert.ok(chair2.suspended_at, '판매중지한 때');
+    // 1.10.0 에서 372일 불러와 판매 기록 시작일이 실제보다 길게 저장된 쿠팡 스토어도 바로잡아 보여줌
+    const cst = JSON.parse(app.db.get('SELECT state FROM stores WHERE id = ?', coupang.id).state);
+    delete cst.coverageCapped;
+    cst.coverageFrom = kst(Date.now() - 372 * 86400000);
+    app.db.run('UPDATE stores SET state = ? WHERE id = ?', JSON.stringify(cst), coupang.id);
+    r = await call('GET', `/api/products?store=${coupang.id}`);
+    assert.equal(r.coverage.from, kst(Date.parse(cst.backfilledAt) - 180 * 86400000));
+    assert.equal(r.coverage.ok, false);
+    const sales = await call('GET', `/api/sales?from=${kst(Date.now() - 30 * 86400000)}&to=${kst(Date.now())}`);
+    assert.equal(sales.stores.find((s) => s.id === coupang.id).coverageFrom, r.coverage.from, '매출 화면도 같은 시작일');
     // 지워진(꺼진) 스토어를 고르면 첫 스토어로
     r = await call('GET', '/api/products?store=99999');
     assert.equal(r.storeId, naver.id);

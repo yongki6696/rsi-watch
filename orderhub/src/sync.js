@@ -4,6 +4,7 @@ const { claimSummary } = require('./claims');
 const { detectPublicIp, cachedPublicIp } = require('./publicip');
 // 주문 자동 수집 스케줄러 (기본 5분 간격) + 신규주문/취소요청 알림
 const { getConnector } = require('./connectors');
+const { coverageStart } = require('./coverage');
 const { getAppSettings } = require('./settings');
 const { safeJson, nowIso, kstDate } = require('./util');
 const { CLAIM } = require('./orders');
@@ -241,8 +242,12 @@ class SyncEngine {
         newState.coverageFrom = kstDate(new Date(base - (getAppSettings(this.db).initialDays || 7) * 86400000));
       }
       if (backfillDays) {
-        const from = kstDate(new Date(Date.now() - backfillDays * 86400000));
+        // 마켓이 최근 N일 주문만 주면(쿠팡 약 180일) 그만큼만 채워진 것으로
+        const reach = Math.min(backfillDays, connector.orderHistoryDays || backfillDays);
+        const from = kstDate(new Date(Date.now() - reach * 86400000));
+        newState.coverageFrom = coverageStart(newState, connector, store); // 예전에 길게 저장된 시작일 바로잡기
         if (from < newState.coverageFrom) newState.coverageFrom = from;
+        if (connector.orderHistoryDays) newState.coverageCapped = true;
         newState.backfilledAt = ts;
         if (!ctx.state._syncedOnce) delete newState._syncedOnce; // 첫 수집은 평소 수집에서 (기존 문의 알림 방지 등)
         // 일부 실패: 판매 기록에 구멍이 있을 수 있음 → 같은 기간을 다시 문제없이 불러오면 지움
