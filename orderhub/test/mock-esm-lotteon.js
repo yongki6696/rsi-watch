@@ -21,14 +21,14 @@ function kstStamp(d = new Date()) {
 
 function createEsmLotteonState() {
   return {
-    esm: { orders: new Map(), qnas: [], tokenSeq: 0, calls: { list: [], check: [], ship: [], qna: [], answers: [] }, minIntervalMs: 0, lastCall: new Map(), rateLimited: 0 },
-    lotteon: { items: new Map(), qnas: [], sellerInquiries: [], calls: { orders: 0, progress: 0, inform: [], qna: [], sellerInquiry: [] } },
+    esm: { orders: new Map(), qnas: [], goods: [], tokenSeq: 0, calls: { list: [], check: [], ship: [], qna: [], answers: [], goodsSearch: [], sellStatus: [], goodsDelete: [] }, minIntervalMs: 0, lastCall: new Map(), rateLimited: 0 },
+    lotteon: { items: new Map(), qnas: [], sellerInquiries: [], products: [], calls: { orders: 0, progress: 0, inform: [], qna: [], sellerInquiry: [], productList: [], statusChange: [] } },
   };
 }
 
 // ---------- ESM ----------
 // site: 'G' | 'A', status: 1 결제완료 / 2 배송준비중 / 3 배송중
-function esmAddOrder(state, { orderNo, site = 'G', status = 1, name = '최지마', product = '무선 충전기', option = '화이트', qty = 1, price = 21000 }) {
+function esmAddOrder(state, { orderNo, site = 'G', status = 1, name = '최지마', product = '무선 충전기', option = '화이트', qty = 1, price = 21000, goodsNo = 'B123456789' }) {
   state.esm.orders.set(String(orderNo), {
     site,
     status,
@@ -36,7 +36,7 @@ function esmAddOrder(state, { orderNo, site = 'G', status = 1, name = '최지마
       OrderNo: Number(orderNo),
       PayNo: Number(orderNo) - 1000,
       GroupNo: 0,
-      GoodsNo: 'B123456789',
+      GoodsNo: goodsNo,
       GoodsName: product,
       ItemOptionSelectList: [{ OptionName: '색상', OptionValue: option }],
       SalePrice: price,
@@ -106,6 +106,66 @@ async function handleEsm(state, req, res, url) {
     if (o.status !== 1) return send(200, { ResultCode: 3000, Message: '주문확인 대상이 아닙니다' });
     o.status = 2;
     return send(200, { ResultCode: 0, Message: '성공', Data: { OrderNo: Number(m[1]) } });
+  }
+  // ---- 상품 ----
+  // goods: { goodsNo, name, created, code, sites: { gmkt: { no, sellerId, status('11'|'21'), price, stock } | null, iac: … } }
+  const siteKey = auth.site === 'G' ? 'gmkt' : 'iac';
+  if (url.pathname === '/item/v1/goods/search' && req.method === 'POST') {
+    state.esm.calls.goodsSearch.push({ site: auth.site, ...body });
+    const q = body.query || {};
+    if (!(body.pageIndex >= 1) || !(body.pageSize >= 1 && body.pageSize <= 500)) return send(200, { resultCode: 1000, message: 'pageIndex/pageSize 오류' });
+    if (!Array.isArray(q.siteId) || q.siteId[0] !== (auth.site === 'G' ? 2 : 1)) return send(200, { resultCode: 1000, message: 'siteId 오류' });
+    const all = state.esm.goods.filter((g) => g.sites[siteKey] && (!q.siteSellerId || q.siteSellerId.includes(g.sites[siteKey].sellerId)));
+    // 한 페이지 2개 (pageSize 무시하고 페이지 넘김 확인)
+    const page = all.slice((body.pageIndex - 1) * 2, body.pageIndex * 2);
+    return send(200, {
+      totalItems: all.length,
+      pageIndex: body.pageIndex,
+      pageSize: 2,
+      items: page.map((g, i) => ({
+        no: i + 1,
+        goodsNo: String(g.goodsNo),
+        siteGoodsNo: { gmkt: g.sites.gmkt?.no || null, iac: g.sites.iac?.no || null },
+        siteSellerId: { gmkt: g.sites.gmkt?.sellerId || null, iac: g.sites.iac?.sellerId || null },
+        sellStatus: { gmkt: g.sites.gmkt?.status || null, iac: g.sites.iac?.status || null },
+        price: { gmkt: g.sites.gmkt?.price || 0, iac: g.sites.iac?.price || 0 },
+        managedCode: g.code || '',
+        goodsName: g.name,
+        createdDate: g.created,
+      })),
+    });
+  }
+  let gm;
+  if ((gm = url.pathname.match(/^\/item\/v1\/goods\/(\d+)\/sell-status$/))) {
+    const g = state.esm.goods.find((x) => String(x.goodsNo) === gm[1]);
+    if (!g) return send(200, { resultCode: 1000, message: '해당 판매자의 상품이 아닙니다.' });
+    const val = (f) => ({ gmkt: g.sites.gmkt ? f(g.sites.gmkt) : 0, iac: g.sites.iac ? f(g.sites.iac) : 0 });
+    if (req.method === 'GET') {
+      return send(200, { IsSell: { gmkt: g.sites.gmkt?.status === '11', iac: g.sites.iac?.status === '11' }, itemBasicInfo: { Price: val((s) => s.price), Stock: val((s) => s.stock), SellingPeriod: val(() => 20271231) } });
+    }
+    if (req.method === 'PUT') {
+      state.esm.calls.sellStatus.push({ goodsNo: gm[1], site: auth.site, ...body });
+      const isSell = body.isSell || {};
+      if (typeof isSell.gmkt !== 'boolean' || typeof isSell.iac !== 'boolean') return send(200, { resultCode: 1000, message: 'isSell 은 필수입니다' });
+      // 판매중으로 두는 사이트가 있으면 가격·재고·기간 필수 (0원 불가)
+      for (const k of ['gmkt', 'iac']) {
+        if (isSell[k] && g.sites[k]) {
+          const info = body.itemBasicInfo || {};
+          if (!(info.price?.[k] > 0) || !(info.stock?.[k] > 0) || info.sellingPeriod?.[k] === undefined) return send(200, { resultCode: 1000, message: `[InvalidApiRequestEx][${k.toUpperCase()}]0원 금액은 입력하실 수 없습니다.` });
+        }
+      }
+      for (const k of ['gmkt', 'iac']) if (g.sites[k]) g.sites[k].status = isSell[k] ? '11' : '21';
+      return send(200, { goodsNo: g.goodsNo, resultCode: 0, message: null });
+    }
+  }
+  if ((gm = url.pathname.match(/^\/item\/v1\/goods\/(\d+)$/)) && req.method === 'DELETE') {
+    state.esm.calls.goodsDelete.push(gm[1]);
+    const i = state.esm.goods.findIndex((x) => String(x.goodsNo) === gm[1]);
+    if (i < 0) return send(200, { resultCode: 1000, message: '상품이 없습니다.' });
+    const g = state.esm.goods[i];
+    if (['gmkt', 'iac'].some((k) => g.sites[k] && g.sites[k].status === '11')) return send(200, { resultCode: 1000, message: '상품삭제는 요청된 모든 상품이 [판매중지] 상태일 경우에만 가능합니다.' });
+    state.esm.goods.splice(i, 1);
+    return send(200, { goodsNo: g.goodsNo, resultCode: 0, message: null });
   }
   if (url.pathname === '/shipping/v1/Delivery/ShippingInfo' && req.method === 'POST') {
     state.esm.calls.ship.push(raw);
@@ -303,6 +363,35 @@ async function handleLotteon(state, req, res, url) {
     if (to - from > 7 * 86400000) return send(200, { returnCode: '2003', message: '조회기간은 7일을 초과할 수 없습니다.' });
     const all = state.lotteon.qnas.filter((q) => stampToDate(q.regDttm) >= from && stampToDate(q.regDttm) <= to && (body.qnaStatCd === 'ALL' || q.qnaStatCd === body.qnaStatCd));
     return send(200, { returnCode: '0000', message: '정상', data: all.slice((body.pageNo - 1) * body.rowsPerPage, body.pageNo * body.rowsPerPage) });
+  }
+  // 상품 목록: 등록일 기간(14자리) 필수, rowsPerPage 최대 100 (2개씩 끊어서 페이지 넘김 확인), 목록엔 등록일 없음
+  if (url.pathname === '/v1/openapi/product/v1/product/list' && req.method === 'POST') {
+    state.lotteon.calls.productList.push(body);
+    if (!trOk) return trFail();
+    if (!stamp(body.regStrtDttm) || !stamp(body.regEndDttm) || !(body.pageNo >= 1) || !(body.rowsPerPage >= 1 && body.rowsPerPage <= 100)) return send(200, { returnCode: '9000', message: 'INVALID_INPUT' });
+    const from = stampToDate(body.regStrtDttm);
+    const to = stampToDate(body.regEndDttm);
+    if (to - from > 366 * 86400000) return send(200, { returnCode: '2003', message: '조회기간은 1년을 초과할 수 없습니다.' });
+    const all = state.lotteon.products.filter((x) => stampToDate(x.regDttm) >= from && stampToDate(x.regDttm) <= to);
+    if (!all.length) return send(200, { returnCode: '9999', message: '조회된 데이터가 없습니다.' });
+    const page = all.slice((body.pageNo - 1) * 2, body.pageNo * 2).map(({ regDttm, ...x }) => x);
+    return send(200, { returnCode: '0000', message: '정상', dataCount: all.length, data: page });
+  }
+  // 판매상태 변경: spdLst[{ trGrpCd, trNo, spdNo, slStatCd }]
+  if (url.pathname === '/v1/openapi/product/v1/product/status/change' && req.method === 'POST') {
+    state.lotteon.calls.statusChange.push(body);
+    const lst = Array.isArray(body.spdLst) ? body.spdLst : [];
+    if (!lst.length) return send(200, { returnCode: '9000', message: 'spdLst 필수' });
+    const data = lst.map((x) => {
+      if (x.trGrpCd !== 'SR' || x.trNo !== LOTTEON.trNo) return { spdNo: x.spdNo, resultCode: '9001', resultMessage: '거래처번호 불일치' };
+      if (!['SALE', 'SOUT', 'STP', 'END'].includes(x.slStatCd)) return { spdNo: x.spdNo, resultCode: '9000', resultMessage: '판매상태 코드 오류' };
+      const pd = state.lotteon.products.find((y) => y.spdNo === x.spdNo);
+      if (!pd) return { spdNo: x.spdNo, resultCode: '9000', resultMessage: '상품이 존재하지 않습니다' };
+      if (pd.slStatCd === 'END') return { spdNo: x.spdNo, resultCode: '9000', resultMessage: '판매종료된 상품은 변경할 수 없습니다' };
+      pd.slStatCd = x.slStatCd;
+      return { spdNo: x.spdNo, resultCode: '0000', resultMessage: '정상' };
+    });
+    return send(200, { returnCode: '0000', message: '정상', data });
   }
   // 판매자 문의 (apiNo 179): 거래처번호 불필요, 접수일(yyyymmdd) / 없으면 '조회된 데이터가 없습니다' 오류 / deny 면 403
   if (url.pathname === '/v1/openapi/customer/v1/getSellerInquiryList' && req.method === 'POST') {

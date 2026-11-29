@@ -74,7 +74,7 @@ function createState() {
   return {
     naver: { tokens: new Set(), orders: new Map(), changes: [], inquiries: [], qnas: [], products: [], failInquiries: false, calls: { confirm: [], dispatch: [], token: 0, answers: [], qnaAnswers: [], claimApprove: [], productSearch: [], productStatus: [], productDelete: [] } },
     coupang: { sheets: new Map(), inquiries: [], callCenter: [], returns: [], products: [], calls: { ack: [], invoices: [], list: [], single: [], inquiries: [], callCenter: [], replies: [], returnLists: [], returnActions: [], productList: [], itemStop: [], productDelete: [] }, rejectAuth: false },
-    eleven: { orders: new Map(), cancelReq: [], canceled: [], qnas: [], returns: [], calls: { pack: [], deliver: [], qna: [], answers: [], returns: [] } },
+    eleven: { orders: new Map(), cancelReq: [], canceled: [], qnas: [], returns: [], products: [], calls: { pack: [], deliver: [], qna: [], answers: [], returns: [], productList: [], stopDisplay: [] } },
     telegram: { messages: [] },
     ntfy: { messages: [] },
   };
@@ -520,8 +520,8 @@ async function handleCoupang(state, req, res, url) {
 }
 
 // ---------------- 11번가 ----------------
-function elevenAddOrder(state, { ordNo, ordPrdSeq = '1', dlvNo, state: st = 'NEW', qty = 1, amount = 25000 }) {
-  state.eleven.orders.set(`${ordNo}-${ordPrdSeq}`, { ordNo, ordPrdSeq, dlvNo, st, qty, amount, addPrdYn: 'N', addPrdNo: '' });
+function elevenAddOrder(state, { ordNo, ordPrdSeq = '1', dlvNo, state: st = 'NEW', qty = 1, amount = 25000, prdNo = '' }) {
+  state.eleven.orders.set(`${ordNo}-${ordPrdSeq}`, { ordNo, ordPrdSeq, dlvNo, st, qty, amount, addPrdYn: 'N', addPrdNo: '', prdNo });
 }
 
 function elevenXml(orders, { minimal = false, noDlvNo = false } = {}) {
@@ -539,6 +539,7 @@ function elevenXml(orders, { minimal = false, noDlvNo = false } = {}) {
       field('ordNo', o.ordNo),
       field('ordPrdSeq', o.ordPrdSeq),
       noDlvNo ? Buffer.alloc(0) : field('dlvNo', o.dlvNo),
+      o.prdNo ? field('prdNo', o.prdNo) : Buffer.alloc(0),
       field('prdNm', '무선 마우스'),
       field('slctPrdOptNm', 'Black'),
       field('ordQty', o.qty),
@@ -580,6 +581,7 @@ function handleEleven(state, req, res, url) {
     if (!isRange(p[2], p[3])) return result('-1', 'bad range');
     const t = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12));
     if (t(p[3]) - t(p[2]) > 7 * 86400000) return result('-1', '조회기간은 최대 7일입니다');
+    if (state.eleven.failList === p[1]) return result('-1', '일시적인 시스템 오류입니다');
     (state.eleven.calls.lists ||= []).push({ name: p[1], start: p[2], end: p[3] });
     return sendXml(200, elevenXml(orders.filter((o) => o.st === LIST[p[1]]), { minimal: p[1] === 'shipping', noDlvNo: p[1] === 'completed' }));
   }
@@ -615,6 +617,37 @@ function handleEleven(state, req, res, url) {
     if (!targets.length) return result('-1', 'not packaging');
     targets.forEach((o) => (o.st = 'SHIPPED'));
     return result('0', 'ok');
+  }
+  // 다중 상품 조회: POST, EUC-KR XML <SearchProduct> (limit 필수, selStatCd, start 순번부터 limit 개)
+  if (p[0] === 'prodmarketservice' && p[1] === 'prodmarket' && p.length === 2 && req.method === 'POST') {
+    return readRaw(req).then((buf) => {
+      const xml = new TextDecoder('euc-kr').decode(buf);
+      const tag = (k) => (xml.match(new RegExp(`<${k}>([^<]*)</${k}>`)) || [])[1];
+      state.eleven.calls.productList.push({ selStatCd: tag('selStatCd'), limit: tag('limit'), start: tag('start'), end: tag('end') });
+      if (!/^<\?xml[^>]*encoding="euc-kr"/i.test(xml) || !/<SearchProduct>/.test(xml) || !tag('limit')) return result('-1', 'bad request');
+      const all = state.eleven.products.filter((x) => !tag('selStatCd') || x.selStatCd === tag('selStatCd'));
+      if (!all.length) return sendXml(200, Buffer.concat([Buffer.from('<?xml version="1.0" encoding="euc-kr"?><ns2:products xmlns:ns2="http://skt.tmall.business.openapi.spring.service.client.domain/"><ns2:result_code>-1</ns2:result_code><ns2:result_text>'), eucKr('조회된 데이터가 없습니다'), Buffer.from('</ns2:result_text></ns2:products>')]));
+      const start = Number(tag('start') || 1);
+      const page = all.slice(start - 1, start - 1 + Number(tag('limit')));
+      const parts = [Buffer.from('<?xml version="1.0" encoding="euc-kr"?><ns2:products xmlns:ns2="http://skt.tmall.business.openapi.spring.service.client.domain/">')];
+      for (const x of page) {
+        parts.push(Buffer.from('<ns2:product>'));
+        for (const [k, v] of Object.entries(x)) parts.push(Buffer.from(`<${k}>`), eucKr(v), Buffer.from(`</${k}>`));
+        parts.push(Buffer.from('</ns2:product>'));
+      }
+      parts.push(Buffer.from('</ns2:products>'));
+      return sendXml(200, Buffer.concat(parts));
+    });
+  }
+  // 전시중지(판매중지): PUT → <ClientMessage> resultCode 200
+  if (p[0] === 'prodstatservice' && p[1] === 'stat' && p[2] === 'stopdisplay' && p.length === 4 && req.method === 'PUT') {
+    state.eleven.calls.stopDisplay.push(p[3]);
+    const x = state.eleven.products.find((y) => y.prdNo === p[3]);
+    const reply = (code, msg) => sendXml(200, Buffer.concat([Buffer.from(`<?xml version="1.0" encoding="euc-kr"?><ClientMessage><productNo>${p[3]}</productNo><resultCode>${code}</resultCode><message>`), eucKr(msg), Buffer.from('</message></ClientMessage>')]));
+    if (!x) return reply(500, '상품이 존재하지 않습니다');
+    x.selStatCd = '105';
+    x.selStatNm = '전시중지';
+    return reply(200, '전시중지 처리되었습니다');
   }
   // 상품 Q&A 답변: PUT, EUC-KR XML <ProductQna><answerCont>…</answerCont></ProductQna> → <ClientMessage> resultCode 200
   if (p[0] === 'prodqnaservices' && p[1] === 'prodqnaanswer' && p.length === 4 && req.method === 'PUT') {

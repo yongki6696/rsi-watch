@@ -1,6 +1,7 @@
 'use strict';
 // REST API
 const { listConnectors, getConnector } = require('./connectors');
+const { MONTHS: PRODUCT_MONTHS, DEFAULT_MONTHS } = require('./products');
 const { COURIERS, trackingUrl } = require('./couriers');
 const { getAppSettings, updateAppSettings } = require('./settings');
 const { ordersToCsv } = require('./csv');
@@ -265,7 +266,7 @@ function register(router, app) {
     const storeId = req.body?.storeId ? Number(req.body.storeId) : null;
     const st = storeId ? db.get('SELECT id, type FROM stores WHERE id = ?', storeId) : null;
     if (storeId && !st) throw new HttpError(404, '스토어를 찾을 수 없습니다');
-    // 스마트스토어·쿠팡은 한 스토어씩 최대 186일(약 6개월)까지 (안 팔린 상품 정리용)
+    // 한 스토어씩 고르면 마켓별 최대 기간까지 (안 팔린 상품 정리용 1년치: 372일)
     let max = 31;
     try {
       if (st) max = Math.max(31, getConnector(st.type).backfillMaxDays || 31);
@@ -289,7 +290,7 @@ function register(router, app) {
           return false;
         }
       });
-    const months = [3, 6].includes(Number(req.query.months)) ? Number(req.query.months) : 6;
+    const months = PRODUCT_MONTHS.includes(Number(req.query.months)) ? Number(req.query.months) : DEFAULT_MONTHS;
     // 고른 스토어가 지워졌거나 꺼졌으면 첫 스토어로
     const want = Number(req.query.store);
     const storeId = supported.some((s) => s.id === want) ? want : supported[0]?.id || null;
@@ -302,14 +303,17 @@ function register(router, app) {
       coverage: r.coverage,
       fetchedAt: r.fetchedAt,
       total: r.total,
-      candidates: r.candidates,
+      unknownReg: r.unknownReg,
+      actions: products.actionsOf(r.connector),
+      guide: r.connector.productGuide || '',
+      candidates: r.candidates.map(({ extra, ...c }) => c),
       job: products.jobView(),
     };
   });
   router.get('/api/products/job', () => ({ job: products.jobView() }));
   router.post('/api/products/fetch', (req) => ({ job: products.startFetch(Number(req.body?.storeId)) }));
   router.post('/api/products/action', (req) => {
-    const months = [3, 6].includes(Number(req.body?.months)) ? Number(req.body.months) : 6;
+    const months = PRODUCT_MONTHS.includes(Number(req.body?.months)) ? Number(req.body.months) : DEFAULT_MONTHS;
     return { job: products.startAction(Number(req.body?.storeId), str(req.body?.action), req.body?.ids, months) };
   });
 

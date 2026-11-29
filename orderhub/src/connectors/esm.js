@@ -28,6 +28,9 @@ const STATUS = {
 
 const lastOrderCall = new Map(); // "G:sellerId" -> ms
 
+// 상품 판매상태: 11 판매중 · 21 판매중지 · 22 직권중지 · 31 SKU 품절 · 01 등록대기
+const SELL_STATUS = { 11: ['SALE', '판매중'], 21: ['SUSPENSION', '판매중지'], 22: ['PROHIBITION', '직권중지'], 31: ['OUTOFSTOCK', '품절'], '01': ['WAIT', '등록대기'] };
+
 function b64url(text) {
   return Buffer.from(text).toString('base64url');
 }
@@ -225,6 +228,114 @@ function makeConnector(type) {
     return { groups: [...groups.values()], state, warnings };
   }
 
+  // ---------- 상품 (안 팔린 상품 정리) ----------
+  // 목록: POST /item/v1/goods/search (분당 20회 제한 → 3.2초 간격, 한 번에 500개). 상품 단위는 마스터번호(goodsNo)
+  // 판매중지: PUT /item/v1/goods/{마스터번호}/sell-status (이 사이트만 isSell=false, 다른 사이트는 그대로)
+  // 삭제: DELETE /item/v1/goods/{마스터번호} - G마켓·옥션 동시 등록 상품은 둘 다 지워지고, 둘 다 판매중지 상태여야 함
+  const siteKey = site.code === 'G' ? 'gmkt' : 'iac';
+  const otherSite = site.code === 'G' ? SITES.auction : SITES.gmarket;
+  const otherKey = site.code === 'G' ? 'iac' : 'gmkt';
+
+  async function searchGoods(ctx, body) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await api(ctx, 'POST', '/item/v1/goods/search', body);
+      } catch (e) {
+        // 분당 20회를 넘으면 1분 쉬었다가 다시
+        if (attempt < 2 && /1분에\s*\d+회|분당/.test(e.message)) {
+          await sleep(ctx.config.esmProductGapMs === 0 ? 0 : 61000);
+          continue;
+        }
+        throw e;
+      }
+    }
+  }
+
+  async function fetchProducts(ctx, { onProgress } = {}) {
+    const c = creds(ctx);
+    const out = [];
+    const seen = new Set();
+    let got = 0;
+    for (let page = 1; page <= 400; page++) {
+      if (page > 1) await sleep(ctx.config.esmProductGapMs ?? 3200);
+      const r = await searchGoods(ctx, { query: { siteId: [site.siteType], siteSellerId: [c.sellerId] }, pageIndex: page, pageSize: 500, sortField: 0, sortOrder: 0 });
+      const items = findArray(r, ['items', 'Items']);
+      got += items.length;
+      for (const it of items) {
+        const goodsNo = str(it.goodsNo);
+        const siteNo = str(it.siteGoodsNo?.[siteKey]);
+        if (!goodsNo || !siteNo || seen.has(goodsNo)) continue;
+        seen.add(goodsNo);
+        const code = str(it.sellStatus?.[siteKey]);
+        const [status, label] = SELL_STATUS[code] || [code, code || '-'];
+        const otherNo = str(it.siteGoodsNo?.[otherKey]);
+        out.push({
+          key: goodsNo,
+          name: str(it.goodsName),
+          status,
+          statusLabel: label,
+          code: str(it.managedCode),
+          regAt: toIso(it.createdDate),
+          matchKeys: [goodsNo, siteNo],
+          extra: {
+            siteGoodsNo: siteNo,
+            price: toInt(it.price?.[siteKey]),
+            other: otherNo ? { siteGoodsNo: otherNo, sellerId: str(it.siteSellerId?.[otherKey]), status: str(it.sellStatus?.[otherKey]), label: otherSite.label } : null,
+          },
+        });
+      }
+      const total = toInt(r?.totalItems, 0);
+      onProgress?.(out.length, total);
+      if (!items.length || (total ? got >= total : items.length < 500)) break;
+    }
+    return out;
+  }
+
+  // 지금 판매상태·가격·재고 (판매중인 다른 사이트는 이 값을 그대로 다시 보내야 함)
+  async function sellStatus(ctx, goodsNo) {
+    const r = (await api(ctx, 'GET', `/item/v1/goods/${encodeURIComponent(goodsNo)}/sell-status`)) || {};
+    const get = (o, k) => (o ? (o[k] ?? o[k.charAt(0).toUpperCase() + k.slice(1)]) : undefined);
+    const isSell = get(r, 'isSell') || {};
+    const info = get(r, 'itemBasicInfo') || {};
+    const price = get(info, 'price') || {};
+    const stock = get(info, 'stock') || {};
+    const both = (o, fn) => ({ gmkt: fn(get(o, 'gmkt')), iac: fn(get(o, 'iac')) });
+    return { isSell: both(isSell, (v) => v === true), price: both(price, (v) => toInt(v, 0)), stock: both(stock, (v) => toInt(v, 0)) };
+  }
+
+  // sites: 판매중지할 사이트 ('gmkt' / 'iac')
+  async function stopSelling(ctx, goodsNo, sites) {
+    const cur = await sellStatus(ctx, goodsNo);
+    if (sites.every((s) => !cur.isSell[s])) return; // 이미 판매중지
+    const isSell = { ...cur.isSell };
+    for (const s of sites) isSell[s] = false;
+    const body = { isSell };
+    // 다른 사이트가 계속 판매중이면 가격·재고·판매기간(0 = 기존 유지)을 함께 보내야 함
+    if (isSell.gmkt || isSell.iac) body.itemBasicInfo = { price: cur.price, stock: cur.stock, sellingPeriod: { gmkt: 0, iac: 0 } };
+    await api(ctx, 'PUT', `/item/v1/goods/${encodeURIComponent(goodsNo)}/sell-status`, body);
+  }
+
+  async function productAction(ctx, products, action) {
+    const ok = [];
+    const failed = [];
+    for (const p of products) {
+      try {
+        if (action === 'suspend') await stopSelling(ctx, p.key, [siteKey]);
+        else {
+          // 다른 사이트에도 등록된 상품은 오더허브가 다른 사이트 판매 기록까지 확인한 경우(both)에만
+          if (p.extra?.other && !p.both) throw new Error(`${otherSite.label}에도 같이 등록된 상품이라 삭제하지 않았어요`);
+          await stopSelling(ctx, p.key, p.both ? ['gmkt', 'iac'] : [siteKey]);
+          await api(ctx, 'DELETE', `/item/v1/goods/${encodeURIComponent(p.key)}`);
+        }
+        ok.push(p.key);
+      } catch (e) {
+        if (e.network) throw e;
+        failed.push({ key: p.key, message: e.message });
+      }
+    }
+    return { ok, failed };
+  }
+
   // 판매자 문의(게시판) 한 건 → 오더허브 문의 (실제 응답은 camelCase, 문서 표기 PascalCase 도 받음)
   function normalizeQna(q, qnaType) {
     const no = str(pick(q, ['messageNo', 'MessageNo']));
@@ -343,6 +454,9 @@ function makeConnector(type) {
     inquiries: true, // 판매자 문의
     answerable: true, // 오더허브에서 답변 (처리완료로 등록)
     backfill: true,
+    backfillMaxDays: 372,
+    linkedType: type === 'gmarket' ? 'auction' : 'gmarket', // 한 상품을 두 사이트에 같이 올릴 수 있음
+    productGuide: `G마켓·옥션은 판매중지 상태로 1개월이 지나면 ESM이 상품을 자동으로 삭제해요 (최근 3년 안에 상품평이 있는 상품은 제외). 판매중지는 ${site.label}에서만 멈춰요. ${otherSite.label}에도 같이 등록된 상품은 삭제하면 ${otherSite.label} 상품도 지워져서, 오더허브에 연결된 ${otherSite.label} 스토어에서도 안 팔린 경우에만 삭제해요.`,
     sellerCenter: 'https://www.esmplus.com/',
     fields: [
       { key: 'masterId', label: 'ESM+ 마스터 ID', placeholder: 'ESM PLUS 로그인 마스터 ID', required: true },
@@ -351,7 +465,7 @@ function makeConnector(type) {
     ],
     guide: [
       'G마켓·옥션은 ESM Trading API를 씁니다. ESM API 센터(etapi.gmarket.com)의 [API 시작하기]에서 이용 신청을 합니다.',
-      '신청 시 ESM+ 마스터 ID, 사용할 API(주문·배송), 호출 IP(아래 표시된 이 서버 IP)를 제출하면 검토 후 Secret Key를 받습니다.',
+      '신청 시 ESM+ 마스터 ID, 사용할 API(주문·배송, 문의 답변은 CS, 안 팔린 상품 정리는 상품 관리), 호출 IP(아래 표시된 이 서버 IP)를 제출하면 검토 후 Secret Key를 받습니다.',
       `${site.label} 판매자 ID와 함께 아래에 입력하고 [연결 테스트]를 누릅니다. (G마켓·옥션을 모두 쓰면 스토어를 각각 연결하세요. 같은 Secret Key를 써도 됩니다)`,
       '주문조회는 마켓 정책상 5초에 1번만 가능해서, 수집할 때 자동으로 간격을 두고 조회합니다.',
       '베타 연동입니다. 처음 며칠은 ESM PLUS 화면과 수집 결과를 함께 확인해주세요.',
@@ -360,6 +474,14 @@ function makeConnector(type) {
 
   return {
     ...meta,
+    fetchProducts,
+    suspendProducts: (ctx, products) => productAction(ctx, products, 'suspend'),
+    deleteProducts: (ctx, products) => productAction(ctx, products, 'delete'),
+    productPageUrl: (p) => {
+      const no = str(p.extra?.siteGoodsNo);
+      if (!no) return '';
+      return site.code === 'G' ? `https://item.gmarket.co.kr/Item?goodscode=${encodeURIComponent(no)}` : `https://itempage3.auction.co.kr/DetailView.aspx?itemno=${encodeURIComponent(no)}`;
+    },
 
     async test(ctx) {
       const { list, json } = await requestOrders(ctx, 1, 2);

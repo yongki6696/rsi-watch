@@ -71,6 +71,8 @@ test('G마켓·옥션·롯데ON: 수집 → 알림 → 주문확인 → 발송�
     lotteonApiBase: mock.url,
     telegramApiBase: `${mock.url}/tg`,
     esmOrderIntervalMs: 0,
+    esmProductGapMs: 0,
+    productGapMs: 0,
     disableScheduler: true,
   });
   const server = http.createServer(app.handler);
@@ -425,5 +427,156 @@ test('G마켓·옥션·롯데ON: 수집 → 알림 → 주문확인 → 발송�
     mock.state.esm.qnas[1].data.informStatus = '처리완료';
     await call('POST', '/api/sync', {});
     assert.equal((await call('GET', '/api/inquiries?filter=all')).inquiries.find((q) => q.id === a2.id).answered, 1);
+  });
+  await t.test('안 팔린 상품 정리: G마켓·옥션(같이 등록된 상품은 양쪽 판매 기록 확인 후 삭제) · 롯데ON(삭제 = 판매종료)', async () => {
+    const wait = async (fn) => {
+      for (let i = 0; i < 800; i++) {
+        const v = await fn();
+        if (v) return v;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      throw new Error('시간 초과');
+    };
+    const waitJob = () => wait(async () => {
+      const j = (await call('GET', '/api/products/job')).job;
+      return j && !j.running ? j : null;
+    });
+    const waitBackfill = () => wait(async () => {
+      const b = (await call('GET', '/api/sales/backfill')).backfill;
+      return b && !b.running ? b : null;
+    });
+    const backfill = async (storeId) => {
+      await call('POST', '/api/sales/backfill', { days: 372, storeId });
+      const b = await waitBackfill();
+      for (const x of b.results) assert.equal(x.error, null, `${x.name}: ${x.error}`);
+    };
+    // 앞 테스트에서 늘려둔 주문조회 간격을 되돌림 (1년치 = 7일씩 54구간 × 5단계)
+    app.config.esmOrderIntervalMs = 0;
+    mock.state.esm.minIntervalMs = 0;
+    const stores = (await call('GET', '/api/stores')).stores;
+    const g = stores.find((s) => s.type === 'gmarket');
+    const a = stores.find((s) => s.type === 'auction');
+    const l = stores.find((s) => s.type === 'lotteon');
+    const old = '2025-01-15 10:00:00';
+    const recentEsm = new Date(Date.now() - 10 * 86400000 + 9 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
+    const gm = (no, extra = {}) => ({ no, sellerId: ESM.gmarketId, status: '11', price: 10000, stock: 30, ...extra });
+    const ac = (no, extra = {}) => ({ no, sellerId: ESM.auctionId, status: '11', price: 10000, stock: 30, ...extra });
+    mock.state.esm.goods.push(
+      { goodsNo: 5100000001, name: 'G마켓에만 있는 안 팔린 상품', created: old, code: 'dmm100', sites: { gmkt: gm('3100000001'), iac: null } },
+      { goodsNo: 5100000002, name: '두 사이트 모두 안 팔린 상품', created: old, sites: { gmkt: gm('3100000002'), iac: ac('C100000002') } },
+      { goodsNo: 5100000003, name: '옥션에서는 팔린 상품', created: old, sites: { gmkt: gm('3100000003'), iac: ac('B123456789') } },
+      { goodsNo: 5100000004, name: 'G마켓 새 상품', created: recentEsm, sites: { gmkt: gm('3100000004'), iac: null } },
+      { goodsNo: 5100000005, name: 'G마켓에서 팔린 상품', created: old, sites: { gmkt: gm('3100000005'), iac: null } },
+      { goodsNo: 5100000006, name: '옥션에만 있는 안 팔린 상품', created: old, sites: { gmkt: null, iac: ac('C100000006') } }
+    );
+    esmAddOrder(mock.state, { orderNo: 3000000077, site: 'G', status: 4, name: '팔린지마', goodsNo: '3100000005' });
+
+    // ---------- G마켓 ----------
+    let r = await call('GET', `/api/products?store=${g.id}`);
+    assert.deepEqual(r.stores.map((s) => s.type).sort(), ['auction', 'gmarket', 'lotteon']);
+    assert.equal(r.coverage.ok, false);
+    assert.deepEqual(r.actions, { suspend: '판매중지', delete: '삭제' });
+    await backfill(g.id);
+    await call('POST', '/api/products/fetch', { storeId: g.id });
+    let job = await waitJob();
+    assert.equal(job.error, null);
+    const searches = mock.state.esm.calls.goodsSearch.filter((c) => c.site === 'G');
+    assert.deepEqual(searches[0].query, { siteId: [2], siteSellerId: [ESM.gmarketId] });
+    assert.ok(searches.some((c) => c.pageIndex === 2), '다음 페이지');
+    r = await call('GET', `/api/products?store=${g.id}`);
+    assert.equal(r.coverage.ok, true);
+    assert.equal(r.total, 5, 'G마켓에 올라간 상품만');
+    assert.deepEqual(r.candidates.map((c) => c.name).sort(), ['G마켓에만 있는 안 팔린 상품', '두 사이트 모두 안 팔린 상품', '옥션에서는 팔린 상품']);
+    const only = r.candidates.find((c) => c.key === '5100000001');
+    const both = r.candidates.find((c) => c.key === '5100000002');
+    const soldA = r.candidates.find((c) => c.key === '5100000003');
+    assert.equal(only.url, 'https://item.gmarket.co.kr/Item?goodscode=3100000001');
+    assert.equal(only.code, 'dmm100');
+    assert.equal(only.other, null);
+    assert.equal(both.other.label, '옥션');
+    assert.match(r.guide, /1개월/);
+
+    // 판매중지: G마켓만 멈추고, 판매중인 옥션은 가격·재고를 그대로 보내서 유지
+    await call('POST', '/api/products/action', { storeId: g.id, action: 'suspend', ids: [soldA.id] });
+    job = await waitJob();
+    assert.equal(job.ok, 1, JSON.stringify(job.failed));
+    const put = mock.state.esm.calls.sellStatus.at(-1);
+    assert.deepEqual(put.isSell, { gmkt: false, iac: true });
+    assert.deepEqual(put.itemBasicInfo.sellingPeriod, { gmkt: 0, iac: 0 });
+    const goods = (no) => mock.state.esm.goods.find((x) => x.goodsNo === no);
+    assert.equal(goods(5100000003).sites.gmkt.status, '21');
+    assert.equal(goods(5100000003).sites.iac.status, '11');
+
+    // 삭제: G마켓에만 있는 상품은 바로, 옥션에도 있는 상품은 옥션 판매 기록이 모자라 보류
+    await call('POST', '/api/products/action', { storeId: g.id, action: 'delete', ids: [only.id, both.id, soldA.id] });
+    job = await waitJob();
+    assert.equal(job.ok, 1, JSON.stringify(job.failed));
+    assert.equal(job.failed.length, 2);
+    for (const f of job.failed) assert.match(f.message, /옥션 스토어의 판매 기록이 모자라/);
+    assert.deepEqual(mock.state.esm.calls.goodsDelete, ['5100000001']);
+    assert.equal(goods(5100000002).sites.iac.status, '11', '옥션 상품은 그대로');
+
+    // 옥션 판매 기록도 1년치가 되면: 두 사이트 모두 안 팔린 상품만 (양쪽 판매중지 후) 삭제
+    await backfill(a.id);
+    await call('POST', '/api/products/action', { storeId: g.id, action: 'delete', ids: [both.id, soldA.id] });
+    job = await waitJob();
+    assert.equal(job.ok, 1, JSON.stringify(job.failed));
+    assert.match(job.failed[0].message, /옥션에서는 .*팔린 상품이라 삭제하지 않았어요/);
+    assert.deepEqual(mock.state.esm.calls.goodsDelete, ['5100000001', '5100000002']);
+    assert.equal(goods(5100000002), undefined);
+    assert.equal(goods(5100000003).sites.iac.status, '11', '옥션에서 팔린 상품은 옥션 판매 유지');
+    r = await call('GET', `/api/products?store=${g.id}`);
+    assert.deepEqual(r.candidates.map((c) => c.key), ['5100000003']);
+
+    // ---------- 옥션 ----------
+    await call('POST', '/api/products/fetch', { storeId: a.id });
+    await waitJob();
+    assert.deepEqual(mock.state.esm.calls.goodsSearch.filter((c) => c.site === 'A')[0].query, { siteId: [1], siteSellerId: [ESM.auctionId] });
+    r = await call('GET', `/api/products?store=${a.id}`);
+    assert.deepEqual(r.candidates.map((c) => c.name), ['옥션에만 있는 안 팔린 상품'], '옥션에서 팔린 상품은 빠짐');
+    const aOnly = r.candidates[0];
+    assert.equal(aOnly.url, 'https://itempage3.auction.co.kr/DetailView.aspx?itemno=C100000006');
+    await call('POST', '/api/products/action', { storeId: a.id, action: 'suspend', ids: [aOnly.id] });
+    job = await waitJob();
+    assert.equal(job.ok, 1, JSON.stringify(job.failed));
+    assert.equal(goods(5100000006).sites.iac.status, '21');
+
+    // ---------- 롯데ON: 목록에 등록일이 없어 등록일 구간으로 나눠 조회, 삭제 대신 판매종료 ----------
+    const stamp = (ms) => new Date(ms + 9 * 3600000).toISOString().replace(/[-:T]/g, '').slice(0, 14);
+    lotteonAddItem(mock.state, { odNo: 'LO2026112900077', odSeq: 7, name: '팔린롯데' }); // 상품번호 LO100007
+    mock.state.lotteon.products.push(
+      { spdNo: 'LP1000000001', spdNm: '안 팔린 롯데ON 텐트', slStatCd: 'SALE', regDttm: '20250110100000' },
+      { spdNo: 'LP1000000002', spdNm: '롯데ON &lt;판매중지&gt; 상품', slStatCd: 'STP', regDttm: '20250301100000' },
+      { spdNo: 'LP1000000003', spdNm: '롯데ON 새 상품', slStatCd: 'SALE', regDttm: stamp(Date.now() - 10 * 86400000) },
+      { spdNo: 'LP1000000004', spdNm: '판매종료된 상품', slStatCd: 'END', regDttm: '20240501100000' },
+      { spdNo: 'LO100007', spdNm: '팔린 롯데ON 상품', slStatCd: 'SALE', regDttm: '20250201100000' }
+    );
+    await backfill(l.id);
+    await call('POST', '/api/products/fetch', { storeId: l.id });
+    job = await waitJob();
+    assert.equal(job.error, null);
+    const pl = mock.state.lotteon.calls.productList;
+    assert.ok(pl.length >= 20, `등록일 구간별 조회 ${pl.length}번`);
+    for (const c of pl) assert.ok(c.regStrtDttm < c.regEndDttm && c.rowsPerPage <= 100);
+    r = await call('GET', `/api/products?store=${l.id}`);
+    assert.deepEqual(r.actions, { suspend: '판매중지', delete: '판매종료' });
+    assert.equal(r.total, 4, '판매종료 상품은 뺌');
+    assert.deepEqual(r.candidates.map((c) => c.name).sort(), ['롯데ON <판매중지> 상품', '안 팔린 롯데ON 텐트']);
+    const tent = r.candidates.find((c) => c.key === 'LP1000000001');
+    const stopped = r.candidates.find((c) => c.key === 'LP1000000002');
+    assert.equal(tent.url, 'https://www.lotteon.com/p/product/LP1000000001');
+    assert.equal(stopped.status_label, '판매중지');
+    await call('POST', '/api/products/action', { storeId: l.id, action: 'suspend', ids: [tent.id] });
+    job = await waitJob();
+    assert.equal(job.ok, 1, JSON.stringify(job.failed));
+    assert.deepEqual(mock.state.lotteon.calls.statusChange.at(-1).spdLst, [{ trGrpCd: 'SR', trNo: LOTTEON.trNo, lrtrNo: '', spdNo: 'LP1000000001', slStatCd: 'STP' }]);
+    await call('POST', '/api/products/action', { storeId: l.id, action: 'delete', ids: [stopped.id] });
+    job = await waitJob();
+    assert.equal(job.ok, 1, JSON.stringify(job.failed));
+    assert.equal(job.label, '판매종료');
+    assert.equal(mock.state.lotteon.calls.statusChange.at(-1).spdLst[0].slStatCd, 'END');
+    assert.equal(mock.state.lotteon.products.find((x) => x.spdNo === 'LP1000000002').slStatCd, 'END');
+    r = await call('GET', `/api/products?store=${l.id}`);
+    assert.deepEqual(r.candidates.map((c) => c.key), ['LP1000000001']);
   });
 });

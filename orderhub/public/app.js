@@ -1415,7 +1415,7 @@ function renderSales(tab) {
   }, '배송비 포함');
   view.replaceChildren(
     h('div', { class: 'page-title' }, '매출', h('span', { class: 'sub' }, '결제일 기준'), h('span', { class: 'title-opt' }, shipSwitch)),
-    h('a', { class: 'card link-card', href: '#/products' }, h('span', { class: 'link-ic' }, icon('box')), h('span', { class: 'label' }, h('b', null, '안 팔린 상품 정리'), h('small', null, '6개월 동안 한 번도 안 팔린 상품을 골라 판매중지·삭제')), icon('chevR')),
+    h('a', { class: 'card link-card', href: '#/products' }, h('span', { class: 'link-ic' }, icon('box')), h('span', { class: 'label' }, h('b', null, '안 팔린 상품 정리'), h('small', null, '1년 동안 한 번도 안 팔린 상품을 골라 판매중지·삭제')), icon('chevR')),
     tabs,
     salesRangeCard(),
     h('div', { id: 'salesNotice' }),
@@ -1882,9 +1882,9 @@ function openBackfill() {
 // ===================== 안 팔린 상품 정리 =====================
 async function renderProducts() {
   setNav('sales');
-  S.prod = S.prod || { months: 6, selected: new Set(), storeId: null, show: 'all' };
+  S.prod = S.prod || { months: 12, selected: new Set(), storeId: null, show: 'all' };
   const box = h('div', null, h('div', { class: 'card' }, h('div', { class: 'empty' }, '불러오는 중…')));
-  $('#view').replaceChildren(h('div', { class: 'page-title' }, '안 팔린 상품 정리', h('span', { class: 'sub' }, '스마트스토어 · 쿠팡')), box);
+  $('#view').replaceChildren(h('div', { class: 'page-title' }, '안 팔린 상품 정리', h('span', { class: 'sub prod-sub' }, '')), box);
   await paintProducts(box);
 }
 
@@ -1902,7 +1902,11 @@ async function paintProducts(box) {
   } catch (e) {
     return box.replaceChildren(h('div', { class: 'card empty' }, e.message));
   }
-  if (!r.stores.length) return box.replaceChildren(h('div', { class: 'card empty' }, '스마트스토어나 쿠팡을 연결하면 쓸 수 있어요.'));
+  if (!r.stores.length) return box.replaceChildren(h('div', { class: 'card empty' }, '스토어를 연결하면 쓸 수 있어요.'));
+  const subEl = $('.prod-sub');
+  if (subEl) subEl.textContent = [...new Set(r.stores.map((s) => connector(s.type).label))].join(' · ');
+  const periodLabel = r.months === 12 ? '1년' : `${r.months}개월`;
+  const acts = r.actions || { suspend: '판매중지', delete: '삭제' };
   if (P.storeId !== r.storeId) P.selected = new Set();
   P.storeId = r.storeId;
   const store = r.stores.find((s) => s.id === r.storeId);
@@ -1924,18 +1928,28 @@ async function paintProducts(box) {
   const period = h(
     'div',
     { class: 'store-filter', style: { marginBottom: '12px' } },
-    [3, 6].map((m) => h('button', { class: `chip-btn ${m === r.months ? 'on' : ''}`, onclick: () => ((P.months = m), (P.selected = new Set()), repaint()) }, `${m}개월 동안 안 팔림`))
+    [
+      [12, '1년'],
+      [6, '6개월'],
+    ].map(([m, label]) => h('button', { class: `chip-btn ${m === r.months ? 'on' : ''}`, onclick: () => ((P.months = m), (P.selected = new Set()), repaint()) }, `${label} 동안 안 팔림`))
   );
 
   // ① 판매 기록
   const cov = r.coverage;
   const step1 = h('div', { class: 'card panel' }, h('h2', null, '① 판매 기록'));
-  if (bfRunning) append(step1, notice('info', h('b', null, `지난 ${bf.days}일 주문을 불러오는 중이에요. `), '몇 분 걸릴 수 있어요. 이 화면을 닫아도 계속 진행돼요.'));
+  const slowBf = ['gmarket', 'auction'].includes(store.type);
+  if (bfRunning) append(step1, notice('info', h('b', null, `지난 ${bf.days}일 주문을 불러오는 중이에요. `), `${slowBf ? '주문조회가 5초에 1번만 돼서 30분쯤' : '몇 분'} 걸릴 수 있어요. 이 화면을 닫아도 계속 진행돼요.`));
   else if (cov.ok) append(step1, notice('ok', h('b', null, '충분해요. '), `${cov.from}부터 판매 기록이 있어요 (기준일 ${cov.cutoff}).`));
   else {
     append(
       step1,
-      notice('warn', h('b', null, `판매 기록이 ${cov.from || '거의 없음'}부터만 있어요. `), `${r.months}개월 동안 팔렸는지 정확히 알려면 지난 주문을 먼저 불러와야 해요. 불러오기 전에는 판매중지·삭제를 할 수 없어요.`),
+      cov.incomplete
+        ? notice(
+            'warn',
+            h('b', null, '지난 주문 불러오기가 일부 실패했어요. '),
+            `판매 기록에 빠진 기간이 있을 수 있어서 다시 불러오기 전에는 정리할 수 없어요.${cov.incomplete.warnings.length ? ` (${cov.incomplete.warnings.join(' / ')})` : ''}`
+          )
+        : notice('warn', h('b', null, `판매 기록이 ${cov.from || '거의 없음'}부터만 있어요. `), `${periodLabel} 동안 팔렸는지 정확히 알려면 지난 주문을 먼저 불러와야 해요. 불러오기 전에는 판매중지·삭제를 할 수 없어요.`),
       h(
         'div',
         { class: 'btn-row', style: { marginTop: '8px' } },
@@ -1953,9 +1967,13 @@ async function paintProducts(box) {
           icon('download', 'sm'),
           `지난 ${cov.needDays}일 주문 불러오기`
         )
-      )
+      ),
+      slowBf ? h('p', { class: 'desc', style: { marginTop: '6px' } }, 'G마켓·옥션은 주문조회가 5초에 1번만 돼서 1년치를 불러오는 데 30분쯤 걸려요.') : null
     );
   }
+  // 첫 주문이 판매 기록 시작일보다 한참 뒤: 새 스토어면 괜찮고, 아니면 마켓이 오래된 주문을 안 준 것
+  if (!bfRunning && cov.ok && cov.gap)
+    append(step1, notice('info', h('b', null, `가장 오래된 주문이 ${cov.oldest}예요. `), `그 전에도 이 스토어에서 팔았다면 마켓이 오래된 주문을 주지 않아 판매 기록이 빠졌을 수 있어요. 그때 스토어를 시작했다면 괜찮아요.`));
 
   // ② 상품 목록
   const step2 = h('div', { class: 'card panel' }, h('h2', null, `② ${c.label} 상품 목록`));
@@ -1985,7 +2003,7 @@ async function paintProducts(box) {
   // 판매중지·삭제 진행 / 결과
   const jobBox = h('div');
   if (job && (job.type === 'suspend' || job.type === 'delete')) {
-    const label = job.type === 'suspend' ? '판매중지' : '삭제';
+    const label = job.label || (job.type === 'suspend' ? '판매중지' : '삭제');
     if (job.running) append(jobBox, notice('info', h('b', null, `${label} 중… `), `${job.done} / ${job.total}개`));
     else {
       append(jobBox, notice(job.failed.length ? 'warn' : 'ok', h('b', null, `${label} 완료: `), `성공 ${job.ok}개${job.failed.length ? ` · 실패 ${job.failed.length}개` : ''}`));
@@ -2014,31 +2032,34 @@ async function paintProducts(box) {
   const sel = P.selected;
   for (const id of [...sel]) if (!list.some((x) => x.id === id)) sel.delete(id);
   const countEl = h('b');
-  const suspendBtn = h('button', { class: 'btn' }, '판매중지');
-  const deleteBtn = h('button', { class: 'btn danger' }, '삭제');
+  const suspendBtn = acts.suspend ? h('button', { class: 'btn' }, '판매중지') : null;
+  const deleteBtn = acts.delete ? h('button', { class: 'btn danger' }, acts.delete) : null;
   const canAct = cov.ok && !busy;
   const paintBar = () => {
     countEl.textContent = `${sel.size}개 선택`;
     allBtn.textContent = list.length && sel.size === list.length ? '선택 해제' : '전체 선택';
-    for (const b of [suspendBtn, deleteBtn]) b.disabled = !sel.size || !canAct;
+    for (const b of [suspendBtn, deleteBtn]) if (b) b.disabled = !sel.size || !canAct;
   };
   const act = (action) => async (e) =>
     withBtn(e.currentTarget, async () => {
       const n = sel.size;
       if (!n) return;
+      const del = acts.delete || '삭제';
       if (action === 'suspend') {
         if (!confirm(`선택한 ${n}개 상품을 ${c.label}에서 판매중지할까요?\n판매중지는 셀러센터에서 다시 판매로 바꿀 수 있어요.`)) return;
       } else {
-        if (!confirm(`선택한 ${n}개 상품을 ${c.label}에서 삭제할까요?\n삭제하면 되돌릴 수 없어요.`)) return;
-        if (!confirm(`정말 ${n}개 상품을 삭제할까요? (되돌릴 수 없음)`)) return;
+        const linked = list.filter((p) => sel.has(p.id) && p.other).length;
+        const extraLine = linked ? `\n\n${linked}개는 ${list.find((p) => sel.has(p.id) && p.other).other.label}에도 같이 등록된 상품이에요. 거기서도 안 팔린 것만 ${del}하고, ${del}하면 그쪽 상품도 함께 지워져요.` : '';
+        if (!confirm(`선택한 ${n}개 상품을 ${c.label}에서 ${del}할까요?\n${del}하면 되돌릴 수 없어요.${extraLine}`)) return;
+        if (!confirm(`정말 ${n}개 상품을 ${del}할까요? (되돌릴 수 없음)`)) return;
       }
       await api('POST', '/api/products/action', { storeId: r.storeId, action, ids: [...sel], months: r.months });
       P.selected = new Set();
-      toast(action === 'suspend' ? '판매중지를 시작했어요' : '삭제를 시작했어요');
+      toast(action === 'suspend' ? '판매중지를 시작했어요' : `${del}를 시작했어요`);
       repaint();
     });
-  suspendBtn.onclick = act('suspend');
-  deleteBtn.onclick = act('delete');
+  if (suspendBtn) suspendBtn.onclick = act('suspend');
+  if (deleteBtn) deleteBtn.onclick = act('delete');
   const allBtn = h('button', { class: 'btn sm', onclick: () => (sel.size === list.length ? sel.clear() : list.forEach((x) => sel.add(x.id)), rows.forEach((row) => (row.querySelector('input').checked = sel.has(Number(row.dataset.id)))), paintBar()) }, '전체 선택');
   const shown = list.slice(0, 500);
   const rows = shown.map((p) => {
@@ -2056,6 +2077,7 @@ async function paintProducts(box) {
           { class: 'pr-meta' },
           h('span', { class: `chip ${stopped(p) ? '' : 'blue'}` }, p.status_label || p.status || '-'),
           p.suspended_at && p.status !== 'SUSPENSION' ? h('span', { class: 'chip' }, `${fmtDT(p.suspended_at).split(' ')[0]} 판매중지함`) : null,
+          p.other ? h('span', { class: 'chip orange' }, `${p.other.label}에도 등록`) : null,
           p.code ? h('span', { class: 'tag-code' }, p.code) : null,
           p.reg_at ? h('span', null, `등록 ${fmtDT(p.reg_at, true).split(' ')[0]}`) : null,
           h('span', null, p.last_sold_at ? `마지막 판매 ${fmtDT(p.last_sold_at, true).split(' ')[0]}` : '판매 기록 없음'),
@@ -2067,8 +2089,13 @@ async function paintProducts(box) {
   const step3 = h(
     'div',
     { class: 'card panel' },
-    h('h2', null, `③ ${r.months}개월 동안 한 번도 안 팔린 상품 ${all.length}개`),
-    h('p', { class: 'desc' }, `등록한 지 ${r.months}개월이 안 된 상품은 뺐어요. 골라서 판매중지(되돌릴 수 있음) 또는 삭제(되돌릴 수 없음)를 하세요.`),
+    h('h2', null, `③ ${periodLabel} 동안 한 번도 안 팔린 상품 ${all.length}개`),
+    h(
+      'p',
+      { class: 'desc' },
+      `등록한 지 ${periodLabel}이 안 된 상품은 뺐어요${r.unknownReg ? ` (등록일을 알 수 없는 상품 ${r.unknownReg}개도 뺌)` : ''}. 골라서 ${[acts.suspend ? '판매중지(되돌릴 수 있음)' : '', acts.delete ? `${acts.delete}(되돌릴 수 없음)` : ''].filter(Boolean).join(' 또는 ')}를 하세요.`
+    ),
+    r.guide ? notice('info', r.guide) : null,
     showPick,
     !r.fetchedAt ? h('div', { class: 'empty' }, '② 상품 목록을 먼저 불러와주세요.') : !all.length ? h('div', { class: 'empty' }, '안 팔린 상품이 없어요 👍') : null,
     list.length ? h('div', { class: 'bulkbar prod-bar' }, countEl, allBtn, suspendBtn, deleteBtn) : null,
@@ -2745,7 +2772,7 @@ async function renderSettings() {
       'a',
       { class: 'card link-card', href: '#/products' },
       h('span', { class: 'link-ic' }, icon('box')),
-      h('span', { class: 'label' }, h('b', null, '안 팔린 상품 정리'), h('small', null, '6개월 동안 안 팔린 상품 판매중지·삭제 (스마트스토어·쿠팡)')),
+      h('span', { class: 'label' }, h('b', null, '안 팔린 상품 정리'), h('small', null, '1년 동안 안 팔린 상품 판매중지·삭제 (모든 스토어)')),
       icon('chevR')
     ),
     h(

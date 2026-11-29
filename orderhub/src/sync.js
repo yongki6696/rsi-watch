@@ -245,6 +245,9 @@ class SyncEngine {
         if (from < newState.coverageFrom) newState.coverageFrom = from;
         newState.backfilledAt = ts;
         if (!ctx.state._syncedOnce) delete newState._syncedOnce; // 첫 수집은 평소 수집에서 (기존 문의 알림 방지 등)
+        // 일부 실패: 판매 기록에 구멍이 있을 수 있음 → 같은 기간을 다시 문제없이 불러오면 지움
+        if (warnings?.length) newState.coverageWarn = { from, at: ts, warnings: warnings.slice(0, 3).map((w) => String(w).slice(0, 200)) };
+        else if (newState.coverageWarn && (!newState.coverageWarn.from || from <= newState.coverageWarn.from)) delete newState.coverageWarn;
         if (warnings?.length) {
           result.warnings = warnings;
           this.db.addEvent({ storeId: store.id, level: 'warn', type: 'sync', message: `지난 주문 불러오기 일부 실패: ${warnings.join(' / ')}`.slice(0, 500) });

@@ -13,7 +13,7 @@
 // 문의: 상품 Q&A (apiNo 99) + 판매자 문의 (apiNo 179) - 답변은 스토어센터에서
 const { request, requestRaw, parseJsonBig } = require('./http');
 const { pick, findArray, findCustomsCode, shape } = require('./fields');
-const { kstParts, toIso, toInt, str } = require('../util');
+const { kstParts, toIso, toInt, str, sleep } = require('../util');
 const { courierCode } = require('../couriers');
 const { isNoData, dateRanges, compact, plainText } = require('./inquiry-util');
 const { faultFromText } = require('../claims');
@@ -604,6 +604,100 @@ async function fetchInquiries(ctx) {
   return { list, warnings };
 }
 
+// ---------- 상품 (안 팔린 상품 정리) ----------
+// 목록: POST /v1/openapi/product/v1/product/list (등록일 기간 regStrtDttm~regEndDttm 필수, 100개씩)
+//   목록에 등록일이 없을 수 있어서 등록일 구간으로 나눠 조회: 최근 14개월은 한 달씩, 그 전은 1년씩 (2019년부터)
+//   등록일을 모르면 그 구간의 끝을 등록일로 봄 (새 상품을 오래된 것으로 잘못 보지 않게)
+// 판매상태 slStatCd: SALE 판매중 · SOUT 품절 · STP 판매중지 · END 판매종료
+// 변경: POST /v1/openapi/product/v1/product/status/change { spdLst: [{ trGrpCd, trNo, spdNo, slStatCd }] }
+//   롯데ON 은 상품 삭제가 없어서 '판매종료(END)'로 정리 (되돌릴 수 없음)
+const SL_STATUS = { SALE: ['SALE', '판매중'], SOUT: ['OUTOFSTOCK', '품절'], STP: ['SUSPENSION', '판매중지'], END: ['CLOSE', '판매종료'] };
+
+function productWindows(now = new Date()) {
+  const kstMonthStart = (y, m) => new Date(Date.UTC(y, m, 1) - 9 * 3600000);
+  const k = new Date(now.getTime() + 9 * 3600000);
+  let y = k.getUTCFullYear();
+  let m = k.getUTCMonth();
+  const out = [];
+  let end = now;
+  for (let i = 0; i < 14; i++) {
+    const start = kstMonthStart(y, m);
+    out.push({ from: start, to: end });
+    end = new Date(start.getTime() - 1000);
+    if (--m < 0) {
+      m = 11;
+      y--;
+    }
+  }
+  const floor = kstMonthStart(2019, 0).getTime();
+  while (end.getTime() > floor) {
+    const start = new Date(Math.max(floor, end.getTime() - 365 * 86400000 + 1000));
+    out.push({ from: start, to: end });
+    end = new Date(start.getTime() - 1000);
+  }
+  return out;
+}
+
+async function fetchProducts(ctx, { onProgress } = {}) {
+  const tr = trInfo(ctx);
+  const out = new Map();
+  for (const w of productWindows()) {
+    let got = 0;
+    for (let page = 1; page <= 1000; page++) {
+      let json;
+      try {
+        json = await api(ctx, '/v1/openapi/product/v1/product/list', { ...tr, lrtrNo: '', regStrtDttm: dttm(w.from), regEndDttm: dttm(w.to), pageNo: page, rowsPerPage: 100 });
+      } catch (e) {
+        if (isNoData(e)) break; // 그 기간에 등록한 상품 없음
+        throw e;
+      }
+      const rows = findArray(json?.data, ['productList', 'spdLst', 'list', 'rsltList']);
+      got += rows.length;
+      for (const p of rows) {
+        const no = str(pick(p, ['spdNo']));
+        const sl = str(pick(p, ['slStatCd'])).toUpperCase();
+        if (!no || out.has(no) || sl === 'END') continue; // 판매종료된 상품은 이미 정리됨
+        const [status, label] = SL_STATUS[sl] || [sl, sl || '-'];
+        out.set(no, {
+          key: no,
+          name: unescapeHtml(pick(p, ['spdNm'])),
+          status,
+          statusLabel: label,
+          code: str(pick(p, ['epdNo', 'slrPdNo', 'sellerPrdCd'])),
+          regAt: toIso(pick(p, ['regDttm', 'regDt', 'spdRegDttm'])) || w.to.toISOString(),
+          matchKeys: [no],
+          extra: { spdNo: no },
+        });
+      }
+      onProgress?.(out.size);
+      const total = toInt(pick(json || {}, ['dataCount', 'totalCount', 'totCnt']), 0) || toInt(pick(json?.data && !Array.isArray(json.data) ? json.data : {}, ['dataCount', 'totalCount', 'totCnt']), 0);
+      if (!rows.length || (total ? got >= total : rows.length < 100)) break;
+      await sleep(ctx.config.productGapMs ?? 200);
+    }
+  }
+  return [...out.values()];
+}
+
+async function changeProductStatus(ctx, products, slStatCd, label) {
+  const tr = trInfo(ctx);
+  const ok = [];
+  const failed = [];
+  for (const p of products) {
+    try {
+      const json = await api(ctx, '/v1/openapi/product/v1/product/status/change', { spdLst: [{ ...tr, lrtrNo: '', spdNo: String(p.key), slStatCd }] });
+      const rows = findArray(json?.data, ['spdLst', 'rsltList']);
+      const row = rows.find((r) => str(r.spdNo) === String(p.key)) || rows[0];
+      const rc = row ? str(pick(row, ['resultCode', 'rsltCd', 'returnCode'])) : '';
+      if (rc && !OK_CODES.includes(rc.toUpperCase())) throw new Error(`롯데ON ${label} 실패 [${rc}] ${str(pick(row, ['resultMessage', 'rsltMsg', 'message']))}`.trim());
+      ok.push(p.key);
+    } catch (e) {
+      if (e.network) throw e;
+      failed.push({ key: p.key, message: e.message });
+    }
+  }
+  return { ok, failed };
+}
+
 module.exports = {
   type: 'lotteon',
   label: '롯데ON',
@@ -613,6 +707,9 @@ module.exports = {
   inquiries: true, // 상품 Q&A + 판매자 문의 (답변은 스토어센터에서)
   answerable: false,
   backfill: true,
+  backfillMaxDays: 372,
+  deleteLabel: '판매종료',
+  productGuide: '롯데ON은 상품 삭제가 없어서 삭제 대신 \'판매종료\'로 처리해요 (판매종료는 되돌릴 수 없어요). 판매중지는 스토어센터에서 다시 판매로 바꿀 수 있어요.',
   sellerCenter: 'https://store.lotteon.com/',
   fields: [
     { key: 'trNo', label: '거래처번호', placeholder: 'LO로 시작 (예: LO10012345)', required: true },
@@ -662,6 +759,12 @@ module.exports = {
   // 상품 Q&A + 판매자 문의 - 최근 7일 (처음·1시간마다 30일)
   fetchInquiries,
 
+  // 안 팔린 상품 정리
+  fetchProducts,
+  suspendProducts: (ctx, products) => changeProductStatus(ctx, products, 'STP', '판매중지'),
+  deleteProducts: (ctx, products) => changeProductStatus(ctx, products, 'END', '판매종료'),
+  productPageUrl: (p) => (p.product_key ? `https://www.lotteon.com/p/product/${encodeURIComponent(p.product_key)}` : ''),
+
   // 발주확인 = 상품준비(12) 통보
   async confirm(ctx, order, items) {
     return inform(ctx, items, '12');
@@ -674,5 +777,5 @@ module.exports = {
     return inform(ctx, items, '13', { invcNbr: '1', dvCoCd: code, invcNo: String(trackingNo).trim() });
   },
 
-  _internal: { normalizeItem, toGroups, dttm, dayWindows, lineKey, matchProgress, STEP, rawMode, unescapeHtml, normalizeProductQna, normalizeSellerInquiry, claimInfoOf },
+  _internal: { productWindows, normalizeItem, toGroups, dttm, dayWindows, lineKey, matchProgress, STEP, rawMode, unescapeHtml, normalizeProductQna, normalizeSellerInquiry, claimInfoOf },
 };

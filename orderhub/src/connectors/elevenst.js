@@ -518,6 +518,71 @@ async function applyReturnRequests(ctx, state, groups) {
   return extra;
 }
 
+// ---------- 상품 (안 팔린 상품 정리) ----------
+// 다중 상품 조회: POST /prodmarketservice/prodmarket (EUC-KR XML <SearchProduct>, limit 필수 · start/end 순번)
+// 판매상태 103 판매중 · 104 품절 · 105 전시중지 만 (101·102 승인 전, 106 판매종료, 108 판매금지는 뺌)
+// 판매중지 = 전시중지 PUT /prodstatservice/stat/stopdisplay/{상품번호}. 11번가 API 에는 상품 삭제가 없음
+const PRODUCT_STATUS = { 103: ['SALE', '판매중'], 104: ['OUTOFSTOCK', '품절'], 105: ['SUSPENSION', '전시중지'] };
+const PRODUCT_PAGE = 500;
+
+async function fetchProducts(ctx, { onProgress } = {}) {
+  const out = new Map();
+  const size = ctx.config.elevenstProductPage || PRODUCT_PAGE;
+  for (const code of Object.keys(PRODUCT_STATUS)) {
+    for (let page = 0; page < 200; page++) {
+      const start = page * size + 1;
+      const body = `<?xml version="1.0" encoding="euc-kr"?><SearchProduct><selStatCd>${code}</selStatCd><limit>${size}</limit><start>${start}</start><end>${start + size - 1}</end></SearchProduct>`;
+      let xml;
+      try {
+        xml = await api(ctx, '/prodmarketservice/prodmarket', { method: 'POST', body: encodeXmlEucKr(body) });
+      } catch (e) {
+        if (isNoData(e)) break; // 그 상태의 상품이 없음
+        throw e;
+      }
+      const rows = parseList(xml, 'product');
+      let fresh = 0;
+      for (const p of rows) {
+        const no = str(p.prdNo);
+        const st = PRODUCT_STATUS[str(p.selStatCd) || code];
+        if (!no || !st || out.has(no)) continue;
+        fresh++;
+        out.set(no, {
+          key: no,
+          name: str(p.prdNm),
+          status: st[0],
+          statusLabel: str(p.selStatNm) || st[1],
+          code: str(p.sellerPrdCd),
+          // 등록일 (없으면 판매시작일)
+          regAt: toIso(pick(p, 'createDt', 'regDt')) || toIso(pick(p, 'aplBgnDy')),
+          matchKeys: [no],
+          extra: { price: toInt(p.selPrc) },
+        });
+      }
+      onProgress?.(out.size);
+      if (rows.length < size || !fresh) break; // 마지막 페이지 (같은 목록이 되풀이되면 멈춤)
+    }
+  }
+  return [...out.values()];
+}
+
+async function stopDisplay(ctx, products) {
+  const ok = [];
+  const failed = [];
+  for (const p of products) {
+    try {
+      const res = await api(ctx, `/prodstatservice/stat/stopdisplay/${encodeURIComponent(p.key)}`, { method: 'PUT' });
+      const code = (res.match(/<(?:[A-Za-z0-9_]+:)?resultCode>\s*([^<]*?)\s*</) || [])[1];
+      const msg = decodeEntities((res.match(/<(?:[A-Za-z0-9_]+:)?(?:message|resultMessage)>([\s\S]*?)</) || [])[1] || '').trim();
+      if (code !== undefined && !['200', '0'].includes(code)) throw new Error(`11번가 전시중지 실패 (${code}): ${msg || '알 수 없는 오류'}`);
+      ok.push(p.key);
+    } catch (e) {
+      if (e.network) throw e;
+      failed.push({ key: p.key, message: e.message });
+    }
+  }
+  return { ok, failed };
+}
+
 const meta = {
   type: 'elevenst',
   label: '11번가',
@@ -528,6 +593,9 @@ const meta = {
   inquiryEvery: 6, // 11번가는 호출을 아끼려고 30분마다 (지금 수집을 누르면 바로)
   answerable: true, // 오더허브에서 답변 (11번가가 고객에게 이메일 발송)
   backfill: true,
+  backfillMaxDays: 372,
+  suspendLabel: '판매중지(전시중지)',
+  productGuide: '11번가는 판매중지가 \'전시중지\'로 처리돼요 (셀러오피스에서 다시 전시할 수 있음). 11번가 API에는 상품 삭제가 없어서, 지우려면 셀러오피스에서 해주세요.',
   sellerCenter: 'https://soffice.11st.co.kr/',
   fields: [
     { key: 'apiKey', label: 'Open API Key', required: true, secret: true },
@@ -545,6 +613,9 @@ const meta = {
 
 module.exports = {
   ...meta,
+  fetchProducts,
+  suspendProducts: stopDisplay,
+  productPageUrl: (p) => (p.product_key ? `https://www.11st.co.kr/products/${encodeURIComponent(p.product_key)}` : ''),
 
   async test(ctx) {
     const now = new Date();

@@ -661,7 +661,7 @@ module.exports = {
   answerInquiry,
   approveClaim,
   // 안 팔린 상품 정리
-  backfillMaxDays: 186,
+  backfillMaxDays: 372,
   fetchProducts,
   suspendProducts: (ctx, products) => productAction(ctx, products, 'suspend'),
   deleteProducts: (ctx, products) => productAction(ctx, products, 'delete'),

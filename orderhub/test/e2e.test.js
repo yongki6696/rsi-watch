@@ -31,6 +31,7 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     elevenstGapMs: 0,
     backfillGapMs: 0,
     productGapMs: 0,
+    elevenstProductPage: 2,
     telegramApiBase: `${mock.url}/tg`,
     disableScheduler: true,
   });
@@ -764,7 +765,7 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     assert.equal(d.items[0].claim_summary, null, '요청이 끝나면 화면에는 안 보임');
   });
 
-  await t.test('안 팔린 상품 정리: 6개월 판매 기록 → 상품 목록 → 판매중지·삭제 (스마트스토어·쿠팡)', async () => {
+  await t.test('안 팔린 상품 정리: 1년 판매 기록 → 상품 목록 → 판매중지·삭제 (스마트스토어·쿠팡·11번가)', async () => {
     const wait = async (fn) => {
       for (let i = 0; i < 400; i++) {
         const v = await fn();
@@ -795,14 +796,18 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
       nvp(9004, 7700000004, '이미 판매중지한 상품', old, 'SUSPENSION')
     );
 
-    // 스토어 목록: 스마트스토어·쿠팡만
+    // 스토어 목록: 연결된 모든 마켓 (데모 제외), 기본 기간 1년
     let r = await call('GET', `/api/products?store=${naver.id}`);
-    assert.deepEqual(r.stores.map((s) => s.type).sort(), ['coupang', 'naver']);
-    assert.equal(r.coverage.ok, false, '판매 기록이 6개월 안 됨');
+    assert.deepEqual(r.stores.map((s) => s.type).sort(), ['coupang', 'elevenst', 'naver']);
+    assert.equal(r.months, 12);
+    assert.equal(r.coverage.needDays, 372);
+    assert.deepEqual(r.actions, { suspend: '판매중지', delete: '삭제' });
+    assert.equal(r.coverage.ok, false, '판매 기록이 1년 안 됨');
     // 판매 기록이 모자라면 정리 못 함
     await assert.rejects(call('POST', '/api/products/action', { storeId: naver.id, action: 'suspend', ids: [1] }), /판매 기록이/);
-    // 6개월(186일) 주문 불러오기: 스마트스토어·쿠팡은 186일까지, 11번가는 31일까지
-    await assert.rejects(call('POST', '/api/sales/backfill', { days: 186, storeId: eleven.id }), /1~31일/);
+    // 1년치(372일) 주문 불러오기: 스토어 하나를 고르면 372일까지, 전체는 31일까지
+    await assert.rejects(call('POST', '/api/sales/backfill', { days: 400, storeId: eleven.id }), /1~372일/);
+    await assert.rejects(call('POST', '/api/sales/backfill', { days: 60 }), /1~31일/);
     await call('POST', '/api/sales/backfill', { days: r.coverage.needDays, storeId: naver.id });
     await waitBackfill();
     r = await call('GET', `/api/products?store=${naver.id}`);
@@ -852,7 +857,7 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
       { sellerProductId: 5002, sellerProductName: '안 팔린 쿠팡 장갑', statusName: '승인완료', createdAt: '2025-02-01T10:00:00', productId: 307000002, items: [{ vendorItemId: 880001, name: 'M' }, { vendorItemId: 880002, name: 'L' }] },
       { sellerProductId: 5003, sellerProductName: '안 팔린 쿠팡 의자', statusName: '승인완료', createdAt: '2025-03-01T10:00:00', items: [{ vendorItemId: 880003, name: '카키' }] }
     );
-    await call('POST', '/api/sales/backfill', { days: 186, storeId: coupang.id });
+    await call('POST', '/api/sales/backfill', { days: 372, storeId: coupang.id });
     await waitBackfill();
     await call('POST', '/api/products/fetch', { storeId: coupang.id });
     await waitJob();
@@ -884,6 +889,62 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     // 지워진(꺼진) 스토어를 고르면 첫 스토어로
     r = await call('GET', '/api/products?store=99999');
     assert.equal(r.storeId, naver.id);
+
+    // ---------- 11번가: 판매중지(전시중지)만, 상품 삭제 API 없음 ----------
+    mock.state.eleven.reset = false;
+    const ymd = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10).replace(/-/g, '/');
+    elevenAddOrder(mock.state, { ordNo: '2026112700099', dlvNo: '9000099', state: 'DECIDED', prdNo: '8800000004' });
+    mock.state.eleven.products.push(
+      { prdNo: '8800000001', prdNm: '안 팔린 11번가 우산', selStatCd: '103', selStatNm: '판매중', sellerPrdCd: 'dmm777', aplBgnDy: '2025/01/10' },
+      { prdNo: '8800000002', prdNm: '11번가 품절 상품', selStatCd: '104', selStatNm: '품절', createDt: '2025-02-10 10:00:00' },
+      { prdNo: '8800000003', prdNm: '등록일 모르는 상품', selStatCd: '103', selStatNm: '판매중' },
+      { prdNo: '8800000004', prdNm: '팔린 11번가 상품', selStatCd: '103', selStatNm: '판매중', aplBgnDy: '2025/01/01' },
+      { prdNo: '8800000005', prdNm: '새로 올린 11번가 상품', selStatCd: '103', selStatNm: '판매중', aplBgnDy: ymd(Date.now() - 10 * 86400000) },
+      { prdNo: '8800000006', prdNm: '판매종료 상품', selStatCd: '106', selStatNm: '판매종료', aplBgnDy: '2024/01/01' }
+    );
+    // 지난 주문 불러오기가 일부(구매확정 목록) 실패하면 판매 기록을 믿을 수 없어 정리 금지
+    mock.state.eleven.failList = 'completed';
+    await call('POST', '/api/sales/backfill', { days: 372, storeId: eleven.id });
+    let bf = await waitBackfill();
+    assert.ok(bf.results[0].warnings?.length, '일부 실패 경고');
+    r = await call('GET', `/api/products?store=${eleven.id}`);
+    assert.equal(r.coverage.ok, false);
+    assert.ok(r.coverage.incomplete);
+    assert.deepEqual(r.actions, { suspend: '판매중지(전시중지)', delete: null });
+    assert.match(r.guide, /삭제가 없/);
+    // 다시 문제없이 불러오면 풀림
+    mock.state.eleven.failList = null;
+    await call('POST', '/api/sales/backfill', { days: 372, storeId: eleven.id });
+    bf = await waitBackfill();
+    assert.equal(bf.results[0].warnings, null);
+    await call('POST', '/api/products/fetch', { storeId: eleven.id });
+    job = await waitJob();
+    assert.equal(job.error, null);
+    // 103·104·105 상태별로, 2개씩 페이지를 넘겨 조회 (105 는 '조회된 데이터가 없습니다')
+    const lists = mock.state.eleven.calls.productList;
+    assert.deepEqual([...new Set(lists.map((x) => x.selStatCd))], ['103', '104', '105']);
+    assert.ok(lists.some((x) => x.selStatCd === '103' && x.start === '3'), '다음 페이지');
+    r = await call('GET', `/api/products?store=${eleven.id}`);
+    assert.equal(r.coverage.ok, true);
+    assert.equal(r.total, 5, '판매종료(106)는 뺌');
+    assert.equal(r.unknownReg, 1);
+    assert.deepEqual(r.candidates.map((c) => c.name).sort(), ['11번가 품절 상품', '안 팔린 11번가 우산']);
+    const umbrella = r.candidates.find((c) => c.name === '안 팔린 11번가 우산');
+    assert.equal(umbrella.url, 'https://www.11st.co.kr/products/8800000001');
+    assert.equal(umbrella.code, 'dmm777');
+    await assert.rejects(call('POST', '/api/products/action', { storeId: eleven.id, action: 'delete', ids: [umbrella.id] }), /삭제할 수 없어요/);
+    await call('POST', '/api/products/action', { storeId: eleven.id, action: 'suspend', ids: [umbrella.id] });
+    job = await waitJob();
+    assert.equal(job.ok, 1, JSON.stringify(job.failed));
+    assert.equal(job.label, '판매중지(전시중지)');
+    assert.deepEqual(mock.state.eleven.calls.stopDisplay, ['8800000001']);
+    r = await call('GET', `/api/products?store=${eleven.id}`);
+    assert.equal(r.candidates.find((c) => c.id === umbrella.id).status, 'SUSPENSION');
+    // 이미 전시중지된 상품은 다시 요청하지 않음
+    await call('POST', '/api/products/action', { storeId: eleven.id, action: 'suspend', ids: [umbrella.id] });
+    job = await waitJob();
+    assert.equal(job.ok, 1);
+    assert.equal(mock.state.eleven.calls.stopDisplay.length, 1);
   });
 
   await t.test('수집 오류 알림은 한 번만, 복구되면 정상화 알림', async () => {
