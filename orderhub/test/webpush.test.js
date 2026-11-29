@@ -27,7 +27,7 @@ test('웹푸시 암호화 왕복 + 만료 구독 정리', async (t) => {
   const auth = crypto.randomBytes(16);
   const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: device.getPublicKey().toString('base64url'), auth: auth.toString('base64url') } };
   ch.subscribe(sub, 'test-agent');
-  ch.subscribe({ ...sub, endpoint: 'https://web.push.apple.com/gone' }, 'old');
+  ch.subscribe({ ...sub, endpoint: 'https://web.push.apple.com/gone' }, 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X)');
   assert.equal(ch.count(), 2);
   assert.throws(() => ch.subscribe({ endpoint: 'http://insecure', keys: sub.keys }), /잘못된 푸시 주소/);
 
@@ -56,6 +56,13 @@ test('웹푸시 암호화 왕복 + 만료 구독 정리', async (t) => {
   const r = await ch.send({ title: '🛒 신규주문 · 내 스마트스토어', body: '홍길동 · 이어폰 ×1 · 39,900원', url: '/#/order/7', tag: 'order-7', badgeCount: 3 });
   assert.equal(r.sent, 1);
   assert.deepEqual({ ...received[0], ts: 0 }, { title: '🛒 신규주문 · 내 스마트스토어', body: '홍길동 · 이어폰 ×1 · 39,900원', url: '/#/order/7', tag: 'order-7', badgeCount: 3, ts: 0 });
-  // 410 Gone 구독은 자동 삭제
+  // 410 Gone 구독은 자동 삭제 + 기록 (조용히 사라지지 않게)
   assert.equal(ch.count(), 1);
+  assert.deepEqual(ch.check('https://web.push.apple.com/gone'), { known: false, dead: true });
+  assert.deepEqual(ch.check(sub.endpoint), { known: true, dead: false });
+  const ev = db.all("SELECT level, message FROM events WHERE type = 'notify'");
+  assert.ok(ev.some((e) => e.level === 'warn' && /아이폰 알림 등록이 만료/.test(e.message)), '만료 기록');
+  // 그 기기에서 앱을 열어 다시 등록하면 만료 표시 해제
+  ch.subscribe({ ...sub, endpoint: 'https://web.push.apple.com/gone' }, 'iPhone');
+  assert.deepEqual(ch.check('https://web.push.apple.com/gone'), { known: true, dead: false });
 });

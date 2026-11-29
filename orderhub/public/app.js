@@ -317,6 +317,7 @@ async function startApp() {
   if (!location.hash || location.hash === '#' || location.hash === '#/') location.replace('#/orders/new');
   route();
   refreshSync();
+  ensurePush();
   setInterval(() => {
     if (document.visibilityState === 'visible') refreshSync();
   }, 30000);
@@ -326,6 +327,7 @@ async function startApp() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       refreshSync();
+      ensurePush();
       if (S.view === 'orders' && !isTyping()) loadOrders({ silent: true });
     }
   });
@@ -359,7 +361,8 @@ function renderShell() {
     h('a', { class: 'sync-pill', id: 'syncPill', href: '#/stores' }, h('span', { class: 'dot' }), '불러오는 중'),
     syncBtn
   );
-  $('#app').replaceChildren(h('div', { class: 'shell' }, top, nav, h('main', { class: 'view', id: 'view' })));
+  const pushBanner = h('div', { class: 'push-banner hidden', id: 'pushBanner', role: 'alert' });
+  $('#app').replaceChildren(h('div', { class: 'shell' }, top, nav, pushBanner, h('main', { class: 'view', id: 'view' })));
 }
 
 function setNav(name) {
@@ -415,6 +418,10 @@ function paintSync() {
   const pill = $('#syncPill');
   if (!pill || !S.sync) return;
   const st = S.sync;
+  // 알림 받을 곳이 하나도 없으면 경고 (웹푸시 기기 0대 + 텔레그램·ntfy 꺼짐)
+  const al = st.alerting;
+  S.noAlertTarget = !!(al && al.newOrder && !al.telegram && !al.ntfy && (!al.webpush || al.devices === 0));
+  paintPushBanner();
   const errs = st.stores.filter((s) => s.enabled && s.last_error);
   const active = st.stores.filter((s) => s.enabled);
   let dotCls = 'dot';
@@ -2270,9 +2277,113 @@ async function enablePush() {
   if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
   await api('POST', '/api/push/subscribe', { subscription: sub.toJSON() });
   await api('PUT', '/api/settings', { notify: { webpush: { enabled: true } } });
+  lsSet('pushWanted', '1'); // 이 기기는 알림을 받기로 함 → 등록이 풀리면 다시 연결
+}
+
+// ---------- 알림 등록이 풀렸을 때 (아이폰은 iOS 업데이트·앱 재설치 등으로 등록이 만료됨) ----------
+const lsGet = (k) => {
+  try {
+    return localStorage.getItem(k);
+  } catch {
+    return null;
+  }
+};
+const lsSet = (k, v) => {
+  try {
+    if (v === null) localStorage.removeItem(k);
+    else localStorage.setItem(k, v);
+  } catch {}
+};
+
+// 앱을 열 때: 이 기기 알림 등록이 서버에 있는지 확인 → 없거나 만료됐으면 다시 등록, 안 되면 배너
+let ensuringPush = null;
+let lastEnsure = 0;
+function ensurePush() {
+  if (ensuringPush || Date.now() - lastEnsure < 60000) return ensuringPush;
+  lastEnsure = Date.now();
+  ensuringPush = (async () => {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window) || !window.isSecureContext) return;
+    const wanted = lsGet('pushWanted') === '1';
+    if (Notification.permission !== 'granted') {
+      S.pushLost = wanted; // 이 기기에서 켰었는데 권한이 없어짐
+      return;
+    }
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (sub) {
+      const r = await api('POST', '/api/push/check', { endpoint: sub.endpoint });
+      if (!r.enabled) return;
+      if (r.known && !r.dead) {
+        S.pushLost = false;
+        lsSet('pushWanted', '1');
+        return;
+      }
+      if (!r.dead) {
+        // 서버만 잊은 경우: 그대로 다시 등록
+        await api('POST', '/api/push/subscribe', { subscription: sub.toJSON() });
+        S.pushLost = false;
+        lsSet('pushWanted', '1');
+        return;
+      }
+      await sub.unsubscribe().catch(() => {});
+      sub = null;
+    } else if (!wanted) return;
+    // 만료됐거나 등록이 사라짐 → 새로 등록 (아이폰은 버튼을 눌러야만 될 수 있음)
+    try {
+      const { publicKey } = await api('GET', '/api/push/key');
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8Array(publicKey) });
+      await api('POST', '/api/push/subscribe', { subscription: sub.toJSON() });
+      S.pushLost = false;
+      lsSet('pushWanted', '1');
+      toast('휴대폰 알림을 다시 연결했습니다', 'ok');
+    } catch {
+      S.pushLost = true;
+    }
+  })()
+    .catch(() => {})
+    .finally(() => {
+      ensuringPush = null;
+      paintPushBanner();
+    });
+  return ensuringPush;
+}
+
+function paintPushBanner() {
+  const el = $('#pushBanner');
+  if (!el) return;
+  const lost = !!S.pushLost;
+  const none = !!S.noAlertTarget;
+  if (!lost && !none) return el.classList.add('hidden');
+  const denied = 'Notification' in window && Notification.permission === 'denied';
+  const msg = lost
+    ? denied
+      ? '이 기기의 주문 알림 권한이 꺼졌어요. 아이폰 설정 → 알림 → 오더허브에서 알림을 허용해주세요.'
+      : '이 기기의 주문 알림 연결이 풀렸어요. 아래 버튼을 한 번 눌러 다시 연결해주세요.'
+    : '주문 알림을 받을 기기가 하나도 없어요. 휴대폰 오더허브 앱에서 알림을 켜주세요.';
+  const btn = denied
+    ? null
+    : h(
+        'button',
+        {
+          class: 'btn sm primary',
+          onclick: (e) =>
+            withBtn(e.currentTarget, async () => {
+              await enablePush();
+              S.pushLost = false;
+              toast('이 기기에서 주문 알림을 받습니다', 'ok');
+              refreshSync();
+              paintPushBanner();
+            }),
+        },
+        icon('bell', 'sm'),
+        lost ? '알림 다시 켜기' : '이 기기에서 알림 받기'
+      );
+  el.replaceChildren(...[h('span', { class: 'pb-text' }, '🔕 ', msg), btn].filter(Boolean));
+  el.classList.remove('hidden');
 }
 
 async function disablePush() {
+  lsSet('pushWanted', null);
   const sub = await currentSubscription();
   if (sub) {
     await api('POST', '/api/push/unsubscribe', { endpoint: sub.endpoint });

@@ -96,6 +96,16 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     assert.equal(mock.state.ntfy.messages.at(-1).topic, 'orderhub-test');
   });
 
+  await t.test('알림 받을 곳 확인: 상태에 알림 채널·기기 수, 이 기기 등록 확인', async () => {
+    const st = await call('GET', '/api/sync/status');
+    assert.equal(st.alerting.telegram, true);
+    assert.equal(st.alerting.devices, 0);
+    assert.equal(st.alerting.newOrder, true);
+    const chk = await call('POST', '/api/push/check', { endpoint: 'https://web.push.apple.com/abc' });
+    assert.deepEqual(chk, { known: false, dead: false, enabled: false, subscriptions: 0 }, '이 테스트는 웹푸시를 끄고 텔레그램을 씀');
+    assert.equal(st.alerting.webpush, false);
+  });
+
   await t.test('스토어 연결 테스트 + 등록 + 첫 수집(알림 없이 가져오기)', async () => {
     naverAddOrder(mock.state, { productOrderId: '2026112200000101', orderId: '2026112290000001', name: '홍길동' });
     naverAddOrder(mock.state, { productOrderId: '2026112200000102', orderId: '2026112290000002', name: '고길동' });

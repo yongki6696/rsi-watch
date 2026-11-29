@@ -425,6 +425,11 @@ function register(router, app) {
     db.addEvent({ type: 'notify', message: '웹푸시 기기 등록' });
     return { ok: true, subscriptions: notifier.webpush.count() };
   });
+  // 이 기기의 알림 등록 상태 (앱을 열 때 확인 → 만료됐으면 자동으로 다시 등록)
+  router.post('/api/push/check', (req) => {
+    const endpoint = String(req.body?.endpoint || '');
+    return { ...notifier.webpush.check(endpoint), enabled: !!notifier.getConfig().webpush.enabled, subscriptions: notifier.webpush.count() };
+  });
   router.post('/api/push/unsubscribe', (req) => {
     if (req.body?.endpoint) notifier.webpush.unsubscribe(req.body.endpoint);
     return { ok: true, subscriptions: notifier.webpush.count() };

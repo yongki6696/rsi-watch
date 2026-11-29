@@ -294,6 +294,10 @@ ol.steps li { margin: 4px 0; }
 .order-top .time { font-size: 12px; color: var(--text-3); white-space: nowrap; margin-left: auto; }
 .inq .order-top { flex-wrap: wrap; row-gap: 6px; }
 .notice .btn .ic { color: inherit; }
+.push-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 10px 16px 0; padding: 11px 13px; border-radius: 12px; background: var(--warn-soft); color: var(--text); font-size: 13.5px; font-weight: 600; box-shadow: var(--shadow); }
+.push-banner .pb-text { flex: 1 1 200px; min-width: 0; }
+.push-banner.hidden { display: none; }
+@media (min-width: 900px) { .push-banner { margin: 14px 28px 0 248px; } }
 .claim-why { display: grid; gap: 6px; margin-top: 10px; padding: 9px 11px; border-radius: 10px; background: var(--danger-soft, #fdecec); font-size: 13px; }
 .claim-sec .why-row + .why-row { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
 .why { display: grid; gap: 3px; }

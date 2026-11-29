@@ -92,8 +92,15 @@ class SyncEngine {
       unseen: this.orders.unseenCount(),
       backfill: this.backfillState,
       version: APP_VERSION,
+      // 알림 받을 곳이 있는지 (웹푸시 기기 0대면 화면에 경고)
+      alerting: this.notifier ? this.alerting() : null,
       stores,
     };
+  }
+
+  alerting() {
+    const c = this.notifier.getConfig();
+    return { webpush: !!c.webpush.enabled, devices: this.notifier.webpush.count(), telegram: !!c.telegram.enabled, ntfy: !!c.ntfy.enabled, newOrder: c.events.newOrder !== false };
   }
 
   runAll(opts = {}) {
