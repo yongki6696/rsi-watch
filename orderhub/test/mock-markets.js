@@ -72,8 +72,8 @@ function jsonRawIds(obj) {
 
 function createState() {
   return {
-    naver: { tokens: new Set(), orders: new Map(), changes: [], inquiries: [], qnas: [], failInquiries: false, calls: { confirm: [], dispatch: [], token: 0, answers: [], qnaAnswers: [], claimApprove: [] } },
-    coupang: { sheets: new Map(), inquiries: [], callCenter: [], returns: [], calls: { ack: [], invoices: [], list: [], single: [], inquiries: [], callCenter: [], replies: [], returnLists: [], returnActions: [] }, rejectAuth: false },
+    naver: { tokens: new Set(), orders: new Map(), changes: [], inquiries: [], qnas: [], products: [], failInquiries: false, calls: { confirm: [], dispatch: [], token: 0, answers: [], qnaAnswers: [], claimApprove: [], productSearch: [], productStatus: [], productDelete: [] } },
+    coupang: { sheets: new Map(), inquiries: [], callCenter: [], returns: [], products: [], calls: { ack: [], invoices: [], list: [], single: [], inquiries: [], callCenter: [], replies: [], returnLists: [], returnActions: [], productList: [], itemStop: [], productDelete: [] }, rejectAuth: false },
     eleven: { orders: new Map(), cancelReq: [], canceled: [], qnas: [], returns: [], calls: { pack: [], deliver: [], qna: [], answers: [], returns: [] } },
     telegram: { messages: [] },
     ntfy: { messages: [] },
@@ -181,6 +181,33 @@ async function handleNaver(state, req, res, url) {
     }
     return send(200, { timestamp: kstIso(), traceId: 't', data: { successProductOrderInfos: ok, failProductOrderInfos: [] } });
   }
+  // 상품 목록 (Spring Page): productStatusTypes 로 걸러서, size 개씩
+  if (path === '/v1/products/search' && req.method === 'POST') {
+    const body = JSON.parse((await readBody(req)) || '{}');
+    state.naver.calls.productSearch.push(body);
+    if (!Array.isArray(body.productStatusTypes) || !body.page || !body.size || body.size > 500) return send(400, { code: 'BadRequest', message: 'bad search' });
+    const all = state.naver.products.filter((p) => body.productStatusTypes.includes(p.channelProducts[0].statusType));
+    const contents = all.slice((body.page - 1) * body.size, body.page * body.size);
+    return send(200, { contents, page: body.page, size: body.size, totalElements: all.length, totalPages: Math.max(1, Math.ceil(all.length / body.size)) });
+  }
+  // 판매 상태 변경 / 원상품 삭제
+  let pm;
+  if ((pm = path.match(/^\/v1\/products\/origin-products\/(\d+)\/change-status$/)) && req.method === 'PUT') {
+    const body = JSON.parse((await readBody(req)) || '{}');
+    state.naver.calls.productStatus.push({ no: pm[1], ...body });
+    const p = state.naver.products.find((x) => String(x.originProductNo) === pm[1]);
+    if (!p || !['SALE', 'SUSPENSION'].includes(body.statusType)) return send(400, { code: 'BadRequest', message: '상품을 찾을 수 없거나 잘못된 상태' });
+    for (const ch of p.channelProducts) ch.statusType = body.statusType;
+    return send(200, {});
+  }
+  if ((pm = path.match(/^\/v2\/products\/origin-products\/(\d+)$/)) && req.method === 'DELETE') {
+    state.naver.calls.productDelete.push(pm[1]);
+    const i = state.naver.products.findIndex((x) => String(x.originProductNo) === pm[1]);
+    if (i < 0) return send(404, { code: 'NotFound', message: '상품 없음' });
+    state.naver.products.splice(i, 1);
+    res.writeHead(204);
+    return res.end();
+  }
   // 취소 요청 승인 / 반품 승인: 취소는 취소요청 상태에서, 반품은 수거완료 뒤에만
   let cm;
   if ((cm = path.match(/^\/v1\/pay-order\/seller\/product-orders\/([^/]+)\/claim\/(cancel|return)\/approve$/)) && req.method === 'POST') {
@@ -266,7 +293,7 @@ async function handleNaver(state, req, res, url) {
 }
 
 // ---------------- 쿠팡 ----------------
-function coupangAddSheet(state, { shipmentBoxId, orderId, vendorItemId, name = '이쿠팡', product = '스테인리스 텀블러', option = '실버', qty = 1, price = 18900, status = 'ACCEPT', productId = null }) {
+function coupangAddSheet(state, { shipmentBoxId, orderId, vendorItemId, name = '이쿠팡', product = '스테인리스 텀블러', option = '실버', qty = 1, price = 18900, status = 'ACCEPT', productId = null, sellerProductId = null }) {
   const sheet = {
     shipmentBoxId: `#${shipmentBoxId}`,
     orderId: `#${orderId}`,
@@ -282,6 +309,7 @@ function coupangAddSheet(state, { shipmentBoxId, orderId, vendorItemId, name = '
       {
         vendorItemId: `#${vendorItemId}`,
         ...(productId ? { productId: `#${productId}` } : {}),
+        ...(sellerProductId ? { sellerProductId: `#${sellerProductId}` } : {}),
         vendorItemName: `${product}, ${option}`,
         sellerProductName: product,
         sellerProductItemName: option,
@@ -375,6 +403,38 @@ async function handleCoupang(state, req, res, url) {
     state.coupang.calls.inquiries.push(Object.fromEntries(s.entries()));
     if (!/^\d{4}-\d{2}-\d{2}$/.test(s.get('inquiryStartAt') || '') || s.get('vendorId') !== COUPANG.vendorId) return send(400, { code: 'ERROR', message: 'bad inquiry params' });
     return send(200, { code: 200, message: 'OK', data: { content: state.coupang.inquiries, pagination: { currentPage: 1, totalPages: 1 } } });
+  }
+  // 등록상품 목록: nextToken 으로 2개씩 끊어서 (페이지 넘김 확인)
+  const SPATH = '/v2/providers/seller_api/apis/api/v1/marketplace';
+  if (url.pathname === `${SPATH}/seller-products` && req.method === 'GET') {
+    const s = url.searchParams;
+    state.coupang.calls.productList.push(Object.fromEntries(s.entries()));
+    if (s.get('vendorId') !== COUPANG.vendorId || Number(s.get('maxPerPage') || 10) > 100) return send(400, { code: 'ERROR', message: 'bad params' });
+    const start = Number(s.get('nextToken') || 0);
+    const page = state.coupang.products.slice(start, start + 2).map(({ items, ...p }) => p);
+    const next = start + 2 < state.coupang.products.length ? String(start + 2) : '';
+    return send(200, { code: 'SUCCESS', message: '', nextToken: next, data: page });
+  }
+  if ((m = url.pathname.match(/^\/v2\/providers\/seller_api\/apis\/api\/v1\/marketplace\/seller-products\/(\d+)$/))) {
+    const p = state.coupang.products.find((x) => String(x.sellerProductId) === m[1]);
+    if (req.method === 'GET') {
+      if (!p) return send(404, { code: 'ERROR', message: '상품 없음' });
+      return send(200, { code: 'SUCCESS', data: { sellerProductId: p.sellerProductId, items: p.items.map((it) => ({ vendorItemId: it.vendorItemId, itemName: it.name })) } });
+    }
+    if (req.method === 'DELETE') {
+      state.coupang.calls.productDelete.push(m[1]);
+      if (!p) return send(400, { code: 'ERROR', message: '상품 없음' });
+      if (p.items.some((it) => !it.stopped)) return send(400, { code: 'ERROR', message: '판매중인 옵션이 있어 삭제할 수 없습니다' });
+      state.coupang.products.splice(state.coupang.products.indexOf(p), 1);
+      return send(200, { code: 'SUCCESS', message: '삭제되었습니다' });
+    }
+  }
+  if ((m = url.pathname.match(/^\/v2\/providers\/seller_api\/apis\/api\/v1\/marketplace\/vendor-items\/(\d+)\/sales\/stop$/)) && req.method === 'PUT') {
+    state.coupang.calls.itemStop.push(m[1]);
+    const it = state.coupang.products.flatMap((p) => p.items).find((x) => String(x.vendorItemId) === m[1]);
+    if (!it) return send(400, { code: 'ERROR', message: '옵션 없음' });
+    it.stopped = true;
+    return send(200, { code: 'SUCCESS', message: '판매중지' });
   }
   // 반품/취소 요청 목록 (v6): status RU·UC·PR·CC, 날짜 yyyy-MM-dd (31일 이내), 50건씩
   if ((m = url.pathname.match(/^\/v2\/providers\/openapi\/apis\/api\/v6\/vendors\/([^/]+)\/returnRequests$/)) && req.method === 'GET') {

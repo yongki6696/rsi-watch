@@ -298,6 +298,15 @@ ol.steps li { margin: 4px 0; }
 .push-banner .pb-text { flex: 1 1 200px; min-width: 0; }
 .push-banner.hidden { display: none; }
 @media (min-width: 900px) { .push-banner { margin: 14px 28px 0 248px; } }
+.prod-list { display: grid; gap: 2px; margin-top: 8px; }
+.prod-row { display: flex; gap: 10px; align-items: flex-start; padding: 10px 2px; border-top: 1px solid var(--border); cursor: pointer; }
+.prod-row input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
+.pr-main { min-width: 0; flex: 1; }
+.pr-name { font-weight: 650; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-all; }
+.pr-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; font-size: 12.5px; color: var(--text-2); }
+.prod-bar { position: sticky; top: calc(var(--top-h) + var(--safe-t) + 6px); }
+.prod-bar .btn { padding: 0 10px; }
+.fail-list { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: var(--text-2); }
 .claim-why { display: grid; gap: 6px; margin-top: 10px; padding: 9px 11px; border-radius: 10px; background: var(--danger-soft, #fdecec); font-size: 13px; }
 .claim-sec .why-row + .why-row { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
 .why { display: grid; gap: 3px; }

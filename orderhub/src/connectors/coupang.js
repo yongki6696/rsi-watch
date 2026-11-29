@@ -136,7 +136,7 @@ function normalizeSheet(s) {
       marketState: canceled ? 'CANCELED' : state,
       marketStatus,
       claim: !canceled && hold > 0 ? 'CANCEL' : null,
-      extra: { shipmentBoxId: boxId, orderId: orderNo, vendorItemId: str(it.vendorItemId), displayProductId: str(it.productId) },
+      extra: { shipmentBoxId: boxId, orderId: orderNo, vendorItemId: str(it.vendorItemId), displayProductId: str(it.productId), sellerProductId: str(it.sellerProductId) },
       raw: { ...s, orderItems: [it] },
     };
   });
@@ -458,6 +458,75 @@ async function approveClaim(ctx, order, items, type) {
   return { ok: [...ok], failed: [...failed].map(([itemKey, message]) => ({ itemKey, message })) };
 }
 
+// ---------- 상품 (안 팔린 상품 정리) ----------
+const SP = '/v2/providers/seller_api/apis/api/v1/marketplace';
+
+async function fetchProducts(ctx, { onProgress } = {}) {
+  const out = [];
+  let nextToken = '';
+  for (let page = 0; page < 300; page++) {
+    const r = await api(ctx, 'GET', `${SP}/seller-products`, { query: { vendorId: ctx.creds.vendorId, nextToken, maxPerPage: 100 } });
+    const list = Array.isArray(r?.data) ? r.data : [];
+    for (const p of list) {
+      const id = str(p.sellerProductId);
+      if (!id || /삭제/.test(str(p.statusName))) continue;
+      out.push({
+        key: id,
+        name: str(p.sellerProductName),
+        status: str(p.statusName),
+        statusLabel: str(p.statusName),
+        code: '',
+        regAt: toIso(p.createdAt),
+        matchKeys: [id],
+        extra: { productId: str(p.productId), brand: str(p.brand) },
+      });
+    }
+    onProgress?.(out.length);
+    nextToken = str(r?.nextToken);
+    if (!nextToken || !list.length) break;
+    await sleep(ctx.config.productGapMs ?? 200);
+  }
+  return out;
+}
+
+// 등록상품의 옵션(vendorItemId) 전부 판매중지 - 쿠팡은 옵션 단위로만 판매중지됨
+async function stopAllItems(ctx, sellerProductId) {
+  const r = await api(ctx, 'GET', `${SP}/seller-products/${encodeURIComponent(sellerProductId)}`);
+  const items = Array.isArray(r?.data?.items) ? r.data.items : [];
+  const vids = items.map((it) => str(it.vendorItemId)).filter(Boolean);
+  for (const vid of vids) {
+    await api(ctx, 'PUT', `${SP}/vendor-items/${encodeURIComponent(vid)}/sales/stop`);
+    await sleep(ctx.config.productGapMs ?? 200);
+  }
+  return vids.length;
+}
+
+// 판매중지: 옵션 전부 sales/stop / 삭제: 옵션 전부 판매중지한 뒤 DELETE seller-products (쿠팡 규정)
+async function productAction(ctx, products, action) {
+  const ok = [];
+  const failed = [];
+  for (const p of products) {
+    try {
+      if (action === 'suspend') {
+        const n = await stopAllItems(ctx, p.key);
+        if (!n) throw new Error('판매 중인 옵션이 없습니다 (승인 전 상품일 수 있어요)');
+      } else {
+        try {
+          await stopAllItems(ctx, p.key);
+        } catch (e) {
+          if (e.network) throw e; // 승인 전 상품은 옵션번호가 없어도 바로 삭제 가능
+        }
+        await api(ctx, 'DELETE', `${SP}/seller-products/${encodeURIComponent(p.key)}`);
+      }
+      ok.push(p.key);
+    } catch (e) {
+      if (e.network) throw e;
+      failed.push({ key: p.key, message: e.message });
+    }
+  }
+  return { ok, failed };
+}
+
 // 상품별 고객문의 (답변은 Wing 에서)
 async function fetchOnline(ctx) {
   const now = new Date();
@@ -591,6 +660,12 @@ module.exports = {
   answerCheck,
   answerInquiry,
   approveClaim,
+  // 안 팔린 상품 정리
+  backfillMaxDays: 186,
+  fetchProducts,
+  suspendProducts: (ctx, products) => productAction(ctx, products, 'suspend'),
+  deleteProducts: (ctx, products) => productAction(ctx, products, 'delete'),
+  productPageUrl: (p) => (p.extra?.productId ? `https://www.coupang.com/vp/products/${encodeURIComponent(p.extra.productId)}` : ''),
 
   async test(ctx) {
     const state = {};

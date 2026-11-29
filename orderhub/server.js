@@ -20,6 +20,7 @@ const { SalesReport } = require('./src/sales');
 const { Notifier } = require('./src/notify');
 const { SyncEngine } = require('./src/sync');
 const { Actions } = require('./src/actions');
+const { ProductStore, ProductService } = require('./src/products');
 const { Router, readBody, parseCookies, sendJson, serveStatic } = require('./src/http');
 const { register, detectPublicIp } = require('./src/routes');
 const { HttpError } = require('./src/util');
@@ -35,9 +36,10 @@ function createApp(cfg = config) {
   const sync = new SyncEngine({ db, secrets, config: cfg, notifier, orders, inquiries });
   const actions = new Actions({ db, orders, sync });
   sync.actions = actions;
+  const products = new ProductService({ db, products: new ProductStore(db), sync });
 
   const router = new Router();
-  const app = { db, secrets, auth, orders, inquiries, sales, notifier, sync, actions, config: cfg, router };
+  const app = { db, secrets, auth, orders, inquiries, sales, notifier, sync, actions, products, config: cfg, router };
   register(router, app);
 
   const publicDir = path.join(cfg.root, 'public');

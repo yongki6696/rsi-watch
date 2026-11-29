@@ -46,7 +46,7 @@ function ids(body) {
 }
 
 function register(router, app) {
-  const { db, auth, orders, inquiries, sales, actions, sync, notifier, secrets, config } = app;
+  const { db, auth, orders, inquiries, sales, actions, sync, notifier, secrets, config, products } = app;
 
   function storeView(s) {
     let maskedCreds = {};
@@ -262,14 +262,55 @@ function register(router, app) {
   router.get('/api/sales/backfill', () => ({ backfill: sync.backfillState }));
   router.post('/api/sales/backfill', (req) => {
     const days = Number(req.body?.days);
-    if (!Number.isInteger(days) || days < 1 || days > 31) throw new HttpError(400, '1~31일 중에서 골라주세요');
     const storeId = req.body?.storeId ? Number(req.body.storeId) : null;
-    if (storeId && !db.get('SELECT id FROM stores WHERE id = ?', storeId)) throw new HttpError(404, '스토어를 찾을 수 없습니다');
+    const st = storeId ? db.get('SELECT id, type FROM stores WHERE id = ?', storeId) : null;
+    if (storeId && !st) throw new HttpError(404, '스토어를 찾을 수 없습니다');
+    // 스마트스토어·쿠팡은 한 스토어씩 최대 186일(약 6개월)까지 (안 팔린 상품 정리용)
+    let max = 31;
+    try {
+      if (st) max = Math.max(31, getConnector(st.type).backfillMaxDays || 31);
+    } catch {}
+    if (!Number.isInteger(days) || days < 1 || days > max) throw new HttpError(400, `1~${max}일 중에서 골라주세요`);
     if (!sync.backfillState?.running) {
       db.addEvent({ storeId, type: 'sync', message: `지난 ${days}일 주문 불러오기 시작` });
       sync.backfill({ days, storeId }).catch(() => {});
     }
     return { backfill: sync.backfillState };
+  });
+
+  // ---------- 안 팔린 상품 정리 ----------
+  router.get('/api/products', (req) => {
+    const supported = db
+      .all('SELECT id, type, name FROM stores WHERE enabled = 1 ORDER BY id')
+      .filter((s) => {
+        try {
+          return !!getConnector(s.type).fetchProducts;
+        } catch {
+          return false;
+        }
+      });
+    const months = [3, 6].includes(Number(req.query.months)) ? Number(req.query.months) : 6;
+    // 고른 스토어가 지워졌거나 꺼졌으면 첫 스토어로
+    const want = Number(req.query.store);
+    const storeId = supported.some((s) => s.id === want) ? want : supported[0]?.id || null;
+    if (!storeId) return { stores: supported, months, job: products.jobView() };
+    const r = products.candidates(storeId, months);
+    return {
+      stores: supported,
+      storeId: r.store.id,
+      months,
+      coverage: r.coverage,
+      fetchedAt: r.fetchedAt,
+      total: r.total,
+      candidates: r.candidates,
+      job: products.jobView(),
+    };
+  });
+  router.get('/api/products/job', () => ({ job: products.jobView() }));
+  router.post('/api/products/fetch', (req) => ({ job: products.startFetch(Number(req.body?.storeId)) }));
+  router.post('/api/products/action', (req) => {
+    const months = [3, 6].includes(Number(req.body?.months)) ? Number(req.body.months) : 6;
+    return { job: products.startAction(Number(req.body?.storeId), str(req.body?.action), req.body?.ids, months) };
   });
 
   // ---------- 고객 문의 ----------

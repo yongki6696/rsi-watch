@@ -131,6 +131,22 @@ CREATE TABLE IF NOT EXISTS inquiries (
 );
 CREATE INDEX IF NOT EXISTS idx_inquiries_open ON inquiries(answered, asked_at);
 
+CREATE TABLE IF NOT EXISTS products (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  store_id INTEGER NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  product_key TEXT NOT NULL,
+  name TEXT,
+  status TEXT,
+  status_label TEXT,
+  code TEXT,
+  reg_at TEXT,
+  match_keys TEXT,
+  extra TEXT,
+  fetched_at TEXT NOT NULL,
+  suspended_at TEXT,
+  UNIQUE(store_id, product_key)
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   created_at TEXT NOT NULL,

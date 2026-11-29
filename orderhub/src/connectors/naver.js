@@ -224,7 +224,7 @@ function normalize(detail) {
       marketStatus,
       claim,
       claimInfo: claimInfoOf(detail),
-      extra: { productOrderId: str(p.productOrderId), orderId: str(o.orderId), claimType: str(p.claimType), claimStatus: str(p.claimStatus) },
+      extra: { productOrderId: str(p.productOrderId), orderId: str(o.orderId), claimType: str(p.claimType), claimStatus: str(p.claimStatus), originProductId: str(p.originalProductId || p.originProductId) },
       raw: detail,
     },
   };
@@ -279,6 +279,67 @@ async function fetchChangedIds(ctx, fromDate, toDate, { gapMs = 0 } = {}) {
     if (gapMs && from < end) await sleep(gapMs); // 지난 주문 불러오기처럼 여러 날을 조회할 때 호출 간격
   }
   return [...ids];
+}
+
+// ---------- 상품 (안 팔린 상품 정리) ----------
+const PRODUCT_STATUS = { SALE: '판매중', OUTOFSTOCK: '품절', SUSPENSION: '판매중지', WAIT: '판매대기', CLOSE: '판매종료', PROHIBITION: '판매금지' };
+
+// 상품 API 권한이 없을 때 안내
+function productApiError(e) {
+  if (/권한 없음|HTTP 403|GW\.AUTHZ/i.test(e.message)) {
+    return Object.assign(new Error("스마트스토어 상품 API 권한이 없습니다. 커머스API센터 → 애플리케이션 → API 권한에서 '상품'을 추가하고 다시 시도해주세요."), { status: 403 });
+  }
+  return e;
+}
+
+async function fetchProducts(ctx, { onProgress } = {}) {
+  const out = [];
+  for (let page = 1; page <= 200; page++) {
+    let r;
+    try {
+      r = await api(ctx, 'POST', '/v1/products/search', { body: { productStatusTypes: Object.keys(PRODUCT_STATUS), page, size: 100, orderType: 'NO' } });
+    } catch (e) {
+      throw productApiError(e);
+    }
+    const contents = r?.contents || [];
+    for (const c of contents) {
+      const chs = Array.isArray(c.channelProducts) ? c.channelProducts : [];
+      const ch = chs[0] || {};
+      const origin = str(c.originProductNo || ch.originProductNo);
+      if (!origin) continue;
+      out.push({
+        key: origin,
+        name: str(ch.name),
+        status: str(ch.statusType),
+        statusLabel: PRODUCT_STATUS[ch.statusType] || str(ch.statusType),
+        code: str(ch.sellerManagementCode),
+        regAt: toIso(ch.regDate),
+        matchKeys: [origin, ...chs.map((x) => str(x.channelProductNo)).filter(Boolean)],
+        extra: { channelProductNo: str(ch.channelProductNo), price: toInt(ch.salePrice), stock: toInt(ch.stockQuantity) },
+      });
+    }
+    onProgress?.(out.length, toInt(r?.totalElements));
+    if (!contents.length || page >= toInt(r?.totalPages, 1)) break;
+    await sleep(ctx.config.productGapMs ?? 200);
+  }
+  return out;
+}
+
+// 판매중지: PUT /v1/products/origin-products/{원상품번호}/change-status {statusType: SUSPENSION}
+// 삭제: DELETE /v2/products/origin-products/{원상품번호} (채널 상품 포함, 되돌릴 수 없음)
+async function productAction(ctx, products, action) {
+  const ok = [];
+  const failed = [];
+  for (const p of products) {
+    try {
+      if (action === 'suspend') await api(ctx, 'PUT', `/v1/products/origin-products/${encodeURIComponent(p.key)}/change-status`, { body: { statusType: 'SUSPENSION' } });
+      else await api(ctx, 'DELETE', `/v2/products/origin-products/${encodeURIComponent(p.key)}`);
+      ok.push(p.key);
+    } catch (e) {
+      failed.push({ key: p.key, message: productApiError(e).message });
+    }
+  }
+  return { ok, failed };
 }
 
 const meta = {
@@ -339,6 +400,13 @@ module.exports = {
   //   POST /v1/pay-order/seller/product-orders/{productOrderId}/claim/cancel/approve
   //   POST /v1/pay-order/seller/product-orders/{productOrderId}/claim/return/approve (보통 수거완료 뒤)
   _claimInfoOf: claimInfoOf,
+
+  // 안 팔린 상품 정리
+  backfillMaxDays: 186,
+  fetchProducts,
+  suspendProducts: (ctx, products) => productAction(ctx, products, 'suspend'),
+  deleteProducts: (ctx, products) => productAction(ctx, products, 'delete'),
+  productPageUrl: (p) => (p.extra?.channelProductNo ? `https://smartstore.naver.com/main/products/${encodeURIComponent(p.extra.channelProductNo)}` : ''),
 
   async approveClaim(ctx, order, items, type) {
     const kind = type === 'CANCEL' ? 'cancel' : 'return';
