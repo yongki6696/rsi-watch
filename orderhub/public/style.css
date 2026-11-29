@@ -459,8 +459,11 @@ details.raw pre { max-height: 300px; overflow: auto; font-size: 11.5px; backgrou
 .range-row .input.date { min-height: 40px; padding: 6px 6px; font-size: 14px; text-align: center; min-width: 0; }
 @media (pointer: coarse) { .range-row .input.date::-webkit-calendar-picker-indicator { display: none; } }
 .range-row .icon-btn:disabled { opacity: 0.35; cursor: default; transform: none; }
-.preset-row, .store-filter { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
-.preset-row::-webkit-scrollbar, .store-filter::-webkit-scrollbar { display: none; }
+.preset-row { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.preset-row::-webkit-scrollbar { display: none; }
+/* 스토어 버튼: 많으면 다음 줄로 (옆으로 넘기는 방식은 PC에서 잘려 보임) */
+.store-filter { display: flex; flex-wrap: wrap; gap: 6px; }
+.store-filter .chip-btn { max-width: 100%; overflow: hidden; }
 .preset-row { padding: 10px 0 0; }
 .sales-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
 .btn.sm.icon-only { width: 34px; padding: 0; }
