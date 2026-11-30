@@ -1,0 +1,12 @@
+{
+  "name": "desk-clock",
+  "version": "1.0.0",
+  "private": true,
+  "description": "아이패드용 탁상시계 웹앱 — 아날로그 시계, 날씨, 달력, 실시간 하늘·3D 지구",
+  "type": "module",
+  "scripts": {
+    "start": "python3 -m http.server 8080 --directory public",
+    "test": "node --test --no-warnings test/*.test.js",
+    "shots": "node e2e/shots.mjs"
+  }
+}

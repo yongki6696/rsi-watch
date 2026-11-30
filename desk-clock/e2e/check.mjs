@@ -1,0 +1,201 @@
+// 동작 확인: 바늘 각도, 설정 변경, 도시 선택, 달력 이동, 야간 디밍, 날씨 실패·저장본
+//   node e2e/check.mjs
+import { createRequire } from 'node:module';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.webmanifest': 'application/manifest+json',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.mp4': 'video/mp4' };
+
+const server = http.createServer((req, res) => {
+  let p = path.join(ROOT, decodeURIComponent(new URL(req.url, 'http://x').pathname));
+  if (!p.startsWith(ROOT)) { res.writeHead(403).end(); return; }
+  if (fs.existsSync(p) && fs.statSync(p).isDirectory()) p = path.join(p, 'index.html');
+  if (!fs.existsSync(p)) { res.writeHead(404).end(); return; }
+  res.writeHead(200, { 'Content-Type': TYPES[path.extname(p)] || 'application/octet-stream' });
+  fs.createReadStream(p).pipe(res);
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const BASE = `http://127.0.0.1:${server.address().port}/index.html`;
+
+function forecast(lat, temp) {
+  const hours = [];
+  for (let i = 0; i < 96; i++) {
+    const d = Math.floor(i / 24) + 29, h = i % 24;
+    hours.push(`2026-11-${d}T${String(h).padStart(2, '0')}:00`.replace('-11-31', '-12-01').replace('-11-32', '-12-02'));
+  }
+  return {
+    latitude: lat, longitude: 127, timezone: 'Asia/Seoul',
+    current: { time: '2026-11-30T15:30', temperature_2m: temp, relative_humidity_2m: 40, apparent_temperature: temp - 3, is_day: 1,
+      precipitation: 0, weather_code: 2, cloud_cover: 40, wind_speed_10m: 3.1, wind_direction_10m: 290 },
+    hourly: { time: hours, temperature_2m: hours.map((_, i) => 3 + (i % 24) / 4), precipitation_probability: hours.map(() => 10),
+      weather_code: hours.map(() => 2), is_day: hours.map((t) => (+t.slice(11, 13) >= 8 && +t.slice(11, 13) < 17 ? 1 : 0)) },
+    daily: { time: ['2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02'], weather_code: [1, 2, 61, 1],
+      temperature_2m_max: [6, 8, 9, 7], temperature_2m_min: [-3, -2, -1, -4], sunrise: ['', '', '', ''], sunset: ['', '', '', ''],
+      precipitation_probability_max: [0, 10, 70, 0], uv_index_max: [2, 2, 1, 2] }
+  };
+}
+
+const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+
+async function open(at, settings, opts = {}) {
+  const ctx = await browser.newContext({ viewport: { width: 1180, height: 820 }, timezoneId: 'Asia/Seoul', locale: 'ko-KR' });
+  if (settings) await ctx.addInitScript((s) => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('deskclock.settings.v1', JSON.stringify(s)); sessionStorage.setItem('seeded', '1'); } }, settings);
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(at));
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(m.text()); });
+  const calls = [];
+  await page.route('https://api.open-meteo.com/**', (r) => {
+    calls.push(r.request().url());
+    if (opts.fail) return r.fulfill({ status: 503, body: 'down' });
+    const lat = +new URL(r.request().url()).searchParams.get('latitude');
+    return r.fulfill({ json: forecast(lat, lat < 36 ? 12.3 : 6.4) });
+  });
+  await page.route('https://air-quality-api.open-meteo.com/**', (r) => r.fulfill({ json: { current: { pm10: 90, pm2_5: 40 } } }));
+  await page.goto(BASE);
+  return { ctx, page, errors, calls };
+}
+
+function angleOf(m) {
+  if (!m || m === 'none') return null;
+  const v = m.match(/matrix\(([^)]+)\)/)[1].split(',').map(Number);
+  let a = (Math.atan2(v[1], v[0]) * 180) / Math.PI;
+  return (a + 360) % 360;
+}
+
+const results = [];
+async function check(name, fn) {
+  try { await fn(); results.push(['✔', name]); } catch (e) { results.push(['✘', name + ' — ' + e.message]); }
+}
+
+const SEOUL = { askedLocation: true, place: { name: '서울', lat: 37.5665, lon: 126.978, source: 'city' } };
+
+await check('바늘 각도가 실제 시각(15:42:20)과 일치', async () => {
+  const { ctx, page, errors } = await open('2026-11-30T15:42:20+09:00', Object.assign({ dial: 'glass' }, SEOUL));
+  await page.waitForSelector('body[data-weather="ok"]');
+  const a = await page.evaluate(() => ['.hand.h-hour', '.hand.h-min'].map((s) => {
+    const el = [...document.querySelectorAll(s)].find((e) => !e.parentNode.classList.contains('hand-shadow'));
+    return getComputedStyle(el).transform;
+  }));
+  const hour = angleOf(a[0]), min = angleOf(a[1]);
+  assert.ok(Math.abs(hour - 111.2) < 1.5, `hour ${hour}`);
+  assert.ok(Math.abs(min - 254) < 2.5, `minute ${min}`);
+  const txt = await page.textContent('#face-time');
+  assert.equal(txt, '오후 3:42');
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await check('설정: 시계판·초침 변경이 즉시 반영되고 저장됨', async () => {
+  const { ctx, page, errors } = await open('2026-11-30T15:42:20+09:00', SEOUL);
+  await page.waitForSelector('body[data-weather="ok"]');
+  assert.match(await page.getAttribute('#clock', 'class'), /globe-dial/);
+  await page.mouse.click(900, 100);
+  await page.click('#btn-settings');
+  await page.click('.seg[data-key="dial"] button[data-v="glass"]');
+  assert.match(await page.getAttribute('#clock', 'class'), /glass-dial/);
+  await page.click('.seg[data-key="seconds"] button[data-v="tick"]');
+  assert.equal(await page.locator('.hand.h-sec.tick').count(), 2);
+  await page.click('.seg[data-key="seconds"] button[data-v="off"]');
+  assert.match(await page.getAttribute('#clock', 'class'), /no-seconds/);
+  await page.click('.seg[data-key="numerals"] button[data-v="bars"]');
+  assert.equal(await page.locator('#face text.num').count(), 0);
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('deskclock.settings.v1')));
+  assert.equal(saved.dial, 'glass');
+  assert.equal(saved.seconds, 'off');
+  await page.click('[data-act="close"]');
+  assert.equal(await page.isHidden('#sheet'), true);
+  await page.reload();
+  await page.waitForSelector('body[data-ready="1"]');
+  assert.match(await page.getAttribute('#clock', 'class'), /glass-dial no-seconds/);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await check('도시를 고르면 그 지역 날씨를 다시 받아옴', async () => {
+  const { ctx, page, errors, calls } = await open('2026-11-30T15:42:20+09:00', SEOUL);
+  await page.waitForSelector('body[data-weather="ok"]');
+  await page.mouse.click(900, 100);
+  await page.click('#btn-settings');
+  await page.click('.s-cities button[data-city="부산"]');
+  await page.waitForFunction(() => document.querySelector('#w-now').textContent === '12');
+  assert.equal(await page.textContent('#w-place'), '부산');
+  assert.ok(calls.some((u) => u.includes('latitude=35.18')), 'busan request');
+  assert.equal(await page.textContent('#globe-label'), '부산');
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await check('달력: 다음 달(12월 성탄절)·다음 해(1월 신정)로 이동', async () => {
+  const { ctx, page, errors } = await open('2026-11-30T15:42:20+09:00', SEOUL);
+  await page.waitForSelector('body[data-ready="1"]');
+  await page.click('#c-next');
+  assert.equal(await page.textContent('#c-month'), '12월');
+  assert.equal(await page.getAttribute('.c-day.holiday:not(.other)', 'title'), '성탄절');
+  await page.click('#c-next');
+  assert.equal(await page.textContent('#c-month'), '1월');
+  assert.equal(await page.textContent('#c-year'), '2027');
+  assert.equal(await page.getAttribute('.c-day.holiday:not(.other)', 'title'), '신정');
+  await page.click('#c-prev');
+  await page.click('#c-prev');
+  assert.equal(await page.textContent('#c-month'), '11월');
+  assert.equal(await page.textContent('.c-day.today .n'), '30');
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await check('미세먼지 나쁨이면 요약 줄에 마스크 안내', async () => {
+  const { ctx, page } = await open('2026-11-30T15:42:20+09:00', SEOUL);
+  await page.waitForSelector('body[data-weather="ok"]');
+  assert.match(await page.textContent('#w-note'), /미세먼지 나쁨/);
+  assert.match(await page.textContent('#w-chips'), /초미세 나쁨/);
+  await ctx.close();
+});
+
+await check('밤(23:30)에는 화면이 약하게 어두워짐', async () => {
+  const { ctx, page } = await open('2026-11-30T23:30:00+09:00', SEOUL);
+  await page.waitForSelector('body[data-ready="1"]');
+  const op = await page.evaluate(() => +document.querySelector('#dim').style.opacity);
+  assert.ok(Math.abs(op - 0.22) < 0.01, `dim ${op}`);
+  await ctx.close();
+});
+
+await check('날씨 서버 오류: 안내 문구 + 오류 없이 재시도 대기', async () => {
+  const { ctx, page, errors } = await open('2026-11-30T15:42:20+09:00', SEOUL, { fail: true });
+  await page.waitForSelector('body[data-weather="none"]');
+  assert.equal(await page.textContent('#w-cond'), '날씨를 불러오지 못했어요');
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await check('인터넷이 끊겨도 마지막 날씨를 저장본으로 표시', async () => {
+  const first = await open('2026-11-30T15:42:20+09:00', SEOUL);
+  await first.page.waitForSelector('body[data-weather="ok"]');
+  const cache = await first.page.evaluate(() => localStorage.getItem('deskclock.weather.v1'));
+  await first.ctx.close();
+  const ctx = await browser.newContext({ viewport: { width: 1180, height: 820 }, timezoneId: 'Asia/Seoul', locale: 'ko-KR' });
+  await ctx.addInitScript(([s, c]) => {
+    localStorage.setItem('deskclock.settings.v1', JSON.stringify(s));
+    localStorage.setItem('deskclock.weather.v1', c);
+  }, [SEOUL, cache]);
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date('2026-11-30T15:50:00+09:00'));
+  await page.route('https://**open-meteo.com/**', (r) => r.abort('internetdisconnected'));
+  await page.goto(BASE);
+  await page.waitForSelector('body[data-weather="ok"]');
+  assert.equal(await page.textContent('#w-now'), '6');
+  assert.match(await page.textContent('#w-updated'), /15:42 기준/);
+  await ctx.close();
+});
+
+await browser.close();
+server.close();
+for (const [mark, name] of results) console.log(mark, name);
+process.exitCode = results.some((r) => r[0] === '✘') ? 1 : 0;

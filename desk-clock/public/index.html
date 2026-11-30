@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="하늘시계">
+<meta name="theme-color" content="#0b1530">
+<meta name="description" content="아이패드를 탁상시계로 — 아날로그 시계, 오늘의 날씨, 달력, 실시간 하늘과 3D 지구">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<title>하늘시계</title>
+</head>
+<body>
+  <canvas id="sky" aria-hidden="true"></canvas>
+  <div id="fx" aria-hidden="true"><div class="fx-layer fx-a"></div><div class="fx-layer fx-b"></div></div>
+
+  <main id="app">
+    <section id="clock-area" aria-label="아날로그 시계">
+      <div id="clock" class="clock glass-dial">
+        <div class="dial-bg"></div>
+        <div class="globe-wrap">
+          <canvas id="globe" aria-hidden="true"></canvas>
+          <div class="globe-marker"><i></i><span id="globe-label"></span></div>
+          <div class="globe-sun" title="태양 방향"></div>
+        </div>
+        <svg class="face" id="face" viewBox="0 0 1000 1000" aria-hidden="true"></svg>
+        <div class="hand-shadow"><div class="hand h-hour"></div></div>
+        <div class="hand-shadow"><div class="hand h-min"></div></div>
+        <div class="hand-shadow"><div class="hand h-sec"></div></div>
+        <div class="hand h-hour"></div>
+        <div class="hand h-min"></div>
+        <div class="hand h-sec"></div>
+      </div>
+    </section>
+
+    <section id="weather" class="card" aria-label="오늘의 날씨">
+      <div class="w-head">
+        <div class="w-place"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg><span id="w-place">서울</span></div>
+        <div class="w-updated" id="w-updated"></div>
+      </div>
+      <div class="w-main">
+        <div class="w-icon" id="w-icon"></div>
+        <div class="w-temp"><span id="w-now">--</span><span class="w-deg">°</span></div>
+        <div class="w-desc">
+          <div class="w-cond" id="w-cond">날씨를 불러오는 중</div>
+          <div class="w-hilo">
+            <span class="hi">최고 <b id="w-hi">--</b>°</span>
+            <span class="lo">최저 <b id="w-lo">--</b>°</span>
+          </div>
+          <div class="w-feels" id="w-feels"></div>
+        </div>
+      </div>
+      <div class="w-chips" id="w-chips"></div>
+      <div class="w-hourly" id="w-hourly"></div>
+      <div class="w-sun" id="w-sun"></div>
+      <div class="w-note" id="w-note"></div>
+    </section>
+
+    <section id="calendar" class="card" aria-label="달력">
+      <div class="c-head">
+        <div class="c-title"><span id="c-month"></span><span id="c-year"></span></div>
+        <div class="c-nav">
+          <button type="button" class="c-btn" id="c-prev" aria-label="이전 달">‹</button>
+          <button type="button" class="c-btn" id="c-next" aria-label="다음 달">›</button>
+        </div>
+        <div class="c-sub" id="c-sub"></div>
+      </div>
+      <div class="c-week"><span class="sun">일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span class="sat">토</span></div>
+      <div class="c-grid" id="c-grid"></div>
+      <div class="c-foot" id="c-foot"></div>
+    </section>
+  </main>
+
+  <div id="dim" aria-hidden="true"></div>
+
+  <div id="toolbar">
+    <button type="button" id="btn-settings" class="pill"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4L10.6 6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1l.3 2.6h4l.4-2.6a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg>설정</button>
+  </div>
+
+  <div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-label="설정" hidden>
+    <div class="sheet-card" id="sheet-card"></div>
+  </div>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

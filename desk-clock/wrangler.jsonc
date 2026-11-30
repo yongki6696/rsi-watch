@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // 정적 파일만 올리는 Cloudflare Worker (서버 코드 없음, 무료 플랜으로 충분)
+  // 주소: https://desk-clock.<계정>.workers.dev
+  "name": "desk-clock",
+  "compatibility_date": "2026-09-01",
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "single-page-application"
+  }
+}
