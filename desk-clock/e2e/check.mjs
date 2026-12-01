@@ -256,14 +256,23 @@ await check('플립 디자인: 아이패드를 세로 ↔ 가로로 돌리면 �
   await ctx.close();
 });
 
-await check('홈 화면 이름은 탁상시계, 아이콘은 플립 시계 미니어처', async () => {
+await check('홈 화면 이름은 탁상시계, 아이콘은 고른 디자인 색(화이트·블랙)을 따라감', async () => {
   const { ctx, page, errors } = await open('2026-11-30T10:09:30+09:00', SEOUL);
   await page.waitForSelector('body[data-ready="1"]');
   assert.equal(await page.title(), '탁상시계');
   assert.equal(await page.getAttribute('meta[name="apple-mobile-web-app-title"]', 'content'), '탁상시계');
   const manifest = await (await page.request.get(new URL('manifest.webmanifest', BASE).href)).json();
   assert.equal(manifest.short_name, '탁상시계');
-  const icons = [await page.getAttribute('link[rel="apple-touch-icon"]', 'href')].concat(manifest.icons.map((i) => i.src));
+  const touchIcon = () => page.getAttribute('link[rel="apple-touch-icon"]', 'href');
+  assert.equal(await touchIcon(), 'icons/app-white-180.png');
+  // 플립 블랙을 고르면 홈 화면에 추가할 아이콘도 검은색으로
+  await page.mouse.click(900, 100);
+  await page.click('#btn-settings');
+  await page.click('.seg[data-key="design"] button[data-v="flip-black"]');
+  assert.equal(await touchIcon(), 'icons/app-black-180.png');
+  await page.click('.seg[data-key="design"] button[data-v="flip-white"]');
+  assert.equal(await touchIcon(), 'icons/app-white-180.png');
+  const icons = ['icons/app-black-180.png', await touchIcon()].concat(manifest.icons.map((i) => i.src));
   for (const src of icons) {
     const res = await page.request.get(new URL(src, BASE).href);
     assert.equal(res.status(), 200, src);

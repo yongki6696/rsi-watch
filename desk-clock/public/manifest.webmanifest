@@ -10,8 +10,8 @@
   "background_color": "#081026",
   "theme_color": "#0b1530",
   "icons": [
-    { "src": "icons/flip-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "icons/flip-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "icons/flip-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "icons/app-white-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/app-white-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/app-white-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }

@@ -211,6 +211,8 @@ function applySettings(intro) {
   }
   wake.setEnabled(!!s.keepAwake);
   if (!s.burnIn) $('#app').style.transform = $('#flip').style.transform = '';
+  // 홈 화면에 추가할 때 쓰는 아이콘: 플립 블랙을 고른 상태면 검은 아이콘
+  $('#touch-icon').setAttribute('href', s.design === 'flip-black' ? 'icons/app-black-180.png' : 'icons/app-white-180.png');
 }
 
 // 플립 시계: 세로 화면이면 아이패드 화면 전체가 시계 몸체, 가로면 가운데에 세워 둔 모양
