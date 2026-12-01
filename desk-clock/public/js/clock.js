@@ -59,7 +59,6 @@ function classicFace() {
   }
   s += '<text class="cbrand" x="500" y="252" font-size="27">QUARTZ</text>';
   s += '<text class="ccal" x="500" y="712" font-size="28">automatic calendar</text>';
-  s += '<circle cx="438" cy="500" r="7" style="fill:var(--fc-ink,#111)" opacity="0.75"/>';
   return s;
 }
 
