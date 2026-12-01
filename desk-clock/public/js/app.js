@@ -8,6 +8,7 @@ import { renderCalendar } from './calendar.js';
 import { fetchForecast, fetchAir, loadCache, saveCache, renderWeather, describe } from './weather.js';
 import { loadSettings, saveSettings, createSettingsSheet, locateGps, SEOUL } from './settings.js';
 import { createWake } from './wake.js';
+import { createFlipCalendar } from './flip.js';
 
 var $ = function (s) { return document.querySelector(s); };
 var DIM_LEVEL = { off: 0, mild: 0.22, medium: 0.4, strong: 0.6 };
@@ -29,6 +30,11 @@ function place() {
   return state.settings.place || SEOUL;
 }
 
+// 플립 달력 시계 디자인(화이트/블랙)인지
+function isFlip() {
+  return state.settings.design === 'flip-white' || state.settings.design === 'flip-black';
+}
+
 function save() {
   saveSettings(state.settings);
 }
@@ -36,6 +42,8 @@ function save() {
 // ───────── 구성 요소 ─────────
 
 var clock = createClock($('#clock'));
+var flipClock = createClock($('#fc-clock'), 'classic');
+var flipCal = createFlipCalendar($('#flip'));
 var sky = createSky($('#sky'));
 var realSky = createRealSky($('#skygl'));
 var globe = createGlobe($('#globe'), { marker: $('.globe-marker'), label: $('#globe-label'), sun: $('.globe-sun') }, '');
@@ -85,6 +93,11 @@ function sunInfo(now) {
 // ───────── 그리기 ─────────
 
 function renderSky(now) {
+  if (isFlip()) {
+    realSky.stop();
+    $('#fx').className = '';
+    return;
+  }
   var p = place();
   var cur = state.forecast ? state.forecast.current : null;
   var d = cur ? describe(cur.code) : null;
@@ -161,30 +174,80 @@ function updateDim(now) {
 
 var shiftStep = 0;
 function burnInShift() {
-  var app = $('#app');
-  if (!state.settings.burnIn) { app.style.transform = ''; return; }
+  var app = $('#app'), flip = $('#flip');
+  if (!state.settings.burnIn) { app.style.transform = flip.style.transform = ''; return; }
   shiftStep = (shiftStep + 1) % 8;
   var a = (shiftStep / 8) * Math.PI * 2;
-  app.style.transform = 'translate(' + (Math.cos(a) * 3).toFixed(1) + 'px,' + (Math.sin(a) * 3).toFixed(1) + 'px)';
+  app.style.transform = flip.style.transform =
+    'translate(' + (Math.cos(a) * 3).toFixed(1) + 'px,' + (Math.sin(a) * 3).toFixed(1) + 'px)';
 }
 
-function applySettings() {
+// intro: 디자인을 막 골랐을 때 달력을 어제 → 오늘로 한 번 넘겨 보여 줌
+function applySettings(intro) {
   var s = state.settings;
-  clock.configure({ dial: s.dial, numerals: s.numerals, seconds: s.seconds, digital: s.digital });
+  var flip = isFlip();
+  document.body.classList.toggle('design-flip', flip);
+  $('#flip').className = flip ? (s.design === 'flip-black' ? 'fc-black' : 'fc-white') : '';
   realSky.setAnimated(s.skyMotion !== false);
-  if (s.dial === 'globe') {
-    globe.setAnimated(!!s.globeMotion);
-    globe.start();
-    globe.setPlace(place().lat, place().lon, place().name);
-    setTimeout(function () { globe.resize(); }, 50);
-  } else {
+  if (flip) {
+    clock.stop();
     globe.stop();
+    realSky.stop();
+    flipClock.configure({ dial: 'classic', seconds: s.seconds });
+    flipCal.setLang(s.flipLang || 'en');
+    layoutFlip();
+    flipCal.show(new Date(), intro ? 'intro' : 'instant');
+  } else {
+    flipClock.stop();
+    clock.configure({ dial: s.dial, numerals: s.numerals, seconds: s.seconds, digital: s.digital });
+    if (s.dial === 'globe') {
+      globe.setAnimated(!!s.globeMotion);
+      globe.start();
+      globe.setPlace(place().lat, place().lon, place().name);
+      setTimeout(function () { globe.resize(); }, 50);
+    } else {
+      globe.stop();
+    }
   }
   wake.setEnabled(!!s.keepAwake);
-  if (!s.burnIn) $('#app').style.transform = '';
+  if (!s.burnIn) $('#app').style.transform = $('#flip').style.transform = '';
+}
+
+// 플립 시계: 세로 화면이면 아이패드 화면 전체가 시계 몸체, 가로면 가운데에 세워 둔 모양
+function layoutFlip() {
+  var W = window.innerWidth, H = window.innerHeight;
+  var portrait = H >= W * 1.08;
+  var cw = portrait ? W : Math.min(W, Math.round(H * 0.8));
+  var ch = H;
+  var b = Math.round(cw * 0.065);
+  var line = Math.max(2, Math.round(cw * 0.0075));
+  var fw = cw - 2 * b - 2 * line;
+  var fh = ch - 2 * b - 2 * line;
+  var u = fw / 100;
+  var fhU = fh / u;
+  var extra = Math.max(0, fhU - 130); // 참고 사진(문자판 100×130)보다 남는 세로 길이
+  var calTop = 5.8 + extra * 0.25;
+  var ds = Math.max(40, Math.min(95.7, fhU - 33 - extra * 0.25)) * u;
+  var cy = (calTop + 19.6 + (fhU - calTop - 19.6) / 2 + 1.5) * u;
+  var el = $('#flip');
+  var set = function (k, v) { el.style.setProperty(k, v); };
+  set('--fc-cw', cw + 'px');
+  set('--fc-ch', ch + 'px');
+  set('--fc-b', b + 'px');
+  set('--fc-line', line + 'px');
+  set('--fc-u', u.toFixed(3) + 'px');
+  set('--fc-r', portrait ? '0px' : Math.round(cw * 0.055) + 'px');
+  set('--fc-ds', Math.round(ds) + 'px');
+  set('--fc-cy', Math.round(cy) + 'px');
+  set('--fc-top', (calTop * u).toFixed(1) + 'px');
+  flipCal.refit();
 }
 
 function layout() {
+  if (isFlip()) {
+    layoutFlip();
+    return;
+  }
   var w = window.innerWidth, h = window.innerHeight;
   document.body.classList.toggle('portrait', h > w * 1.05);
   var area = $('#clock-area').getBoundingClientRect();
@@ -289,7 +352,16 @@ function onSettingChange(key) {
     refreshWeather();
     return;
   }
-  applySettings();
+  if (key === 'flipLang') {
+    flipCal.setLang(state.settings.flipLang || 'en');
+    return;
+  }
+  applySettings(key === 'design');
+  if (key === 'design') {
+    setTimeout(layout, 30);
+    renderSky(now);
+    renderWeatherCard(now);
+  }
   if (key === 'background' || key === 'fx') renderSky(now);
   if (key === 'dim') updateDim(now);
   if (key === 'dial') setTimeout(layout, 30);
@@ -301,6 +373,7 @@ var minuteCount = 0;
 function onMinute() {
   var now = new Date();
   clock.updateTexts(now);
+  if (isFlip()) flipCal.show(now, 'animate');
   var day = now.toDateString();
   if (day !== state.lastDay) {
     state.lastDay = day;
@@ -374,12 +447,12 @@ document.addEventListener('visibilitychange', function () {
     return;
   }
   clock.resync(true);
-  var now = new Date();
+  flipClock.resync(true);
   onMinute();
-  if (state.settings.dial === 'globe') globe.start();
+  if (!isFlip() && state.settings.dial === 'globe') globe.start();
   if (!state.forecast || Date.now() - state.forecast.fetchedAt > 15 * 60000) refreshWeather();
 });
-window.addEventListener('pageshow', function () { clock.resync(true); });
+window.addEventListener('pageshow', function () { clock.resync(true); flipClock.resync(true); });
 
 var resizeTimer = 0;
 window.addEventListener('resize', function () {
@@ -400,7 +473,7 @@ function boot() {
   clock.updateTexts(new Date());
   updateDim(new Date());
   scheduleMinute();
-  setInterval(function () { clock.resync(false); }, 30000);
+  setInterval(function () { clock.resync(false); flipClock.resync(false); }, 30000);
   wake.start();
   refreshWeather();
 
@@ -424,7 +497,7 @@ function boot() {
     if (document.fonts.ready) document.fonts.ready.then(relayout);
     if (document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', relayout);
   }
-  window.__deskclock = { state: state, layout: layout, refreshWeather: refreshWeather };
+  window.__deskclock = { state: state, layout: layout, refreshWeather: refreshWeather, flipCal: flipCal };
   document.body.setAttribute('data-ready', '1');
 }
 

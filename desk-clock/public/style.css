@@ -933,6 +933,296 @@ body.portrait #app {
   margin-left: 0.35em;
 }
 
+/* ───────── 플립 달력 시계 디자인 (화이트 / 블랙) ─────────
+   참고 사진의 벽시계 비율: 문자판 폭 = 100u 기준으로 카드·시계 크기를 JS가 계산 */
+
+#flip {
+  display: none;
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  align-items: center;
+  justify-content: center;
+  background: var(--fc-wall);
+  transition: transform 6s ease-in-out;
+  --fc-u: 8px;
+}
+
+body.design-flip #flip {
+  display: flex;
+}
+
+body.design-flip #app,
+body.design-flip #sky,
+body.design-flip #skygl,
+body.design-flip #fx {
+  display: none !important;
+}
+
+#flip.fc-white {
+  --fc-wall: #d6d3cd;
+  --fc-case: #fbfbfa;
+  --fc-case2: #e9e9e6;
+  --fc-frame: #1c1c1c;
+  --fc-face: #fdfdfc;
+  --fc-ink: #141414;
+  --fc-hand: #111111;
+  --fc-sec: #d3291d;
+  --fc-card-top: #3d3d3d;
+  --fc-card-bot: #262626;
+  --fc-card-ink: #f5f5f5;
+  --fc-seam: #cfcfcf;
+  --fc-gloss: rgba(255, 255, 255, 0.06);
+}
+
+#flip.fc-black {
+  --fc-wall: #3b3b3b;
+  --fc-case: #1b1b1b;
+  --fc-case2: #0b0b0b;
+  --fc-frame: #e6e6e6;
+  --fc-face: #050505;
+  --fc-ink: #f2f2f2;
+  --fc-hand: #f4f4f4;
+  --fc-sec: #e2352a;
+  --fc-card-top: #f7f7f7;
+  --fc-card-bot: #dedede;
+  --fc-card-ink: #121212;
+  --fc-seam: #3a3a3a;
+  --fc-gloss: rgba(0, 0, 0, 0.04);
+}
+
+.fc-case {
+  position: relative;
+  flex: none;
+  width: var(--fc-cw, 100%);
+  height: var(--fc-ch, 100%);
+  padding: var(--fc-b, 40px);
+  border-radius: var(--fc-r, 0);
+  background: linear-gradient(160deg, var(--fc-case) 0%, var(--fc-case) 55%, var(--fc-case2) 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.08),
+    inset 0 calc(var(--fc-u) * 0.6) calc(var(--fc-u) * 1.2) rgba(255, 255, 255, 0.35),
+    inset 0 calc(var(--fc-u) * -0.8) calc(var(--fc-u) * 1.8) rgba(0, 0, 0, 0.14),
+    0 calc(var(--fc-u) * 2) calc(var(--fc-u) * 6) rgba(0, 0, 0, 0.35);
+}
+
+.fc-face {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--fc-face);
+  border: var(--fc-line, 3px) solid var(--fc-frame);
+  border-radius: calc(var(--fc-u) * 3.2);
+  box-shadow:
+    0 0 0 calc(var(--fc-u) * 1.1) rgba(0, 0, 0, 0.045),
+    inset 0 calc(var(--fc-u) * 0.5) calc(var(--fc-u) * 1.2) rgba(0, 0, 0, 0.06);
+}
+
+.fc-cal {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: var(--fc-top, calc(var(--fc-u) * 5.8));
+  height: calc(var(--fc-u) * 19.6);
+  display: flex;
+  justify-content: center;
+}
+
+.fc-cal .flip {
+  width: calc(var(--fc-u) * 22.9);
+  height: 100%;
+  margin: 0 calc(var(--fc-u) * 3.35);
+}
+
+.fc-tab {
+  position: absolute;
+  left: calc(50% + var(--fc-u) * 45.4);
+  top: calc(var(--fc-u) * 15.9);
+  width: calc(var(--fc-u) * 1.3);
+  height: calc(var(--fc-u) * 3.7);
+  background: var(--fc-card-bot);
+}
+
+.flip {
+  position: relative;
+  perspective: calc(var(--fc-u) * 70);
+  border-radius: calc(var(--fc-u) * 0.7);
+  box-shadow: 0 calc(var(--fc-u) * 0.35) calc(var(--fc-u) * 0.8) rgba(0, 0, 0, 0.32);
+}
+
+.fl-half {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: 50%;
+  overflow: hidden;
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
+.fl-top {
+  top: 0;
+  background: linear-gradient(180deg, var(--fc-card-top), var(--fc-card-bot) 140%);
+  border-radius: calc(var(--fc-u) * 0.7) calc(var(--fc-u) * 0.7) 0 0;
+  transform-origin: 50% 100%;
+}
+
+.fl-bottom {
+  top: 50%;
+  background: linear-gradient(180deg, var(--fc-card-bot), var(--fc-card-bot));
+  border-radius: 0 0 calc(var(--fc-u) * 0.7) calc(var(--fc-u) * 0.7);
+  transform-origin: 50% 0;
+}
+
+.fl-top::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 45%;
+  background: linear-gradient(180deg, var(--fc-gloss), rgba(255, 255, 255, 0));
+}
+
+.fl-half span {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: 200%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fc-card-ink);
+  font-family: "HelveticaNeue-CondensedBold", "Helvetica Neue Condensed Bold", "Helvetica Neue", Helvetica, "FreeSans", Arial, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  font-weight: 700;
+  font-size: calc(var(--fc-u) * 15.4);
+  line-height: 1;
+  letter-spacing: -0.01em;
+}
+
+.fl-top span {
+  top: 0;
+}
+
+.fl-bottom span {
+  top: -100%;
+}
+
+.fl-half b {
+  display: inline-block;
+  white-space: nowrap;
+  font-weight: 700;
+  transform-origin: 50% 50%;
+}
+
+.fl-flap {
+  z-index: 3;
+}
+
+.fl-flap2 {
+  z-index: 2;
+  transform: rotateX(90deg);
+}
+
+.flip.go .fl-flap {
+  animation: fl-down var(--fl-d, 0.3s) cubic-bezier(0.55, 0.06, 0.9, 0.45) forwards;
+}
+
+.flip.go .fl-flap2 {
+  animation: fl-up var(--fl-d, 0.3s) var(--fl-d, 0.3s) cubic-bezier(0.12, 0.62, 0.3, 1) forwards;
+}
+
+.flip.go .fl-flap::after,
+.flip.go .fl-flap2::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: rgba(0, 0, 0, 0.35);
+  opacity: 0;
+}
+
+.flip.go .fl-flap::after {
+  animation: fl-shade-in var(--fl-d, 0.3s) ease-in forwards;
+}
+
+.flip.go .fl-flap2::after {
+  opacity: 0.6;
+  animation: fl-shade-out var(--fl-d, 0.3s) var(--fl-d, 0.3s) ease-out forwards;
+}
+
+@keyframes fl-down {
+  from { transform: rotateX(0deg); }
+  to { transform: rotateX(-90deg); }
+}
+
+@keyframes fl-up {
+  from { transform: rotateX(90deg); }
+  to { transform: rotateX(0deg); }
+}
+
+@keyframes fl-shade-in {
+  from { opacity: 0; }
+  to { opacity: 0.6; }
+}
+
+@keyframes fl-shade-out {
+  from { opacity: 0.6; }
+  to { opacity: 0; }
+}
+
+.fl-seam {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: calc(var(--fc-u) * 0.45);
+  margin-top: calc(var(--fc-u) * -0.22);
+  background: var(--fc-seam);
+  z-index: 4;
+  opacity: 0.85;
+}
+
+.fc-clock {
+  position: absolute;
+  left: calc(50% - var(--fc-ds, 300px) / 2);
+  top: calc(var(--fc-cy, 300px) - var(--fc-ds, 300px) / 2);
+  width: var(--fc-ds, 300px);
+  height: var(--fc-ds, 300px);
+}
+
+.classic-dial .face text {
+  fill: var(--fc-ink);
+  font-family: "Helvetica Neue", Helvetica, "FreeSans", Arial, "Liberation Sans", sans-serif;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.classic-dial .face .cnum {
+  font-weight: 700;
+  letter-spacing: -3px;
+}
+
+.classic-dial .face .cbrand {
+  font-weight: 700;
+  letter-spacing: 3px;
+}
+
+.classic-dial .face .ccal {
+  font-weight: 400;
+  letter-spacing: 0.5px;
+}
+
+.classic-dial .hand-shadow {
+  opacity: 0.2;
+  transform: translate(0.25%, 0.8%);
+}
+
 /* ───────── 야간 어둡게 · 도구 ───────── */
 
 #dim {

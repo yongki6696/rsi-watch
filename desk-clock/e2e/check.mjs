@@ -198,6 +198,46 @@ await check('인터넷이 끊겨도 마지막 날씨를 저장본으로 표시',
   await ctx.close();
 });
 
+await check('플립 디자인: 자정이 지나면 카드가 넘어가 TUE 1 DEC가 됨', async () => {
+  const { ctx, page, errors } = await open('2026-11-30T23:59:55+09:00', Object.assign({ design: 'flip-white' }, SEOUL));
+  await page.waitForSelector('body.design-flip');
+  const read = () => page.evaluate(() => ['#flip-day', '#flip-date', '#flip-month'].map((s) => document.querySelector(s + ' .fl-top b').textContent));
+  assert.deepEqual(await read(), ['MON', '30', 'NOV']);
+  assert.equal(await page.getAttribute('#flip', 'class'), 'fc-white');
+  assert.match(await page.getAttribute('#fc-clock', 'class'), /classic-dial/);
+  await page.clock.setFixedTime(new Date('2026-12-01T00:00:03+09:00'));
+  await page.waitForSelector('.flip.go', { timeout: 9000 });
+  await page.waitForFunction(() => !document.querySelector('.flip.go'), null, { timeout: 5000 });
+  assert.deepEqual(await read(), ['TUE', '1', 'DEC']);
+  const bottom = await page.evaluate(() => document.querySelector('#flip-date .fl-bottom b').textContent);
+  assert.equal(bottom, '1');
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await check('설정에서 하늘시계 ↔ 플립 블랙 전환, 한글 표기', async () => {
+  const { ctx, page, errors } = await open('2026-11-30T15:42:20+09:00', SEOUL);
+  await page.waitForSelector('body[data-ready="1"]');
+  await page.mouse.click(900, 100);
+  await page.click('#btn-settings');
+  await page.click('.seg[data-key="design"] button[data-v="flip-black"]');
+  assert.equal(await page.evaluate(() => document.body.classList.contains('design-flip')), true);
+  assert.equal(await page.getAttribute('#flip', 'class'), 'fc-black');
+  await page.click('.seg[data-key="flipLang"] button[data-v="ko"]');
+  await page.waitForTimeout(1300);
+  const day = await page.evaluate(() => document.querySelector('#flip-day .fl-top b').textContent);
+  assert.equal(day, '월요일');
+  // 플립 화면에서도 탭하면 설정 버튼이 나타나 다시 바꿀 수 있어야 함
+  await page.click('.s-close');
+  await page.mouse.click(400, 600);
+  await page.click('#btn-settings');
+  await page.click('.seg[data-key="design"] button[data-v="sky"]');
+  assert.equal(await page.evaluate(() => document.body.classList.contains('design-flip')), false);
+  assert.equal(await page.isVisible('#weather'), true);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
 await browser.close();
 server.close();
 for (const [mark, name] of results) console.log(mark, name);

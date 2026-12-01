@@ -6,6 +6,8 @@ var KEY = 'deskclock.settings.v1';
 
 export var DEFAULTS = {
   place: null, // { name, lat, lon, source }
+  design: 'sky', // sky | flip-white | flip-black
+  flipLang: 'en', // en | ko (플립 달력 글자)
   background: 'sky', // sky | space
   dial: 'globe', // globe | glass
   numerals: 'arabic', // arabic | bars
@@ -122,7 +124,13 @@ export function createSettingsSheet(sheet, card, getState, onChange, toast) {
     html += '<input class="s-input" id="s-search" type="search" placeholder="다른 지역 검색 (예: 제주, 도쿄, Paris)" autocomplete="off">';
     html += '<div class="s-results" id="s-results"></div></div>';
 
-    html += '<div class="s-sec"><h3>화면</h3>';
+    html += '<div class="s-sec"><h3>시계 디자인</h3>';
+    html += row('디자인', '플립 달력 시계는 아이패드를 세로로 세워 두면 실제 벽시계처럼 보여요',
+      seg('design', s.design, [['sky', '하늘시계'], ['flip-white', '플립 화이트'], ['flip-black', '플립 블랙']]));
+    html += row('플립 달력 글자', '요일·월 표기 (예: MON / 월요일)', seg('flipLang', s.flipLang, [['en', '영어'], ['ko', '한글']]));
+    html += '</div>';
+
+    html += '<div class="s-sec"><h3>화면 (하늘시계 디자인)</h3>';
     html += row('배경', '실시간 하늘: 실제 해·달 위치, 구름 양, 바람에 맞춘 실사 하늘과 바다', seg('background', s.background, [['sky', '실시간 하늘'], ['space', '우주']]));
     html += row('시계판', '3D 지구: 지금 해가 비추는 곳과 밤의 도시 불빛', seg('dial', s.dial, [['globe', '3D 지구'], ['glass', '유리']]));
     html += row('눈금', '', seg('numerals', s.numerals, [['arabic', '숫자'], ['bars', '막대']]));

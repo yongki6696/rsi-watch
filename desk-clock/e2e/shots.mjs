@@ -94,6 +94,10 @@ const SCENARIOS = [
   { name: 'rainy-glass', vp: [1180, 820], at: '2026-11-30T14:05:00+09:00', w: { temp: 5.2, min: 2, max: 7, code: 63, cloud: 100 }, s: { dial: 'glass' } },
   { name: 'snowy-evening', vp: [1180, 820], at: '2026-11-30T19:03:00+09:00', w: { temp: -1.2, min: -4, max: 1, code: 73, cloud: 100 } },
   { name: 'space-night', vp: [1366, 1024], at: '2026-11-30T23:30:00+09:00', w: { temp: -0.5, min: -2, max: 8, code: 0, cloud: 0 }, s: { background: 'space' } },
+  { name: 'flip-white-portrait', vp: [820, 1180], at: '2026-11-30T10:09:30+09:00', w: { temp: 3, min: -2, max: 8, code: 1, cloud: 10 }, s: { design: 'flip-white', seconds: 'tick' } },
+  { name: 'flip-black-portrait', vp: [820, 1180], at: '2026-11-30T21:41:00+09:00', w: { temp: 1, min: -2, max: 8, code: 0, cloud: 0 }, s: { design: 'flip-black', dim: 'off' } },
+  { name: 'flip-white-ipad', vp: [768, 1024], at: '2026-11-30T15:42:20+09:00', w: { temp: 6, min: -2, max: 8, code: 1, cloud: 20 }, s: { design: 'flip-white', flipLang: 'ko' } },
+  { name: 'flip-white-landscape', vp: [1180, 820], at: '2026-11-30T15:42:20+09:00', w: { temp: 6, min: -2, max: 8, code: 1, cloud: 20 }, s: { design: 'flip-white' } },
   { name: 'settings', vp: [1180, 820], at: '2026-11-30T15:42:20+09:00', w: { temp: 6.4, min: -2, max: 8, code: 1, cloud: 20 }, open: true }
 ];
 

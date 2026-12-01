@@ -1,4 +1,6 @@
 // 아날로그 시계
+//  · look 'sky'(기본): 유리·지구 시계판 / 'classic': 흰 문자판에 굵은 숫자, 검은 바늘, 빨간 초침
+//    (classic의 색은 CSS 변수 --fc-ink, --fc-hand, --fc-sec 로 정해 흰색·검은색 디자인이 같은 코드를 씀)
 //  · 바늘은 각각 별도 레이어에서 CSS/Web Animations로 회전 → GPU 합성만으로 부드럽게 움직이고
 //    메인 스레드는 거의 쉬므로 24시간 켜 두어도 가볍습니다.
 //  · 30초마다 실제 시각과 비교해 어긋나면 바로잡습니다(기기 절전 후 복귀 등).
@@ -16,7 +18,53 @@ function f1(n) {
   return Math.round(n * 10) / 10;
 }
 
-function handSvg(kind, shadow, uid) {
+function classicHand(kind, shadow, uid) {
+  var filt = shadow ? ' filter="url(#' + uid + ')"' : '';
+  var defs = shadow
+    ? '<defs><filter id="' + uid + '" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter></defs>'
+    : '';
+  var ink = shadow ? 'fill:#000' : 'fill:var(--fc-hand,#111)';
+  var red = shadow ? 'fill:#000' : 'fill:var(--fc-sec,#d42a20)';
+  var body;
+  if (kind === 'hour') {
+    body = '<path style="' + ink + '" d="M484 562 L516 562 L508 236 L500 212 L492 236 Z"/>';
+  } else if (kind === 'min') {
+    body = '<path style="' + ink + '" d="M488 572 L512 572 L505 104 L500 82 L495 104 Z"/>' +
+      '<circle cx="500" cy="500" r="30" style="' + ink + '"/>';
+  } else {
+    body = '<rect x="497" y="66" width="6" height="512" style="' + red + '"/>' +
+      '<rect x="494.5" y="560" width="11" height="62" style="' + red + '"/>' +
+      '<circle cx="500" cy="500" r="13" style="' + red + '"/>' +
+      (shadow ? '' : '<circle cx="500" cy="500" r="4.5" style="fill:var(--fc-hand,#111)"/>');
+  }
+  return '<svg viewBox="0 0 1000 1000">' + defs + '<g' + filt + '>' + body + '</g></svg>';
+}
+
+// 클래식 문자판: 분 점·시 막대, 굵은 숫자, 글자
+function classicFace() {
+  var s = '';
+  for (var i = 0; i < 60; i++) {
+    if (i % 5 === 0) {
+      var a = pt(452, i * 6), b = pt(482, i * 6);
+      s += '<line x1="' + f1(a[0]) + '" y1="' + f1(a[1]) + '" x2="' + f1(b[0]) + '" y2="' + f1(b[1]) +
+        '" style="stroke:var(--fc-ink,#111)" stroke-width="14"/>';
+    } else {
+      var c = pt(467, i * 6);
+      s += '<circle cx="' + f1(c[0]) + '" cy="' + f1(c[1]) + '" r="6" style="fill:var(--fc-ink,#111)"/>';
+    }
+  }
+  for (var h = 1; h <= 12; h++) {
+    var p = pt(378, h * 30);
+    s += '<text class="cnum" x="' + f1(p[0]) + '" y="' + f1(p[1] + 3) + '" font-size="128">' + h + '</text>';
+  }
+  s += '<text class="cbrand" x="500" y="252" font-size="27">QUARTZ</text>';
+  s += '<text class="ccal" x="500" y="712" font-size="28">automatic calendar</text>';
+  s += '<circle cx="438" cy="500" r="7" style="fill:var(--fc-ink,#111)" opacity="0.75"/>';
+  return s;
+}
+
+function handSvg(kind, shadow, uid, look) {
+  if (look === 'classic') return classicHand(kind, shadow, uid);
   var fill = shadow ? '#000' : '#fff';
   var stroke = shadow ? 'none' : 'rgba(10,16,30,0.32)';
   var filt = shadow ? ' filter="url(#' + uid + ')"' : '';
@@ -39,8 +87,12 @@ function handSvg(kind, shadow, uid) {
   return '<svg viewBox="0 0 1000 1000">' + defs + '<g' + filt + '>' + body + '</g></svg>';
 }
 
-export function createClock(root) {
-  var face = root.querySelector('#face');
+export function createClock(root, look) {
+  look = look || 'sky';
+  var face = root.querySelector('.face');
+  // 레이아웃용으로 붙어 있던 클래스(fc-clock 등)는 지키고 상태 클래스만 바꿈
+  var baseClass = root.className.replace(/\b(glass-dial|globe-dial|classic-dial|no-seconds)\b/g, '').replace(/\s+/g, ' ').trim();
+  var running = false;
   var hands = { hour: [], min: [], sec: [] };
   var uidSeq = 0;
   ['hour', 'min', 'sec'].forEach(function (k) {
@@ -48,7 +100,7 @@ export function createClock(root) {
     var els = root.querySelectorAll(cls);
     for (var i = 0; i < els.length; i++) {
       var shadow = els[i].parentNode.className.indexOf('hand-shadow') >= 0;
-      els[i].innerHTML = handSvg(k, shadow, 'hs-' + k + '-' + uidSeq++);
+      els[i].innerHTML = handSvg(k, shadow, 'hs-' + look + '-' + k + '-' + uidSeq++, look);
       hands[k].push(els[i]);
     }
   });
@@ -62,6 +114,12 @@ export function createClock(root) {
   var timeEl = null;
 
   function buildFace() {
+    if (look === 'classic') {
+      face.innerHTML = classicFace();
+      dateEl = timeEl = null;
+      root.className = baseClass + ' classic-dial' + (opts.seconds === 'off' ? ' no-seconds' : '');
+      return;
+    }
     var s = '';
     var globe = opts.dial === 'globe';
     for (var i = 0; i < 60; i++) {
@@ -93,7 +151,7 @@ export function createClock(root) {
     face.innerHTML = s;
     dateEl = face.querySelector('#face-date');
     timeEl = face.querySelector('#face-time');
-    root.className = 'clock ' + (globe ? 'globe-dial' : 'glass-dial') + (opts.seconds === 'off' ? ' no-seconds' : '');
+    root.className = baseClass + ' ' + (globe ? 'globe-dial' : 'glass-dial') + (opts.seconds === 'off' ? ' no-seconds' : '');
   }
 
   function positions(now) {
@@ -148,6 +206,7 @@ export function createClock(root) {
 
   function start() {
     stopAll();
+    running = true;
     var pos = positions(new Date());
     startHand('hour', pos.hour);
     startHand('min', pos.min);
@@ -168,6 +227,7 @@ export function createClock(root) {
 
   // 애니메이션이 실제 시각과 어긋났는지 확인하고 바로잡음
   function resync(force) {
+    if (!running) return;
     var pos = positions(new Date());
     if (!useWaapi) {
       if (force) start();
@@ -216,6 +276,8 @@ export function createClock(root) {
       if (changedSec || changedFace || !anims.hour.length) start();
     },
     start: start,
+    stop: function () { running = false; stopAll(); },
+    running: function () { return running; },
     resync: resync,
     updateTexts: updateTexts
   };
