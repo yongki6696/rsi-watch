@@ -77,7 +77,8 @@ async function check(name, fn) {
   try { await fn(); results.push(['✔', name]); } catch (e) { results.push(['✘', name + ' — ' + e.message]); }
 }
 
-const SEOUL = { askedLocation: true, place: { name: '서울', lat: 37.5665, lon: 126.978, source: 'city' } };
+// 대부분의 확인은 하늘시계 화면에서 (처음 켜면 플립 화이트라 디자인을 정해 둠)
+const SEOUL = { v: 2, design: 'sky', askedLocation: true, place: { name: '서울', lat: 37.5665, lon: 126.978, source: 'city' } };
 
 await check('바늘 각도가 실제 시각(15:42:20)과 일치', async () => {
   const { ctx, page, errors } = await open('2026-11-30T15:42:20+09:00', Object.assign({ dial: 'glass' }, SEOUL));
@@ -199,7 +200,7 @@ await check('인터넷이 끊겨도 마지막 날씨를 저장본으로 표시',
 });
 
 await check('플립 디자인: 자정이 지나면 카드가 넘어가 TUE 1 DEC가 됨', async () => {
-  const { ctx, page, errors } = await open('2026-11-30T23:59:55+09:00', Object.assign({ design: 'flip-white' }, SEOUL));
+  const { ctx, page, errors } = await open('2026-11-30T23:59:55+09:00', Object.assign({}, SEOUL, { design: 'flip-white' }));
   await page.waitForSelector('body.design-flip');
   const read = () => page.evaluate(() => ['#flip-day', '#flip-date', '#flip-month'].map((s) => document.querySelector(s + ' .fl-top b').textContent));
   assert.deepEqual(await read(), ['MON', '30', 'NOV']);
@@ -239,7 +240,7 @@ await check('설정에서 하늘시계 ↔ 플립 블랙 전환, 한글 표기',
 });
 
 await check('플립 디자인: 아이패드를 세로 ↔ 가로로 돌리면 시계가 화면에 맞게 다시 배치됨', async () => {
-  const { ctx, page, errors } = await open('2026-11-30T10:09:30+09:00', Object.assign({ design: 'flip-white' }, SEOUL));
+  const { ctx, page, errors } = await open('2026-11-30T10:09:30+09:00', Object.assign({}, SEOUL, { design: 'flip-white' }));
   await page.waitForSelector('body.design-flip');
   const caseSize = () => page.evaluate(() => {
     const r = document.querySelector('.fc-case').getBoundingClientRect();
@@ -279,6 +280,34 @@ await check('홈 화면 이름은 탁상시계, 아이콘은 고른 디자인 �
     assert.equal(res.headers()['content-type'], 'image/png', src);
   }
   assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await check('처음 켜면 플립 화이트 (예전에 저장된 하늘시계 기본값도 한 번 플립 화이트로)', async () => {
+  const fresh = { askedLocation: true, place: SEOUL.place };
+  for (const seed of [fresh, Object.assign({ design: 'sky' }, fresh)]) {
+    const { ctx, page, errors } = await open('2026-11-30T10:09:30+09:00', seed);
+    await page.waitForSelector('body[data-ready="1"]');
+    assert.equal(await page.evaluate(() => document.body.classList.contains('design-flip')), true);
+    assert.equal(await page.getAttribute('#flip', 'class'), 'fc-white');
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+  // 하늘시계를 직접 고른 뒤(v2)에는 다시 켜도 하늘시계
+  const kept = await open('2026-11-30T10:09:30+09:00', Object.assign({ v: 2, design: 'sky' }, fresh));
+  await kept.page.waitForSelector('body[data-ready="1"]');
+  assert.equal(await kept.page.evaluate(() => document.body.classList.contains('design-flip')), false);
+  await kept.ctx.close();
+  // 앱 스크립트가 늦게 받아져도 첫 화면부터 플립 화이트 (하늘시계 화면이 잠깐 보이지 않음)
+  const ctx = await browser.newContext({ viewport: { width: 820, height: 1180 }, timezoneId: 'Asia/Seoul', locale: 'ko-KR' });
+  await routeFonts(ctx);
+  const page = await ctx.newPage();
+  await page.route('**/js/app.js', (r) => r.abort());
+  await page.route('https://**open-meteo.com/**', (r) => r.abort());
+  await page.goto(BASE);
+  assert.equal(await page.evaluate(() => document.body.classList.contains('design-flip')), true);
+  assert.equal(await page.getAttribute('#flip', 'class'), 'fc-white');
+  assert.equal(await page.isVisible('#weather'), false);
   await ctx.close();
 });
 

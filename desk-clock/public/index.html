@@ -102,6 +102,20 @@
     </div>
   </section>
 
+  <script>
+    // 첫 화면 깜빡임 방지: 저장된 디자인(처음엔 플립 화이트)을 화면을 그리기 전에 바로 적용합니다.
+    // 규칙은 js/settings.js 의 loadSettings 와 같아요. 나머지 처리는 js/app.js 가 이어서 합니다.
+    (function () {
+      var s = {};
+      try { s = JSON.parse(localStorage.getItem('deskclock.settings.v1') || '{}') || {}; } catch (e) { s = {}; }
+      var d = s.design && (s.v || s.design !== 'sky') ? s.design : 'flip-white';
+      if (d !== 'sky') {
+        document.body.className += ' design-flip';
+        document.getElementById('flip').className = d === 'flip-black' ? 'fc-black' : 'fc-white';
+      }
+    })();
+  </script>
+
   <div id="dim" aria-hidden="true"></div>
 
   <div id="toolbar">

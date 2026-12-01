@@ -5,8 +5,9 @@ import { CITIES, nearestCity } from './cities.js';
 var KEY = 'deskclock.settings.v1';
 
 export var DEFAULTS = {
+  v: 2, // 설정 형식 버전 (2부터 처음 켜면 플립 화이트)
   place: null, // { name, lat, lon, source }
-  design: 'sky', // sky | flip-white | flip-black
+  design: 'flip-white', // flip-white | flip-black | sky
   flipLang: 'en', // en | ko (플립 달력 글자)
   background: 'sky', // sky | space
   dial: 'globe', // globe | glass
@@ -28,7 +29,10 @@ export var SEOUL = { name: '서울', lat: 37.5665, lon: 126.978, source: 'defaul
 export function loadSettings() {
   var s = {};
   try { s = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { s = {}; }
-  return Object.assign({}, DEFAULTS, s);
+  // 예전 버전은 기본 화면이 하늘시계라 설정에 그대로 저장되어 있음 → 한 번만 플립 화이트로 바꿈
+  // (index.html 의 첫 화면 스크립트도 같은 규칙)
+  if (!s.v && s.design === 'sky') s.design = 'flip-white';
+  return Object.assign({}, DEFAULTS, s, { v: DEFAULTS.v });
 }
 
 export function saveSettings(s) {

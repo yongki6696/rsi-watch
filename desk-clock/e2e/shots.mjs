@@ -111,7 +111,7 @@ for (const sc of SCENARIOS) {
   const ctx = await browser.newContext({
     viewport: { width: sc.vp[0], height: sc.vp[1] }, deviceScaleFactor: +(process.env.SCALE || 2), timezoneId: 'Asia/Seoul', locale: 'ko-KR'
   });
-  const settings = Object.assign({ askedLocation: true, place: { name: '서울', lat: 37.5665, lon: 126.978, source: 'city' } }, sc.s || {});
+  const settings = Object.assign({ v: 2, design: 'sky', askedLocation: true, place: { name: '서울', lat: 37.5665, lon: 126.978, source: 'city' } }, sc.s || {});
   await ctx.addInitScript((s) => { localStorage.setItem('deskclock.settings.v1', JSON.stringify(s)); }, settings);
   await routeFonts(ctx);
   const page = await ctx.newPage();
