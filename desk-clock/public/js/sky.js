@@ -2,7 +2,7 @@
 //  · 해의 실제 고도(위치 기반 계산)에 따라 새벽 → 일출 → 낮 → 일몰 → 밤 색으로 변함
 //  · 왼쪽 끝 = 일출, 오른쪽 끝 = 일몰. 점선은 오늘 해가 지나가는 길, 빛나는 원이 지금 해의 위치
 //  · 밤에는 별과 실제 위상의 달, 구름이 많으면 하늘이 회색으로, 비·눈이 오면 효과 레이어
-//  · 겹겹이 이어지는 산 능선과 골짜기 안개
+//  · (실사 하늘을 못 쓰는 기기에서 쓰는 단순한 대체 하늘)
 // 30초마다 한 번만 다시 그리므로 거의 전력을 쓰지 않습니다.
 
 import { sunPosition, moonPosition, moonIllumination } from './astro.js';
@@ -77,7 +77,7 @@ function rng(seed) {
 export function createSky(canvas) {
   var ctx = canvas.getContext('2d');
   var W = 0, H = 0, dpr = 1, portrait = false;
-  var stars = null, ridges = [];
+  var stars = null;
   var moonCache = { at: 0, data: null };
 
   function resize() {
@@ -89,7 +89,6 @@ export function createSky(canvas) {
     canvas.width = W;
     canvas.height = H;
     buildStars();
-    buildRidges();
   }
 
   function horizonY() {
@@ -120,39 +119,6 @@ export function createSky(canvas) {
         s.fillStyle = g;
         s.fillRect(x - r * 5, y - r * 5, r * 10, r * 10);
       }
-    }
-  }
-
-  function buildRidges() {
-    ridges = [];
-    var hz = horizonY();
-    var rand = rng(8317);
-    var vals = [];
-    for (var v = 0; v < 256; v++) vals.push(rand());
-    function noise(x) {
-      var i = Math.floor(x), f = x - i;
-      var a = vals[i & 255], b = vals[(i + 1) & 255];
-      return a + (b - a) * f * f * (3 - 2 * f);
-    }
-    var freq = [1.6, 2.3, 3.1, 4.2];
-    var amp = [0.13, 0.11, 0.09, 0.075];
-    var base = [-0.035, 0.012, 0.06, 0.115];
-    for (var L = 0; L < 4; L++) {
-      var pts = [];
-      var n = 160;
-      for (var i = 0; i <= n; i++) {
-        var x = i / n;
-        var val = 0, a = 1, f = freq[L], sum = 0;
-        for (var o = 0; o < 5; o++) {
-          val += noise(x * f + L * 37.3 + o * 11.1) * a;
-          sum += a;
-          a *= 0.48;
-          f *= 2.05;
-        }
-        val = Math.pow(val / sum, 1.35);
-        pts.push(x * W, hz + base[L] * H - val * amp[L] * H * (portrait ? 0.75 : 1));
-      }
-      ridges.push({ pts: pts, base: hz + base[L] * H });
     }
   }
 
@@ -348,28 +314,12 @@ export function createSky(canvas) {
       ctx.fill();
     }
 
-    // 7. 산 능선 + 골짜기 안개
-    var ink = mix([10, 15, 30], zen, 0.18);
-    var depth = [0.4, 0.56, 0.72, 0.87];
-    var night = clamp((-sun.altitude - 2) / 10, 0, 1);
-    for (var L = 0; L < ridges.length; L++) {
-      var rd = ridges[L];
-      var c = mix(hor, ink, depth[L] + (1 - depth[L]) * night * 0.35);
-      ctx.fillStyle = css(c);
-      ctx.beginPath();
-      ctx.moveTo(0, H);
-      for (var q = 0; q < rd.pts.length; q += 2) ctx.lineTo(rd.pts[q], rd.pts[q + 1]);
-      ctx.lineTo(W, H);
-      ctx.closePath();
-      ctx.fill();
-      if (L < ridges.length - 1) {
-        var mist = ctx.createLinearGradient(0, rd.base - H * 0.02, 0, rd.base + H * 0.07);
-        mist.addColorStop(0, css(hor, 0));
-        mist.addColorStop(1, css(mix(hor, ink, 0.25), 0.42 * (1 - night * 0.6)));
-        ctx.fillStyle = mist;
-        ctx.fillRect(0, rd.base - H * 0.02, W, H * 0.09);
-      }
-    }
+    // 7. 지평선 아래: 단순한 어두운 바다 (WebGL을 못 쓰는 기기용 대체 화면)
+    var seaG = ctx.createLinearGradient(0, hz, 0, H);
+    seaG.addColorStop(0, css(mix(hor, [8, 14, 26], 0.55)));
+    seaG.addColorStop(1, css(mix(zen, [4, 8, 16], 0.8)));
+    ctx.fillStyle = seaG;
+    ctx.fillRect(0, hz, W, H - hz);
   }
 
   // 비·눈 효과용 타일 이미지

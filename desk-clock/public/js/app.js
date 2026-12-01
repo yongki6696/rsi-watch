@@ -2,6 +2,7 @@
 import { sunTimes, sunPosition } from './astro.js';
 import { createClock } from './clock.js';
 import { createSky } from './sky.js';
+import { createRealSky } from './realsky.js';
 import { createGlobe } from './globe.js';
 import { renderCalendar } from './calendar.js';
 import { fetchForecast, fetchAir, loadCache, saveCache, renderWeather, describe } from './weather.js';
@@ -36,6 +37,7 @@ function save() {
 
 var clock = createClock($('#clock'));
 var sky = createSky($('#sky'));
+var realSky = createRealSky($('#skygl'));
 var globe = createGlobe($('#globe'), { marker: $('.globe-marker'), label: $('#globe-label'), sun: $('.globe-sun') }, '');
 var wake = createWake('', function (s) {
   state.wake = s;
@@ -69,6 +71,12 @@ function sunInfo(now) {
     state.times = sunTimes(now, p.lat, p.lon);
     var tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12);
     state.times.nextSunrise = sunTimes(tomorrow, p.lat, p.lon).sunrise;
+    // 실사 하늘의 가로 시야: 오늘 해가 뜨고 지는 방위가 모두 화면 안에 들어오도록
+    var t = state.times;
+    var riseAz = t.sunrise ? sunPosition(t.sunrise, p.lat, p.lon).azimuth : 90;
+    var setAz = t.sunset ? sunPosition(t.sunset, p.lat, p.lon).azimuth : 270;
+    var width = p.lat >= 0 ? setAz - riseAz : 360 - (setAz - riseAz);
+    t.span = Math.max(160, Math.min(280, width + 40));
     state.timesKey = key;
   }
   return state.times;
@@ -80,15 +88,36 @@ function renderSky(now) {
   var p = place();
   var cur = state.forecast ? state.forecast.current : null;
   var d = cur ? describe(cur.code) : null;
-  sky.render({
-    now: now,
-    lat: p.lat,
-    lon: p.lon,
-    times: sunInfo(now),
-    cloud: cur ? cur.cloud || (cur.code === 3 ? 95 : cur.code === 2 ? 45 : 0) : 0,
-    precip: d ? d.precip : null,
-    mode: state.settings.background
-  });
+  var cloud = 25;
+  if (cur) {
+    cloud = cur.cloud !== undefined && cur.cloud !== null ? cur.cloud
+      : cur.code === 3 ? 95 : cur.code === 2 ? 45 : cur.code === 1 ? 15 : cur.code >= 45 ? 90 : 0;
+  }
+  var useReal = state.settings.background === 'sky' && realSky.ok() && document.visibilityState !== 'hidden';
+  document.body.classList.toggle('realsky', state.settings.background === 'sky' && realSky.ok());
+  if (useReal) {
+    realSky.update({
+      lat: p.lat,
+      lon: p.lon,
+      cover: cloud / 100,
+      code: cur ? cur.code : 1,
+      windSpeed: cur && cur.wind !== undefined && cur.wind !== null ? cur.wind : 4,
+      windDir: cur && cur.windDir !== undefined && cur.windDir !== null ? cur.windDir : 270,
+      span: sunInfo(now).span
+    });
+    realSky.start();
+  } else {
+    realSky.stop();
+    sky.render({
+      now: now,
+      lat: p.lat,
+      lon: p.lon,
+      times: sunInfo(now),
+      cloud: cloud,
+      precip: d ? d.precip : null,
+      mode: state.settings.background
+    });
+  }
   var fx = $('#fx');
   var precip = d && d.precip && state.settings.fx && state.settings.background === 'sky' ? d.precip : null;
   if (precip && fx.getAttribute('data-kind') !== precip) {
@@ -142,6 +171,7 @@ function burnInShift() {
 function applySettings() {
   var s = state.settings;
   clock.configure({ dial: s.dial, numerals: s.numerals, seconds: s.seconds, digital: s.digital });
+  realSky.setAnimated(s.skyMotion !== false);
   if (s.dial === 'globe') {
     globe.setAnimated(!!s.globeMotion);
     globe.start();
@@ -178,6 +208,7 @@ function layout() {
   ccard.style.fontSize = cfs.toFixed(2) + 'px';
 
   sky.resize();
+  realSky.resize();
   globe.resize();
   var now = new Date();
   renderSky(now);
@@ -339,6 +370,7 @@ document.addEventListener('gesturestart', function (e) { e.preventDefault(); });
 document.addEventListener('visibilitychange', function () {
   if (document.visibilityState !== 'visible') {
     globe.stop();
+    realSky.stop();
     return;
   }
   clock.resync(true);

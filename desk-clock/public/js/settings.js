@@ -13,6 +13,7 @@ export var DEFAULTS = {
   digital: true,
   fx: true,
   globeMotion: true,
+  skyMotion: true,
   dim: 'mild', // off | mild | medium | strong
   keepAwake: true,
   burnIn: true,
@@ -122,11 +123,12 @@ export function createSettingsSheet(sheet, card, getState, onChange, toast) {
     html += '<div class="s-results" id="s-results"></div></div>';
 
     html += '<div class="s-sec"><h3>화면</h3>';
-    html += row('배경', '하늘: 해의 실제 위치에 따라 일출·낮·노을·밤으로 변해요', seg('background', s.background, [['sky', '실시간 하늘'], ['space', '우주']]));
+    html += row('배경', '실시간 하늘: 실제 해·달 위치, 구름 양, 바람에 맞춘 실사 하늘과 바다', seg('background', s.background, [['sky', '실시간 하늘'], ['space', '우주']]));
     html += row('시계판', '3D 지구: 지금 해가 비추는 곳과 밤의 도시 불빛', seg('dial', s.dial, [['globe', '3D 지구'], ['glass', '유리']]));
     html += row('눈금', '', seg('numerals', s.numerals, [['arabic', '숫자'], ['bars', '막대']]));
     html += row('초침', '', seg('seconds', s.seconds, [['sweep', '부드럽게'], ['tick', '째깍'], ['off', '숨김']]));
     html += row('날짜·디지털 시각', '유리 시계판 안에 표시', seg('digital', s.digital, [[true, '표시'], [false, '숨김']]));
+    html += row('하늘 움직임', '구름이 바람 따라 흐르고 바다가 일렁여요. 끄면 30초마다 한 번만 그려요', seg('skyMotion', s.skyMotion, ONOFF));
     html += row('지구 움직임', '끄면 30초마다 한 번만 그려 전력을 아껴요', seg('globeMotion', s.globeMotion, ONOFF));
     html += row('비·눈 효과', '비나 눈이 올 때 배경에 표시', seg('fx', s.fx, ONOFF));
     html += '</div>';
