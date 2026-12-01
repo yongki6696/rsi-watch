@@ -312,9 +312,10 @@ const RECEIPT = {
   RETURNS_COMPLETED: { claim: null, state: 'RETURNED', label: '반품완료' },
 };
 
-async function listReturns(ctx, status, days = 31) {
+// cancelType: RETURN(반품·출고중지, status 필요) / CANCEL(결제완료 단계에서 고객이 취소 - status 없음)
+async function listReturns(ctx, status, days = 31, cancelType = 'RETURN') {
   const now = new Date();
-  const base = { createdAtFrom: kstDate(new Date(now.getTime() - (days - 1) * 86400000)), createdAtTo: kstDate(now), status, cancelType: 'RETURN', maxPerPage: 50 };
+  const base = { createdAtFrom: kstDate(new Date(now.getTime() - (days - 1) * 86400000)), createdAtTo: kstDate(now), status: cancelType === 'RETURN' ? status : undefined, cancelType, maxPerPage: 50 };
   const out = [];
   let nextToken = '';
   for (let page = 0; page < 20; page++) {
@@ -365,6 +366,32 @@ async function collectReturns(ctx, state, runCount) {
       const why = receiptInfo(rc, info.claim);
       for (const k of keys) updates.set(k, { claim: info.claim, label: info.label, info: why });
     }
+  }
+  // 결제완료(발주확인 전) 단계에서 고객이 취소한 주문: 쿠팡이 바로 취소 처리해서 발주서 목록에서 그냥 사라짐
+  //   → 취소 목록(cancelType=CANCEL)으로 확인해 취소로 반영 (이 조회만 실패해도 나머지는 그대로)
+  try {
+    for (const rc of await listReturns(ctx, null, runCount % 6 === 1 ? 31 : 7, 'CANCEL')) {
+      if (/REJECT|WITHDRAW/i.test(str(rc.receiptStatus))) continue; // 취소 거부·철회
+      const why = receiptInfo(rc, 'CANCEL');
+      for (const ri of rc.returnItems || []) {
+        if (!ri?.shipmentBoxId || !ri.vendorItemId) continue;
+        const key = `${str(ri.shipmentBoxId)}-${str(ri.vendorItemId)}`;
+        const bought = toInt(ri.purchaseCount, 0);
+        const cut = toInt(ri.cancelCount, 0);
+        if (bought && cut && cut < bought) {
+          // 수량 일부만 취소: 나머지는 보내야 하니 상태는 그대로 두고 표시만
+          if (!updates.has(key)) updates.set(key, { claim: null, label: `일부 취소 (${cut}개)`, info: why });
+          continue;
+        }
+        updates.set(key, { claim: null, marketState: 'CANCELED', label: '고객 취소', info: why });
+      }
+    }
+    delete state.cancelListError;
+  } catch (e) {
+    if (e.network || e.status === 401 || e.status === 403) throw e;
+    const msg = `쿠팡 취소 목록 조회 실패 (주문 수집은 정상): ${e.message}`;
+    if (state.cancelListError !== msg) ctx.log?.(msg);
+    state.cancelListError = msg;
   }
   const prev = state.openReceipts || {};
   const vanished = Object.keys(prev).filter((id) => !open[id]);

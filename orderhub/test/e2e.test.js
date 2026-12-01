@@ -324,6 +324,58 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     assert.equal(o.status, 'CANCELED');
   });
 
+  await t.test('쿠팡: 결제완료 단계에서 고객이 취소하고 다른 옵션으로 다시 주문 → 앞 주문은 취소로 (주문이 2건으로 남지 않음)', async () => {
+    // 아이보리로 주문 → 수집 → 공급처에 발주완료
+    coupangAddSheet(mock.state, { shipmentBoxId: '700000000981', orderId: '9200000981', vendorItemId: '981', name: '김석호', product: '초경량방수백팩', option: '아이보리', price: 16800 });
+    await call('POST', '/api/sync', {});
+    let ivory = await orderByNo('9200000981');
+    assert.equal(ivory.status, 'NEW');
+    await call('POST', '/api/orders/purchase', { ids: [ivory.id], supplier: '도매매' });
+    // 고객이 결제완료 단계에서 취소 (쿠팡이 바로 취소 처리) → 발주서 목록에서 사라지고, 단건 조회로도 안 보임
+    const s1 = mock.state.coupang.sheets.get('700000000981');
+    s1.status = 'CANCELED_BY_BUYER';
+    s1.customerCanceled = true;
+    mock.state.coupang.singleFail.add('700000000981');
+    mock.state.coupang.cancels.push({
+      receiptId: 3000000981,
+      orderId: 9200000981,
+      receiptType: 'CANCEL',
+      receiptStatus: 'CANCEL_COMPLETED',
+      cancelReasonCategory1: '고객변심',
+      cancelReasonCategory2: '옵션 변경',
+      returnItems: [{ shipmentBoxId: 700000000981, vendorItemId: 981, purchaseCount: 1, cancelCount: 1 }],
+    });
+    // 블랙으로 다시 주문
+    coupangAddSheet(mock.state, { shipmentBoxId: '700000000982', orderId: '9200000982', vendorItemId: '982', name: '김석호', product: '초경량방수백팩', option: '블랙', price: 16800 });
+    const before = tgTexts().length;
+    await call('POST', '/api/sync', {});
+    // 취소 목록은 status 없이 cancelType=CANCEL 로 조회
+    assert.ok(mock.state.coupang.calls.returnLists.some((q) => q.cancelType === 'CANCEL' && !q.status), '취소 목록 조회');
+    ivory = await orderByNo('9200000981');
+    assert.equal(ivory.status, 'CANCELED', '앞 주문(아이보리)은 취소');
+    const black = await orderByNo('9200000982');
+    assert.equal(black.status, 'NEW', '새 주문(블랙)은 그대로');
+    // 이미 공급처에 발주한 주문이라 '공급처 주문도 취소하세요' 알림
+    assert.ok(tgTexts().slice(before).some((tx) => /취소/.test(tx) && /김석호/.test(tx)), tgTexts().slice(before).join('\n---\n'));
+    // 사유도 보임
+    const d = await call('GET', `/api/orders/${ivory.id}`);
+    assert.match(JSON.stringify(d.items[0].claim_info || {}), /옵션 변경/);
+
+    // 다른 경우: 수집 전에 취소돼 오더허브엔 아직 열려 있는데 [마켓 발주확인]을 누르면 → 바로 다시 확인해서 취소로
+    coupangAddSheet(mock.state, { shipmentBoxId: '700000000983', orderId: '9200000983', vendorItemId: '983', name: '박취소', option: '블랙' });
+    await call('POST', '/api/sync', {});
+    const o3 = await orderByNo('9200000983');
+    const s3 = mock.state.coupang.sheets.get('700000000983');
+    s3.customerCanceled = true;
+    s3.orderItems[0].canceled = true;
+    s3.orderItems[0].cancelCount = 1;
+    const res = await call('POST', '/api/orders/confirm', { ids: [o3.id] });
+    assert.equal(res.results[0].ok, false);
+    assert.equal(res.results[0].canceled, true);
+    assert.match(res.results[0].message, /고객이 취소한 주문/);
+    assert.equal((await orderByNo('9200000983')).status, 'CANCELED');
+  });
+
   await t.test('11번가: 발주확인(reqpackaging) → 발송처리(reqdelivery)', async () => {
     const o = await orderByNo('202611220001');
     const r = await call('POST', '/api/orders/purchase', { ids: [o.id] });

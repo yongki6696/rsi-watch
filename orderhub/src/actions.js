@@ -55,11 +55,27 @@ class Actions {
     this.db.run('UPDATE orders SET market_confirmed = ?, confirmed_at = COALESCE(confirmed_at, ?), updated_at = ? WHERE id = ?', confirmed ? 1 : 0, r.ok.length ? nowIso() : null, nowIso(), order.id);
     if (r.failed.length) {
       const msg = r.failed.map((f) => f.message).join(', ');
+      // 실패하면 마켓에서 이 주문을 바로 다시 확인 (고객이 방금 취소한 주문이면 취소로 반영)
+      if (await this.recheck(store, connector, ctx, order, items)) {
+        this.event(order, `마켓 발주확인 안 됨 - 마켓에서 취소된 주문 (${msg})`, 'warn');
+        return { ok: false, canceled: true, message: '마켓에서 고객이 취소한 주문이에요. 오더허브에서도 취소로 바꿨어요. 공급처에 이미 발주했다면 공급처 주문도 취소해주세요.' };
+      }
       this.event(order, `마켓 발주확인 실패: ${msg}`, 'error');
       return { ok: false, message: `마켓 발주확인 실패: ${msg}` };
     }
     this.event(order, '마켓 발주확인 완료');
     return { ok: true, message: '마켓 발주확인 완료' };
+  }
+
+  // 마켓에서 주문 다시 확인 → 최신 상태 반영. 취소된 주문이면 true
+  async recheck(store, connector, ctx, order, items) {
+    if (!connector.refresh) return false;
+    try {
+      for (const g of (await connector.refresh(ctx, forConnector(items))) || []) this.orders.applyGroup(store, g);
+      return this.load(order.id).status === 'CANCELED';
+    } catch {
+      return false;
+    }
   }
 
   async confirm(ids, { auto = false } = {}) {

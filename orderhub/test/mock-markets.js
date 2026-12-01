@@ -73,7 +73,7 @@ function jsonRawIds(obj) {
 function createState() {
   return {
     naver: { tokens: new Set(), orders: new Map(), changes: [], inquiries: [], qnas: [], products: [], failInquiries: false, calls: { confirm: [], dispatch: [], token: 0, answers: [], qnaAnswers: [], claimApprove: [], productSearch: [], productStatus: [], productDelete: [] } },
-    coupang: { sheets: new Map(), inquiries: [], callCenter: [], returns: [], products: [], calls: { ack: [], invoices: [], list: [], single: [], inquiries: [], callCenter: [], replies: [], returnLists: [], returnActions: [], productList: [], itemStop: [], productDelete: [] }, rejectAuth: false },
+    coupang: { sheets: new Map(), inquiries: [], callCenter: [], returns: [], cancels: [], singleFail: new Set(), products: [], calls: { ack: [], invoices: [], list: [], single: [], inquiries: [], callCenter: [], replies: [], returnLists: [], returnActions: [], productList: [], itemStop: [], productDelete: [] }, rejectAuth: false },
     eleven: { orders: new Map(), cancelReq: [], canceled: [], qnas: [], returns: [], products: [], calls: { pack: [], deliver: [], qna: [], answers: [], returns: [], productList: [], stopDisplay: [] } },
     telegram: { messages: [] },
     ntfy: { messages: [] },
@@ -367,7 +367,7 @@ async function handleCoupang(state, req, res, url) {
   if ((m = url.pathname.match(/^\/v2\/providers\/openapi\/apis\/api\/(v4|v5)\/vendors\/([^/]+)\/ordersheets\/(\d+)$/)) && req.method === 'GET') {
     state.coupang.calls.single.push(m[3]);
     const s = state.coupang.sheets.get(m[3]);
-    if (!s) return send(404, { code: 'ERROR', message: 'not found' });
+    if (!s || state.coupang.singleFail.has(m[3])) return send(400, { code: 'ERROR', message: '조회할 수 없는 발주서입니다' });
     return send(200, { code: 200, message: 'OK', data: s });
   }
   if ((m = url.pathname.match(/^\/v2\/providers\/openapi\/apis\/api\/v4\/vendors\/([^/]+)\/ordersheets\/acknowledgement$/)) && req.method === 'PUT') {
@@ -377,6 +377,7 @@ async function handleCoupang(state, req, res, url) {
     if (!ids) return send(400, { code: 'ERROR', message: 'shipmentBoxIds must be numbers' });
     const list = ids.split(',').map((id) => {
       const s = state.coupang.sheets.get(id);
+      if (s?.customerCanceled) return { shipmentBoxId: `#${id}`, succeed: false, resultCode: 'CANCELED', retryRequired: false, resultMessage: '취소된 주문은 상품준비중 처리할 수 없습니다' };
       if (s && s.status === 'ACCEPT') s.status = 'INSTRUCT';
       return { shipmentBoxId: `#${id}`, succeed: !!s, resultCode: s ? 'OK' : 'NOT_FOUND', retryRequired: false, resultMessage: s ? '' : '없는 발주서' };
     });
@@ -443,6 +444,11 @@ async function handleCoupang(state, req, res, url) {
     const STATUS = { RU: ['RELEASE_STOP_UNCHECKED'], UC: ['RETURNS_UNCHECKED', 'VENDOR_WAREHOUSE_CONFIRM'], PR: ['REQUEST_COUPANG_CHECK'], CC: ['RETURNS_COMPLETED'] };
     const from = s.get('createdAtFrom') || '';
     const to = s.get('createdAtTo') || '';
+    if (s.get('cancelType') === 'CANCEL') {
+      if (m[1] !== COUPANG.vendorId || s.get('status') || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return send(400, { code: 'ERROR', message: 'bad cancel list params' });
+      if (Date.parse(to) - Date.parse(from) > 30 * 86400000) return send(400, { code: 'ERROR', message: '조회 기간은 31일 이내' });
+      return send(200, { code: 200, message: 'OK', data: state.coupang.cancels, nextToken: '' });
+    }
     if (m[1] !== COUPANG.vendorId || !STATUS[s.get('status')] || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return send(400, { code: 'ERROR', message: 'bad returnRequests params' });
     if (Date.parse(to) - Date.parse(from) > 30 * 86400000) return send(400, { code: 'ERROR', message: '조회 기간은 31일 이내' });
     if (Number(s.get('maxPerPage') || 50) > 50) return send(400, { code: 'ERROR', message: 'maxPerPage <= 50' });
