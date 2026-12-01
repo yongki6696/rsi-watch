@@ -238,6 +238,41 @@ await check('설정에서 하늘시계 ↔ 플립 블랙 전환, 한글 표기',
   await ctx.close();
 });
 
+await check('플립 디자인: 아이패드를 세로 ↔ 가로로 돌리면 시계가 화면에 맞게 다시 배치됨', async () => {
+  const { ctx, page, errors } = await open('2026-11-30T10:09:30+09:00', Object.assign({ design: 'flip-white' }, SEOUL));
+  await page.waitForSelector('body.design-flip');
+  const caseSize = () => page.evaluate(() => {
+    const r = document.querySelector('.fc-case').getBoundingClientRect();
+    return [Math.round(r.width), Math.round(r.height)];
+  });
+  assert.deepEqual(await caseSize(), [656, 820]); // 가로: 가운데에 세로로 긴 벽시계
+  await page.setViewportSize({ width: 820, height: 1180 });
+  await page.waitForTimeout(500);
+  assert.deepEqual(await caseSize(), [820, 1180]); // 세로: 화면 전체가 시계
+  await page.setViewportSize({ width: 1180, height: 820 });
+  await page.waitForTimeout(500);
+  assert.deepEqual(await caseSize(), [656, 820]);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await check('홈 화면 이름은 탁상시계, 아이콘은 플립 시계 미니어처', async () => {
+  const { ctx, page, errors } = await open('2026-11-30T10:09:30+09:00', SEOUL);
+  await page.waitForSelector('body[data-ready="1"]');
+  assert.equal(await page.title(), '탁상시계');
+  assert.equal(await page.getAttribute('meta[name="apple-mobile-web-app-title"]', 'content'), '탁상시계');
+  const manifest = await (await page.request.get(new URL('manifest.webmanifest', BASE).href)).json();
+  assert.equal(manifest.short_name, '탁상시계');
+  const icons = [await page.getAttribute('link[rel="apple-touch-icon"]', 'href')].concat(manifest.icons.map((i) => i.src));
+  for (const src of icons) {
+    const res = await page.request.get(new URL(src, BASE).href);
+    assert.equal(res.status(), 200, src);
+    assert.equal(res.headers()['content-type'], 'image/png', src);
+  }
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
 await browser.close();
 server.close();
 for (const [mark, name] of results) console.log(mark, name);

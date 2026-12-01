@@ -1,13 +1,13 @@
 // 오프라인에서도 시계가 뜨도록 앱 파일과 글꼴(Noto Sans KR)을 저장해 둡니다.
 // 날씨 API 응답은 저장하지 않습니다(앱이 기기 저장소에 마지막 값을 따로 보관).
-var VERSION = 'desk-clock-v4';
+var VERSION = 'desk-clock-v5';
 var FONTS = 'desk-clock-fonts-v1';
 var SHELL = [
   './', 'index.html', 'style.css', 'manifest.webmanifest',
   'js/app.js', 'js/astro.js', 'js/holidays.js', 'js/clock.js', 'js/weather.js', 'js/icons.js',
   'js/calendar.js', 'js/sky.js', 'js/realsky.js', 'js/globe.js', 'js/settings.js', 'js/cities.js', 'js/wake.js', 'js/flip.js',
   'textures/earth-day.jpg', 'textures/earth-night.jpg', 'textures/earth-water.png',
-  'media/keepawake.mp4', 'icons/icon-180.png', 'icons/icon-192.png'
+  'media/keepawake.mp4', 'icons/flip-180.png', 'icons/flip-192.png'
 ];
 
 self.addEventListener('install', function (e) {

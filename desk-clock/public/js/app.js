@@ -1,4 +1,4 @@
-// 하늘시계 — 전체 연결
+// 탁상시계 — 전체 연결
 import { sunTimes, sunPosition } from './astro.js';
 import { createClock } from './clock.js';
 import { createSky } from './sky.js';
@@ -459,7 +459,8 @@ window.addEventListener('resize', function () {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(layout, 120);
 });
-window.addEventListener('orientationchange', function () { setTimeout(layout, 300); });
+// 아이패드를 돌리면 다시 배치 (iOS는 회전 직후 화면 크기를 늦게 알려 줄 때가 있어 한 번 더)
+window.addEventListener('orientationchange', function () { setTimeout(layout, 300); setTimeout(layout, 1000); });
 window.addEventListener('online', function () { refreshWeather(); });
 
 // ───────── 시작 ─────────

@@ -1,4 +1,4 @@
-/* 하늘시계 — 아이패드 탁상시계
+/* 탁상시계 — 아이패드 탁상시계 웹앱
    구형 iPad(iOS 12)까지 고려해 inset·gap(flex)·aspect-ratio·clamp 대신
    top/left·margin·JS로 계산한 크기를 씁니다. */
 
