@@ -20,6 +20,7 @@
 - **가로**: 왼쪽 절반 = 아날로그 시계, 오른쪽 위 = 날씨, 오른쪽 아래 = 달력
 - **세로**: 위쪽 절반 = 아날로그 시계, 아래 왼쪽 = 날씨, 아래 오른쪽 = 달력
 - 화면을 탭하면 오른쪽 위에 **설정** 버튼이 잠깐 나타나요.
+- 디자인: 모서리가 각진 반투명 카드, 글꼴은 **Noto Sans KR Medium** 하나로 통일 (굵기 대신 크기·색으로 강약).
 
 ## 기능
 
@@ -84,6 +85,7 @@
 - 날씨: [Open-Meteo](https://open-meteo.com/) (무료·키 불필요, CC BY 4.0, 비상업적 사용 무료). 기상청 동네예보와는 숫자가 조금 다를 수 있어요.
 - 미세먼지: Open-Meteo 대기질 API(CAMS 전 지구 모델, 약 40km 격자) — 에어코리아 측정소 값보다 거친 추정치입니다.
 - 지구 이미지: NASA Visible Earth (Blue Marble, Earth at Night)
+- 글꼴: [Noto Sans KR](https://fonts.google.com/noto/specimen/Noto+Sans+KR) Medium (Google Fonts, SIL OFL). 처음 한 번 받은 뒤에는 서비스 워커가 저장해 두어 오프라인에서도 같은 글꼴로 보여요.
 - 시각은 iPad 시계를 그대로 쓰고, 해·달 위치, 일출·일몰, 음력, 절기, 공휴일은 **기기 안에서 계산**합니다.
 - **선거일·임시공휴일**은 미리 알 수 없어서 `public/js/holidays.js` 의 `EXTRA` 표에 적혀 있어요(현재 2028년 총선까지).
   새로 지정되면 이 표에 한 줄 추가하면 됩니다.
@@ -96,6 +98,9 @@ npm test           # 천문 계산·음력·공휴일 단위 테스트
 node e2e/check.mjs # 브라우저 동작 확인 (바늘 각도, 설정, 도시 변경, 달력, 오프라인 등)
 node e2e/shots.mjs # 아이패드 화면 크기별 스크린샷 (예시 날씨 데이터)
 ```
+
+Google Fonts에 접속할 수 없는 환경에서는 `@fontsource-variable/noto-sans-kr` 패키지를 풀어 둔 폴더를
+`NOTO_DIR=<폴더>/package` 로 지정하면 테스트가 같은 글꼴을 로컬 파일로 대신 씁니다.
 
 ```
 public/

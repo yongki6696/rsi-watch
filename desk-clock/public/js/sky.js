@@ -295,9 +295,9 @@ export function createSky(canvas) {
     if (times && times.sunrise && times.sunset) {
       var r0 = times.sunrise.getTime(), r1 = times.sunset.getTime();
       ctx.save();
-      ctx.setLineDash([2 * dpr, 7 * dpr]);
-      ctx.lineCap = 'round';
-      ctx.lineWidth = 2 * dpr;
+      ctx.setLineDash([6 * dpr, 7 * dpr]);
+      ctx.lineCap = 'butt';
+      ctx.lineWidth = 1.6 * dpr;
       ctx.strokeStyle = 'rgba(255,255,255,' + (0.22 + 0.18 * starA) + ')';
       ctx.beginPath();
       for (var i = 0; i <= 48; i++) {

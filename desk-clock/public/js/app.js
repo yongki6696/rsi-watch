@@ -387,6 +387,11 @@ function boot() {
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('sw.js').catch(function () {});
   }
+  if (document.fonts) {
+    var relayout = function () { clearTimeout(resizeTimer); resizeTimer = setTimeout(layout, 150); };
+    if (document.fonts.ready) document.fonts.ready.then(relayout);
+    if (document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', relayout);
+  }
   window.__deskclock = { state: state, layout: layout, refreshWeather: refreshWeather };
   document.body.setAttribute('data-ready', '1');
 }

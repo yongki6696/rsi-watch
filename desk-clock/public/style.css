@@ -14,10 +14,10 @@
   --hi: #ffb08f;
   --lo: #8fcaff;
   --gap: 2.4vmin;
-  --radius: 3.4vmin;
+  --radius: 0;
   --clock: 400px;
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Malgun Gothic", sans-serif;
-  --font-round: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif;
+  /* 노토 산스 KR 미디엄(500) 하나로 통일 — 굵기 차이 대신 크기·색으로 위계를 줌 */
+  --font: "Noto Sans KR", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
 }
 
 * {
@@ -35,6 +35,8 @@ body {
   background: #081026;
   color: var(--text);
   font-family: var(--font);
+  font-weight: 500;
+  font-synthesis: none;
   -webkit-font-smoothing: antialiased;
   -webkit-user-select: none;
   user-select: none;
@@ -49,6 +51,11 @@ body {
   bottom: 0;
   left: 0;
   touch-action: manipulation;
+}
+
+b,
+strong {
+  font-weight: 500;
 }
 
 button {
@@ -226,7 +233,7 @@ body.portrait #app {
   top: -0.7vmin;
   width: 1.4vmin;
   height: 1.4vmin;
-  border-radius: 50%;
+  border-radius: 0;
   background: #ffd36b;
   box-shadow: 0 0 0 0.3vmin rgba(255, 211, 107, 0.35), 0 0 1.6vmin rgba(255, 200, 90, 0.9);
 }
@@ -238,7 +245,7 @@ body.portrait #app {
   top: -1vmin;
   width: 3.4vmin;
   height: 3.4vmin;
-  border-radius: 50%;
+  border-radius: 0;
   border: 0.25vmin solid rgba(255, 211, 107, 0.8);
   animation: ping 2.8s ease-out infinite;
 }
@@ -254,10 +261,10 @@ body.portrait #app {
   top: -1.25vmin;
   white-space: nowrap;
   font-size: 1.9vmin;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.02em;
   padding: 0.25vmin 0.9vmin;
-  border-radius: 99px;
+  border-radius: 0;
   background: rgba(4, 8, 20, 0.55);
   color: #fff;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
@@ -291,7 +298,7 @@ body.portrait #app {
 
 .face text {
   fill: #fff;
-  font-family: var(--font-round);
+  font-family: var(--font);
   text-anchor: middle;
   dominant-baseline: central;
 }
@@ -302,7 +309,7 @@ body.portrait #app {
 
 .face .face-date {
   font-family: var(--font);
-  font-weight: 600;
+  font-weight: 500;
   fill: rgba(255, 255, 255, 0.82);
   letter-spacing: 1px;
 }
@@ -314,7 +321,7 @@ body.portrait #app {
 
 .face .face-place {
   font-family: var(--font);
-  font-weight: 600;
+  font-weight: 500;
   fill: rgba(255, 255, 255, 0.55);
   letter-spacing: 6px;
 }
@@ -362,7 +369,7 @@ body.portrait #app {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border-radius: var(--radius);
+  border-radius: 0;
   background: var(--glass);
   border: 1px solid var(--glass-line);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1.6vmin 5vmin rgba(0, 0, 0, 0.18);
@@ -390,7 +397,7 @@ body.portrait #app {
 }
 
 .w-place {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -434,11 +441,11 @@ body.portrait #app {
 
 .w-temp {
   flex: none;
-  font-family: var(--font-round);
+  font-family: var(--font);
   font-size: 4.3em;
-  font-weight: 300;
+  font-weight: 500;
   line-height: 1;
-  letter-spacing: -0.05em;
+  letter-spacing: -0.03em;
   margin: 0 0.18em 0 0.06em;
   font-variant-numeric: tabular-nums;
 }
@@ -447,7 +454,7 @@ body.portrait #app {
   font-size: 0.62em;
   vertical-align: top;
   margin-left: -0.08em;
-  font-weight: 300;
+  font-weight: 500;
   opacity: 0.85;
   line-height: 1.1;
 }
@@ -459,7 +466,7 @@ body.portrait #app {
 
 .w-cond {
   font-size: 1.22em;
-  font-weight: 700;
+  font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -477,7 +484,7 @@ body.portrait #app {
 }
 
 .w-hilo b {
-  font-weight: 700;
+  font-weight: 500;
   font-size: 1.12em;
   font-variant-numeric: tabular-nums;
 }
@@ -510,7 +517,7 @@ body.portrait #app {
   font-size: 0.76em;
   line-height: 1;
   padding: 0.42em 0.72em;
-  border-radius: 99px;
+  border-radius: 0;
   background: rgba(255, 255, 255, 0.11);
   margin: 0 0.25em 0.6em;
   white-space: nowrap;
@@ -519,14 +526,14 @@ body.portrait #app {
 
 .chip b {
   color: var(--text);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .chip i {
   display: inline-block;
   width: 0.62em;
   height: 0.62em;
-  border-radius: 50%;
+  border-radius: 0;
   margin-right: 0.35em;
   vertical-align: 0.02em;
 }
@@ -542,7 +549,7 @@ body.portrait #app {
   min-width: 0;
   text-align: center;
   padding: 0.35em 0 0.3em;
-  border-radius: 0.9em;
+  border-radius: 0;
 }
 
 .h-slot.now {
@@ -563,7 +570,7 @@ body.portrait #app {
 
 .h-temp {
   font-size: 0.95em;
-  font-weight: 600;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
@@ -604,7 +611,7 @@ body.portrait #app {
 
 .w-note b {
   color: var(--text);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .w-note .credit {
@@ -616,7 +623,7 @@ body.portrait #app {
 
 .w-temp .neg {
   font-size: 0.6em;
-  font-weight: 400;
+  font-weight: 500;
   vertical-align: 0.34em;
   margin-right: 0.03em;
 }
@@ -755,7 +762,7 @@ body.portrait #app {
 
 #c-month {
   font-size: 1.75em;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: -0.02em;
 }
 
@@ -763,7 +770,7 @@ body.portrait #app {
   font-size: 0.95em;
   color: var(--text-3);
   margin-left: 0.45em;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .c-nav {
@@ -776,7 +783,7 @@ body.portrait #app {
   width: 1.9em;
   height: 1.9em;
   line-height: 1.7em;
-  border-radius: 50%;
+  border-radius: 0;
   font-size: 1em;
   background: rgba(255, 255, 255, 0.08);
   margin-left: 0.3em;
@@ -800,7 +807,7 @@ body.portrait #app {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   font-size: 0.72em;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-3);
   text-align: center;
   margin-top: 0.75em;
@@ -837,10 +844,10 @@ body.portrait #app {
 
 .c-day .n {
   display: block;
-  width: 1.95em;
-  height: 1.95em;
-  line-height: 1.95em;
-  border-radius: 50%;
+  width: 2em;
+  height: 1.7em;
+  line-height: 1.7em;
+  border-radius: 0;
   text-align: center;
   font-size: 1em;
   font-weight: 500;
@@ -879,8 +886,8 @@ body.portrait #app {
 .c-day.today .n {
   background: var(--accent);
   color: #fff;
-  font-weight: 800;
-  box-shadow: 0 0 0 0.2em rgba(255, 138, 61, 0.28), 0 0.3em 0.9em rgba(255, 120, 40, 0.35);
+  font-weight: 500;
+  box-shadow: 0 0.25em 0.8em rgba(255, 120, 40, 0.35);
 }
 
 #calendar.compact .c-day .h {
@@ -904,12 +911,12 @@ body.portrait #app {
 
 .c-foot b {
   color: var(--holiday);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .c-foot .dday {
   color: var(--text);
-  font-weight: 700;
+  font-weight: 500;
   margin-left: 0.35em;
 }
 
@@ -949,9 +956,9 @@ body.ui #toolbar {
   display: flex;
   align-items: center;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 500;
   padding: 10px 16px 10px 12px;
-  border-radius: 99px;
+  border-radius: 0;
   background: rgba(20, 26, 44, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.18);
   -webkit-backdrop-filter: blur(16px);
@@ -974,7 +981,7 @@ body.ui #toolbar {
   max-width: 86%;
   transform: translate(-50%, 20px);
   padding: 11px 18px;
-  border-radius: 14px;
+  border-radius: 0;
   background: rgba(20, 26, 44, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.16);
   font-size: 15px;
@@ -1019,7 +1026,7 @@ body.ui #toolbar {
   overscroll-behavior: contain;
   background: rgba(24, 30, 48, 0.97);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 22px;
+  border-radius: 0;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
   padding: 20px 22px 24px;
   font-size: 16px;
@@ -1037,14 +1044,14 @@ body.ui #toolbar {
 
 .s-top h2 {
   font-size: 22px;
-  font-weight: 800;
+  font-weight: 500;
 }
 
 .s-close {
   font-size: 16px;
-  font-weight: 700;
+  font-weight: 500;
   padding: 8px 16px;
-  border-radius: 99px;
+  border-radius: 0;
   background: var(--accent);
 }
 
@@ -1054,7 +1061,7 @@ body.ui #toolbar {
 
 .s-sec h3 {
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 500;
   color: var(--text-3);
   letter-spacing: 0.04em;
   margin-bottom: 8px;
@@ -1066,7 +1073,7 @@ body.ui #toolbar {
   justify-content: space-between;
   padding: 11px 14px;
   background: rgba(255, 255, 255, 0.06);
-  border-radius: 12px;
+  border-radius: 0;
   margin-bottom: 6px;
 }
 
@@ -1084,15 +1091,15 @@ body.ui #toolbar {
   display: flex;
   flex: none;
   background: rgba(0, 0, 0, 0.3);
-  border-radius: 10px;
+  border-radius: 0;
   padding: 3px;
 }
 
 .seg button {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
   padding: 7px 12px;
-  border-radius: 8px;
+  border-radius: 0;
   color: var(--text-2);
   white-space: nowrap;
 }
@@ -1105,9 +1112,9 @@ body.ui #toolbar {
 .s-btn {
   display: inline-block;
   font-size: 14.5px;
-  font-weight: 700;
+  font-weight: 500;
   padding: 9px 14px;
-  border-radius: 10px;
+  border-radius: 0;
   background: rgba(255, 255, 255, 0.14);
   margin: 0 6px 6px 0;
   white-space: nowrap;
@@ -1124,7 +1131,7 @@ body.ui #toolbar {
   color: #fff;
   background: rgba(0, 0, 0, 0.3);
   border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 10px;
+  border-radius: 0;
   padding: 10px 12px;
   -webkit-appearance: none;
   -webkit-user-select: text;
@@ -1140,7 +1147,7 @@ body.ui #toolbar {
 .s-cities button {
   font-size: 14px;
   padding: 6px 11px;
-  border-radius: 99px;
+  border-radius: 0;
   background: rgba(255, 255, 255, 0.08);
   margin: 0 6px 6px 0;
 }
@@ -1154,7 +1161,7 @@ body.ui #toolbar {
   width: 100%;
   text-align: left;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: 0;
   background: rgba(255, 255, 255, 0.06);
   margin-top: 6px;
   font-size: 15px;

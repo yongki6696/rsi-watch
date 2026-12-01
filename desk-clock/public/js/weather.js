@@ -290,7 +290,7 @@ function sunArc(sun, now) {
       var p = at((f * i) / 24);
       pts += (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1);
     }
-    s += '<path d="' + pts + '" fill="none" stroke="#ffc861" stroke-width="2.4" stroke-linecap="round"/>';
+    s += '<path d="' + pts + '" fill="none" stroke="#ffc861" stroke-width="2.4"/>';
     var sp = at(f);
     s += '<circle cx="' + sp[0].toFixed(1) + '" cy="' + sp[1].toFixed(1) + '" r="11" fill="rgba(255,200,90,0.25)"/>';
     s += '<circle cx="' + sp[0].toFixed(1) + '" cy="' + sp[1].toFixed(1) + '" r="5.5" fill="#ffd36b"/>';
@@ -301,8 +301,8 @@ function sunArc(sun, now) {
     s += '<circle cx="180" cy="36" r="4" fill="#cfd8ea" opacity="0.8"/>';
     label = '일출까지 ' + dur(nextRise - t);
   }
-  s += '<text x="0" y="38" font-size="12.5">일출 <tspan font-weight="700" fill="#fff">' + fmt(sun.sunrise) + '</tspan></text>';
-  s += '<text x="360" y="38" font-size="12.5" text-anchor="end">일몰 <tspan font-weight="700" fill="#fff">' + fmt(sun.sunset) + '</tspan></text>';
+  s += '<text x="0" y="38" font-size="12.5">일출 <tspan font-weight="500" fill="#fff">' + fmt(sun.sunrise) + '</tspan></text>';
+  s += '<text x="360" y="38" font-size="12.5" text-anchor="end">일몰 <tspan font-weight="500" fill="#fff">' + fmt(sun.sunset) + '</tspan></text>';
   s += '<text x="180" y="' + (f >= 0 && f <= 1 ? 29 : 26) + '" font-size="11" text-anchor="middle" fill="rgba(255,255,255,0.72)">' + label + '</text>';
   return s + '</svg>';
 }

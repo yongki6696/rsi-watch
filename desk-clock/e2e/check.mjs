@@ -1,6 +1,7 @@
 // 동작 확인: 바늘 각도, 설정 변경, 도시 선택, 달력 이동, 야간 디밍, 날씨 실패·저장본
 //   node e2e/check.mjs
 import { createRequire } from 'node:module';
+import { routeFonts } from './fonts.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -46,6 +47,7 @@ const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=sw
 async function open(at, settings, opts = {}) {
   const ctx = await browser.newContext({ viewport: { width: 1180, height: 820 }, timezoneId: 'Asia/Seoul', locale: 'ko-KR' });
   if (settings) await ctx.addInitScript((s) => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('deskclock.settings.v1', JSON.stringify(s)); sessionStorage.setItem('seeded', '1'); } }, settings);
+  await routeFonts(ctx);
   const page = await ctx.newPage();
   await page.clock.setFixedTime(new Date(at));
   const errors = [];
@@ -185,6 +187,7 @@ await check('인터넷이 끊겨도 마지막 날씨를 저장본으로 표시',
     localStorage.setItem('deskclock.settings.v1', JSON.stringify(s));
     localStorage.setItem('deskclock.weather.v1', c);
   }, [SEOUL, cache]);
+  await routeFonts(ctx);
   const page = await ctx.newPage();
   await page.clock.setFixedTime(new Date('2026-11-30T15:50:00+09:00'));
   await page.route('https://**open-meteo.com/**', (r) => r.abort('internetdisconnected'));

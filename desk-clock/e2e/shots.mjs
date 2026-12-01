@@ -2,6 +2,7 @@
 // 날씨 API는 실제 Open-Meteo 응답과 같은 형식의 예시 데이터로 대체합니다.
 //   node e2e/shots.mjs [출력폴더] [시나리오이름...]
 import { createRequire } from 'node:module';
+import { routeFonts } from './fonts.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -108,6 +109,7 @@ for (const sc of SCENARIOS) {
   });
   const settings = Object.assign({ askedLocation: true, place: { name: '서울', lat: 37.5665, lon: 126.978, source: 'city' } }, sc.s || {});
   await ctx.addInitScript((s) => { localStorage.setItem('deskclock.settings.v1', JSON.stringify(s)); }, settings);
+  await routeFonts(ctx);
   const page = await ctx.newPage();
   const now = new Date(sc.at);
   await page.clock.setFixedTime(now);

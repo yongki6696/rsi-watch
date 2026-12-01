@@ -1,6 +1,7 @@
-// 오프라인에서도 시계가 뜨도록 앱 파일을 저장해 둡니다.
+// 오프라인에서도 시계가 뜨도록 앱 파일과 글꼴(Noto Sans KR)을 저장해 둡니다.
 // 날씨 API 응답은 저장하지 않습니다(앱이 기기 저장소에 마지막 값을 따로 보관).
-var VERSION = 'desk-clock-v1';
+var VERSION = 'desk-clock-v2';
+var FONTS = 'desk-clock-fonts-v1';
 var SHELL = [
   './', 'index.html', 'style.css', 'manifest.webmanifest',
   'js/app.js', 'js/astro.js', 'js/holidays.js', 'js/clock.js', 'js/weather.js', 'js/icons.js',
@@ -15,14 +16,42 @@ self.addEventListener('install', function (e) {
 
 self.addEventListener('activate', function (e) {
   e.waitUntil(caches.keys().then(function (keys) {
-    return Promise.all(keys.filter(function (k) { return k !== VERSION; }).map(function (k) { return caches.delete(k); }));
+    return Promise.all(keys.filter(function (k) { return k !== VERSION && k !== FONTS; }).map(function (k) { return caches.delete(k); }));
   }).then(function () { return self.clients.claim(); }));
 });
 
 self.addEventListener('fetch', function (e) {
   var url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== location.origin) return;
-  // 네트워크 우선(새 버전 반영), 실패하면 저장본
+  if (e.request.method !== 'GET') return;
+
+  // 글꼴 파일은 바뀌지 않으므로 저장본 우선
+  if (url.hostname === 'fonts.gstatic.com') {
+    e.respondWith(caches.open(FONTS).then(function (c) {
+      return c.match(e.request).then(function (hit) {
+        return hit || fetch(e.request).then(function (res) {
+          if (res && (res.ok || res.type === 'opaque')) c.put(e.request, res.clone());
+          return res;
+        });
+      });
+    }));
+    return;
+  }
+  // 글꼴 목록(CSS)은 저장본을 바로 쓰고 뒤에서 새로 받아 둠
+  if (url.hostname === 'fonts.googleapis.com') {
+    e.respondWith(caches.open(FONTS).then(function (c) {
+      return c.match(e.request).then(function (hit) {
+        var net = fetch(e.request).then(function (res) {
+          if (res && res.ok) c.put(e.request, res.clone());
+          return res;
+        }).catch(function () { return hit; });
+        return hit || net;
+      });
+    }));
+    return;
+  }
+  if (url.origin !== location.origin) return;
+
+  // 앱 파일: 네트워크 우선(새 버전 반영), 실패하면 저장본
   e.respondWith(
     fetch(e.request).then(function (res) {
       if (res && res.ok && res.type === 'basic') {

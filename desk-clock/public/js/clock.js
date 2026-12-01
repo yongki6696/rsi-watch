@@ -25,14 +25,14 @@ function handSvg(kind, shadow, uid) {
     : '';
   var body = '';
   if (kind === 'hour') {
-    body = '<rect x="484" y="262" width="32" height="306" rx="16" fill="' + fill + '" stroke="' + stroke + '" stroke-width="3"/>';
+    body = '<rect x="485" y="262" width="30" height="306" fill="' + fill + '" stroke="' + stroke + '" stroke-width="3"/>';
   } else if (kind === 'min') {
-    body = '<rect x="489" y="108" width="22" height="460" rx="11" fill="' + fill + '" stroke="' + stroke + '" stroke-width="3"/>' +
+    body = '<rect x="490" y="108" width="20" height="460" fill="' + fill + '" stroke="' + stroke + '" stroke-width="3"/>' +
       (shadow ? '' : '<circle cx="500" cy="500" r="25" fill="#fff" stroke="' + stroke + '" stroke-width="3"/>');
   } else {
     var c = shadow ? '#000' : 'var(--accent)';
-    body = '<rect x="497" y="92" width="6" height="508" rx="3" fill="' + c + '"/>' +
-      '<rect x="492.5" y="560" width="15" height="78" rx="7.5" fill="' + c + '"/>' +
+    body = '<rect x="497" y="92" width="6" height="508" fill="' + c + '"/>' +
+      '<rect x="492.5" y="560" width="15" height="78" fill="' + c + '"/>' +
       '<circle cx="500" cy="500" r="16" fill="' + c + '"/>' +
       (shadow ? '' : '<circle cx="500" cy="500" r="6" fill="#1b2236"/>');
   }
@@ -77,13 +77,13 @@ export function createClock(root) {
       }
       var p1 = pt(r1, i * 6), p2 = pt(r2, i * 6);
       s += '<line x1="' + f1(p1[0]) + '" y1="' + f1(p1[1]) + '" x2="' + f1(p2[0]) + '" y2="' + f1(p2[1]) +
-        '" stroke="rgba(255,255,255,' + a + ')" stroke-width="' + w + '" stroke-linecap="round"/>';
+        '" stroke="rgba(255,255,255,' + a + ')" stroke-width="' + w + '"/>';
     }
     if (globe || opts.numerals === 'arabic') {
       for (var h = 1; h <= 12; h++) {
         var p = pt(globe ? 446 : 372, h * 30);
         s += '<text class="num" x="' + f1(p[0]) + '" y="' + f1(p[1] + (globe ? 2 : 4)) + '" font-size="' +
-          (globe ? 46 : 90) + '"' + (globe ? ' font-weight="600"' : '') + '>' + h + '</text>';
+          (globe ? 46 : 88) + '">' + h + '</text>';
       }
     }
     if (!globe) {
