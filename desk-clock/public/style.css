@@ -994,11 +994,11 @@ body.design-flip #fx {
   --fc-glare: rgba(255, 255, 255, 0.12);
   --fc-card-hi: #4d4d4d;
   --fc-hinge: rgba(0, 0, 0, 0.55);
-  --fc-num-top: #3c3c3c;
-  --fc-num-bot: #050505;
-  --fc-num-side: #555555;
-  --fc-num-rim: #b8b8b8;
-  --fc-num-shadow: 0.3;
+  --fc-num-top: #2a2a2a;
+  --fc-num-bot: #080808;
+  --fc-num-side: #4a4a4a;
+  --fc-num-rim: #cfcfcf;
+  --fc-num-shadow: 0.18;
   --fc-slot: #0a0a0a;
   --fc-slot-lip: rgba(255, 255, 255, 0);
   --fc-slot-bevel: rgba(0, 0, 0, 0.22);
@@ -1038,8 +1038,8 @@ body.design-flip #fx {
   --fc-card-hi: #ffffff;
   --fc-hinge: rgba(0, 0, 0, 0.38);
   --fc-num-top: #ffffff;
-  --fc-num-bot: #d4d4d4;
-  --fc-num-side: #8a8a8a;
+  --fc-num-bot: #e0e0e0;
+  --fc-num-side: #9a9a9a;
   --fc-num-rim: rgba(255, 255, 255, 0);
   --fc-num-shadow: 0.6;
   --fc-slot: #000000;

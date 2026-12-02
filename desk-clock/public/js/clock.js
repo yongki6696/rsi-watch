@@ -78,16 +78,16 @@ function classicFace(roman) {
       (withBars ? '<g style="' + barStyle + '">' + bars + '</g>' : '') + '</g>';
   };
   var s = '<defs>' +
-    '<filter id="cn-blur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="' + f1(5 * k) + '"/></filter>' +
+    '<filter id="cn-blur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="' + f1(3 * k) + '"/></filter>' +
     '<linearGradient id="cn-face" x1="0" y1="0" x2="0.3" y2="1">' +
     '<stop offset="0" style="stop-color:var(--fc-num-top,#3a3a3a)"/><stop offset="1" style="stop-color:var(--fc-num-bot,#050505)"/>' +
     '</linearGradient></defs>';
-  // 문자판에 떨어지는 그림자 (빛은 왼쪽 위)
-  s += '<g filter="url(#cn-blur)">' + layer('cn-shadow', 10 * k, 15 * k, 'stroke:#000', true) + '</g>';
-  // 옆면: 오른쪽 아래로 조금씩 밀린 복사본을 겹쳐 두께를 만듦
-  for (var j = 6; j >= 1; j--) s += layer('cn-side', j * 1.05 * k, j * 1.35 * k, 'stroke:var(--fc-num-side,#4a4a4a)', j <= 4);
+  // 문자판에 떨어지는 그림자 (빛은 왼쪽 위) — 보일 듯 말 듯 얇게
+  s += '<g filter="url(#cn-blur)">' + layer('cn-shadow', 5 * k, 7 * k, 'stroke:#000', true) + '</g>';
+  // 옆면: 오른쪽 아래로 아주 조금 밀린 복사본 두 장으로 얇은 두께
+  for (var j = 2; j >= 1; j--) s += layer('cn-side', j * 0.75 * k, j * 0.95 * k, 'stroke:var(--fc-num-side,#3a3a3a)', true);
   // 윗면 왼쪽 위 모서리에 비친 빛
-  s += layer('cn-rim', -1.6 * k, -1.6 * k, 'stroke:var(--fc-num-rim,#b0b0b0)', true);
+  s += layer('cn-rim', -1 * k, -1 * k, 'stroke:var(--fc-num-rim,#c8c8c8)', true);
   s += dots;
   // 앞면
   s += '<g class="cn-front"><g style="stroke:var(--fc-ink,#111)">' + bars + '</g>' + nums.replace(/class="cnum/g, 'class="cnum cn-face') + '</g>';
