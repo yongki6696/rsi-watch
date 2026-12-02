@@ -1,6 +1,6 @@
 // 오프라인에서도 시계가 뜨도록 앱 파일과 글꼴(Noto Sans KR)을 저장해 둡니다.
 // 날씨 API 응답은 저장하지 않습니다(앱이 기기 저장소에 마지막 값을 따로 보관).
-var VERSION = 'desk-clock-v9';
+var VERSION = 'desk-clock-v10';
 var FONTS = 'desk-clock-fonts-v1';
 var SHELL = [
   './', 'index.html', 'style.css', 'manifest.webmanifest',
@@ -51,9 +51,14 @@ self.addEventListener('fetch', function (e) {
   }
   if (url.origin !== location.origin) return;
 
-  // 앱 파일: 네트워크 우선(새 버전 반영), 실패하면 저장본
+  // 앱 파일: 네트워크 우선(새 버전 반영 — 브라우저 캐시를 거치지 않고 서버에 확인), 실패하면 저장본
+  var req = e.request;
+  var net;
+  if (req.headers.get('range')) net = fetch(req); // 동영상 부분 요청은 그대로
+  else if (req.mode === 'navigate') net = fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' });
+  else net = fetch(new Request(req, { cache: 'no-cache' }));
   e.respondWith(
-    fetch(e.request).then(function (res) {
+    net.then(function (res) {
       if (res && res.ok && res.type === 'basic') {
         var copy = res.clone();
         caches.open(VERSION).then(function (c) { c.put(e.request, copy); });

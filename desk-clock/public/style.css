@@ -1264,8 +1264,9 @@ body.ui #toolbar {
   font-weight: 500;
   padding: 10px 16px 10px 12px;
   border-radius: 0;
-  background: rgba(20, 26, 44, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #fff;
+  background: rgba(0, 0, 0, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.24);
   -webkit-backdrop-filter: blur(16px);
   backdrop-filter: blur(16px);
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3);
@@ -1287,8 +1288,9 @@ body.ui #toolbar {
   transform: translate(-50%, 20px);
   padding: 11px 18px;
   border-radius: 0;
-  background: rgba(20, 26, 44, 0.9);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #fff;
+  background: rgba(0, 0, 0, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.2);
   font-size: 15px;
   line-height: 1.4;
   text-align: center;
@@ -1315,7 +1317,7 @@ body.ui #toolbar {
   align-items: center;
   justify-content: center;
   padding: max(20px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom));
-  background: rgba(0, 0, 0, 0.42);
+  background: rgba(0, 0, 0, 0.5);
 }
 
 .sheet[hidden] {
@@ -1329,13 +1331,17 @@ body.ui #toolbar {
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
-  background: rgba(24, 30, 48, 0.97);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #fff;
+  background: #0f0f0f;
+  border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 0;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
   padding: 20px 22px 24px;
   font-size: 16px;
   line-height: 1.45;
+  /* 한글이 낱글자로 끊기지 않고 단어 단위로 줄바꿈 */
+  word-break: keep-all;
+  overflow-wrap: break-word;
   -webkit-user-select: text;
   user-select: text;
 }
@@ -1357,7 +1363,8 @@ body.ui #toolbar {
   font-weight: 500;
   padding: 8px 16px;
   border-radius: 0;
-  background: var(--accent);
+  color: #000;
+  background: #fff;
 }
 
 .s-sec {
@@ -1367,7 +1374,7 @@ body.ui #toolbar {
 .s-sec h3 {
   font-size: 13px;
   font-weight: 500;
-  color: var(--text-3);
+  color: #8e8e8e;
   letter-spacing: 0.04em;
   margin-bottom: 8px;
 }
@@ -1383,19 +1390,22 @@ body.ui #toolbar {
 }
 
 .s-row > span {
+  flex: 1 1 auto;
+  min-width: 0;
   margin-right: 12px;
 }
 
 .s-row small {
   display: block;
   font-size: 12.5px;
-  color: var(--text-3);
+  color: #9a9a9a;
 }
 
 .seg {
   display: flex;
   flex: none;
-  background: rgba(0, 0, 0, 0.3);
+  background: #000;
+  border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 0;
   padding: 3px;
 }
@@ -1405,13 +1415,13 @@ body.ui #toolbar {
   font-weight: 500;
   padding: 7px 12px;
   border-radius: 0;
-  color: var(--text-2);
+  color: #b8b8b8;
   white-space: nowrap;
 }
 
 .seg button.on {
-  background: rgba(255, 255, 255, 0.18);
-  color: #fff;
+  background: #fff;
+  color: #000;
 }
 
 .s-btn {
@@ -1420,13 +1430,15 @@ body.ui #toolbar {
   font-weight: 500;
   padding: 9px 14px;
   border-radius: 0;
-  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  background: rgba(255, 255, 255, 0.12);
   margin: 0 6px 6px 0;
   white-space: nowrap;
 }
 
 .s-btn.primary {
-  background: var(--accent);
+  color: #000;
+  background: #fff;
 }
 
 .s-input {
@@ -1434,8 +1446,8 @@ body.ui #toolbar {
   font: inherit;
   font-size: 16px;
   color: #fff;
-  background: rgba(0, 0, 0, 0.3);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: #000;
+  border: 1px solid rgba(255, 255, 255, 0.24);
   border-radius: 0;
   padding: 10px 12px;
   -webkit-appearance: none;
@@ -1449,16 +1461,22 @@ body.ui #toolbar {
   margin-top: 8px;
 }
 
+.s-input::placeholder {
+  color: #7a7a7a;
+}
+
 .s-cities button {
   font-size: 14px;
   padding: 6px 11px;
   border-radius: 0;
+  color: #fff;
   background: rgba(255, 255, 255, 0.08);
   margin: 0 6px 6px 0;
 }
 
 .s-cities button.on {
-  background: var(--accent);
+  color: #000;
+  background: #fff;
 }
 
 .s-results button {
@@ -1467,19 +1485,20 @@ body.ui #toolbar {
   text-align: left;
   padding: 10px 12px;
   border-radius: 0;
+  color: #fff;
   background: rgba(255, 255, 255, 0.06);
   margin-top: 6px;
   font-size: 15px;
 }
 
 .s-results small {
-  color: var(--text-3);
+  color: #9a9a9a;
   margin-left: 6px;
 }
 
 .s-help {
   font-size: 14.5px;
-  color: var(--text-2);
+  color: #bdbdbd;
 }
 
 .s-help ol {
@@ -1496,20 +1515,58 @@ body.ui #toolbar {
 
 .s-status {
   font-size: 13px;
-  color: var(--text-3);
+  color: #9a9a9a;
   margin-top: 4px;
 }
 
 .s-status.ok {
-  color: #7be0a0;
+  color: #fff;
 }
 
 .s-foot {
   margin-top: 18px;
   font-size: 12px;
-  color: var(--text-3);
+  color: #8e8e8e;
 }
 
 .s-foot a {
-  color: var(--text-2);
+  color: #bdbdbd;
+}
+
+/* 좁은 화면(아이폰 세로 등): 항목 이름·설명은 한 줄로 길게, 선택지는 그 아래 전체 폭으로 */
+@media (max-width: 600px) {
+  .sheet {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .sheet-card {
+    padding: 18px 16px 22px;
+  }
+
+  .s-row {
+    display: block;
+  }
+
+  .s-row > span {
+    display: block;
+    margin: 0 0 10px;
+  }
+
+  .s-row .seg {
+    width: 100%;
+  }
+
+  .s-row .seg button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 9px 4px;
+    white-space: normal;
+    word-break: keep-all;
+    text-align: center;
+  }
+
+  .s-row .s-btn {
+    margin: 0;
+  }
 }

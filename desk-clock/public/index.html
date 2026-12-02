@@ -35,16 +35,20 @@
         if (standalone && window.screen) {
           var lo = Math.min(screen.width, screen.height), hi = Math.max(screen.width, screen.height);
           var fullW = w > h ? hi : lo, fullH = w > h ? lo : hi;
-          // 화면 전체를 쓰는 창이고(분할 화면 아님) 모자란 높이가 상태 막대 높이와 같을 때만 보정
-          if (Math.abs(w - fullW) < 2 && h < fullH && Math.abs(fullH - h - top) < 3) h = fullH;
+          var gap = fullH - h;
+          // 화면 전체를 쓰는 창(분할 화면 아님)인데 상태 막대 정도(80pt 이하)만큼 짧으면 실제 화면 높이로
+          if (Math.abs(w - fullW) < 2 && gap > 0 && gap <= 80) {
+            h = fullH;
+            if (top < 1) top = gap; // 상태 막대 높이를 아직 못 읽었으면 모자란 만큼이 곧 상태 막대 높이
+          }
         }
+        document.documentElement.style.setProperty('--app-h', h + 'px');
         return { w: w, h: h, top: top };
       }
-      function apply() { document.documentElement.style.setProperty('--app-h', size().h + 'px'); }
       window.deskViewport = size;
-      apply();
-      window.addEventListener('resize', apply);
-      window.addEventListener('orientationchange', function () { setTimeout(apply, 300); setTimeout(apply, 1000); });
+      size();
+      window.addEventListener('resize', function () { size(); });
+      window.addEventListener('orientationchange', function () { setTimeout(size, 300); setTimeout(size, 1000); });
     })();
   </script>
   <canvas id="sky" aria-hidden="true"></canvas>

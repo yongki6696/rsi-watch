@@ -464,8 +464,31 @@ document.addEventListener('visibilitychange', function () {
   onMinute();
   if (!isFlip() && state.settings.dial === 'globe') globe.start();
   if (!state.forecast || Date.now() - state.forecast.fetchedAt > 15 * 60000) refreshWeather();
+  layout();
 });
-window.addEventListener('pageshow', function () { clock.resync(true); flipClock.resync(true); });
+window.addEventListener('pageshow', function () { clock.resync(true); flipClock.resync(true); layout(); });
+
+// 새 버전 자동 적용: 배포하면 sw.js가 바뀌고, 새 서비스 워커가 켜지면(controllerchange) 화면을 새로고침
+function watchUpdates(reg) {
+  var sw = navigator.serviceWorker;
+  var had = !!sw.controller;
+  var reloading = false;
+  sw.addEventListener('controllerchange', function () {
+    if (!had) { had = true; return; } // 처음 설치될 때는 그대로
+    if (reloading) return;
+    reloading = true;
+    (function go() {
+      if (sheet.isOpen()) { setTimeout(go, 5000); return; } // 설정을 보는 중이면 닫은 뒤에
+      location.reload();
+    })();
+  });
+  // 계속 켜 두는 화면도 다시 볼 때와 30분마다 새 버전이 있는지 확인
+  var check = function () {
+    try { var p = reg.update(); if (p && p.catch) p.catch(function () {}); } catch (e) { /* 무시 */ }
+  };
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') check(); });
+  setInterval(check, 30 * 60000);
+}
 
 var resizeTimer = 0;
 window.addEventListener('resize', function () {
@@ -504,13 +527,16 @@ function boot() {
   }
 
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
-    navigator.serviceWorker.register('sw.js').catch(function () {});
+    navigator.serviceWorker.register('sw.js').then(watchUpdates).catch(function () {});
   }
   if (document.fonts) {
     var relayout = function () { clearTimeout(resizeTimer); resizeTimer = setTimeout(layout, 150); };
     if (document.fonts.ready) document.fonts.ready.then(relayout);
     if (document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', relayout);
   }
+  // 켠 직후에는 화면 크기·상태 막대 높이를 늦게 알려 주는 기기가 있어 조금 뒤 한 번 더 배치
+  setTimeout(layout, 600);
+  setTimeout(layout, 2500);
   window.__deskclock = { state: state, layout: layout, refreshWeather: refreshWeather, flipCal: flipCal };
   document.body.setAttribute('data-ready', '1');
 }

@@ -312,9 +312,10 @@ await check('처음 켜면 플립 화이트 (예전에 저장된 하늘시계 �
 });
 
 // iPhone 16 Pro(402×874pt) 홈 화면 앱의 버그를 흉내: 창 높이를 상태 막대(62)만큼 짧은 812로 알려 줌
-async function openIphoneBug(settings) {
+// probeTop: 기기가 알려 주는 상태 막대 높이 (0 = 아직 못 읽은 경우)
+async function openIphoneBug(settings, probeTop = 62) {
   const ctx = await browser.newContext({ viewport: { width: 402, height: 812 }, timezoneId: 'Asia/Seoul', locale: 'ko-KR' });
-  await ctx.addInitScript((s) => {
+  await ctx.addInitScript(([s, top]) => {
     Object.defineProperty(navigator, 'standalone', { get: () => true });
     Object.defineProperty(screen, 'width', { get: () => 402 });
     Object.defineProperty(screen, 'height', { get: () => 874 });
@@ -323,10 +324,10 @@ async function openIphoneBug(settings) {
     window.getComputedStyle = function (el, pseudo) {
       const cs = orig.call(window, el, pseudo);
       if (!el || !el.hasAttribute || !el.hasAttribute('data-safe-probe')) return cs;
-      return new Proxy(cs, { get: (t, k) => (k === 'paddingTop' ? '62px' : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) });
+      return new Proxy(cs, { get: (t, k) => (k === 'paddingTop' ? top + 'px' : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) });
     };
     localStorage.setItem('deskclock.settings.v1', JSON.stringify(s));
-  }, settings);
+  }, [settings, probeTop]);
   await routeFonts(ctx);
   const page = await ctx.newPage();
   await page.clock.setFixedTime(new Date('2026-12-02T12:09:35+09:00'));
@@ -337,7 +338,8 @@ async function openIphoneBug(settings) {
 }
 
 await check('아이폰 홈 화면 앱: 짧게 알려 주는 화면 높이를 보정해 아래쪽 빈 띠 없음', async () => {
-  const { ctx, page } = await openIphoneBug({ askedLocation: true, place: SEOUL.place });
+  for (const probeTop of [62, 0]) {
+  const { ctx, page } = await openIphoneBug({ askedLocation: true, place: SEOUL.place }, probeTop);
   const r = await page.evaluate(() => {
     const h = (sel) => Math.round(document.querySelector(sel).getBoundingClientRect().height);
     const cs = getComputedStyle(document.querySelector('.fc-case'));
@@ -346,12 +348,42 @@ await check('아이폰 홈 화면 앱: 짧게 알려 주는 화면 높이를 보
   });
   assert.equal(r.appH, '874px');
   assert.deepEqual([r.body, r.flip, r.fcase, r.dim], [874, 874, 874, 874]);
-  assert.equal(r.extraTop, 62); // 세로: 상태 막대 아래부터 문자판
+  assert.equal(r.extraTop, 62, 'probe ' + probeTop); // 세로: 상태 막대 아래부터 문자판 (못 읽어도 모자란 높이로)
   await ctx.close();
+  }
   // 하늘시계 화면도 화면 끝까지
   const sky = await openIphoneBug(Object.assign({}, SEOUL));
   assert.equal(await sky.page.evaluate(() => Math.round(document.querySelector('#app').getBoundingClientRect().height)), 874);
   await sky.ctx.close();
+});
+
+await check('설정 화면: 아이폰에선 항목 이름 아래 전체 폭 선택지, 아이패드에선 옆에, 흑백 색상', async () => {
+  const measure = (page) => page.evaluate(() => {
+    const seg = document.querySelector('.seg[data-key="design"]');
+    const row = seg.parentNode, L = row.querySelector('span').getBoundingClientRect();
+    const S = seg.getBoundingClientRect(), R = row.getBoundingClientRect();
+    const on = getComputedStyle(seg.querySelector('button.on'));
+    return { labelW: Math.round(L.width), below: S.top >= L.bottom - 1, beside: S.left >= L.right - 1, segW: Math.round(S.width), rowInner: Math.round(R.width - 28),
+      onBg: on.backgroundColor, onColor: on.color, card: getComputedStyle(document.querySelector('.sheet-card')).backgroundColor,
+      done: getComputedStyle(document.querySelector('.s-close')).backgroundColor };
+  });
+  const phone = await openIphoneBug({ askedLocation: true, place: SEOUL.place });
+  await phone.page.mouse.click(200, 500);
+  await phone.page.click('#btn-settings');
+  const p = await measure(phone.page);
+  assert.ok(p.labelW > 250, 'label ' + p.labelW); // 글자가 한 글자씩 세로로 쌓이지 않음
+  assert.equal(p.below, true);
+  assert.equal(p.segW, p.rowInner);
+  assert.deepEqual([p.onBg, p.onColor, p.card, p.done], ['rgb(255, 255, 255)', 'rgb(0, 0, 0)', 'rgb(15, 15, 15)', 'rgb(255, 255, 255)']);
+  await phone.ctx.close();
+  const { ctx, page } = await open('2026-11-30T15:42:20+09:00', SEOUL);
+  await page.waitForSelector('body[data-ready="1"]');
+  await page.mouse.click(900, 100);
+  await page.click('#btn-settings');
+  const w = await measure(page);
+  assert.equal(w.beside, true);
+  assert.ok(w.labelW > 150, 'label ' + w.labelW);
+  await ctx.close();
 });
 
 await browser.close();
