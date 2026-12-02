@@ -22,13 +22,27 @@ function fsSupported() {
 function fsActive() {
   return !!(document.fullscreenElement || document.webkitFullscreenElement);
 }
+// 전체 화면이 안 될 때(아이패드 홈 화면 앱 등) 탭해도 반응이 없으면 헷갈리므로 이유와 방법을 한 번 알려 줌
+var fsExplained = false;
+function explainNoFullscreen() {
+  if (fsActive() || fsExplained) return;
+  fsExplained = true;
+  try { localStorage.setItem('deskclock.fsfail', '1'); } catch (e) { /* 저장 불가 */ }
+  var standalone = navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+  toast(standalone
+    ? '홈 화면 앱에서는 아이패드가 전체 화면을 허락하지 않아요. Safari에서 이 주소를 열고 화면을 탭하면 위쪽 막대 없이 볼 수 있어요.'
+    : '이 기기에서는 전체 화면을 쓸 수 없어요.', 9000);
+}
 function enterFullscreen() {
-  if (!state.settings.fullscreen || !fsSupported() || fsActive()) return;
+  if (!state.settings.fullscreen || fsActive()) return;
+  if (!fsSupported()) { explainNoFullscreen(); return; }
   var el = document.documentElement;
   try {
     var p = el.requestFullscreen ? el.requestFullscreen() : el.webkitRequestFullscreen();
-    if (p && p.catch) p.catch(function () {});
-  } catch (e) { /* 허락되지 않으면 그대로 */ }
+    if (p && p.catch) p.catch(explainNoFullscreen);
+  } catch (e) { explainNoFullscreen(); return; }
+  // 오류 없이 아무 일도 일어나지 않는 기기도 있어서 잠시 뒤 확인
+  setTimeout(function () { if (!fsActive()) explainNoFullscreen(); }, 1200);
 }
 function exitFullscreen() {
   if (!fsActive()) return;
@@ -581,9 +595,15 @@ function boot() {
   }
   // 전체 화면이 켜지고 꺼질 때 다시 배치 (상태 막대 자리가 생기거나 없어짐)
   ['fullscreenchange', 'webkitfullscreenchange'].forEach(function (ev) {
-    document.addEventListener(ev, function () { setTimeout(layout, 60); setTimeout(layout, 600); });
+    document.addEventListener(ev, function () {
+      if (fsActive()) { try { localStorage.removeItem('deskclock.fsfail'); } catch (e) { /* 무시 */ } }
+      setTimeout(layout, 60);
+      setTimeout(layout, 600);
+    });
   });
-  if (state.settings.fullscreen && state.fsSupported && !fsActive()) {
+  var fsFailedBefore = false;
+  try { fsFailedBefore = localStorage.getItem('deskclock.fsfail') === '1'; } catch (e) { /* 무시 */ }
+  if (state.settings.fullscreen && state.fsSupported && !fsActive() && !fsFailedBefore) {
     setTimeout(function () {
       if (!fsActive()) toast('화면을 한 번 탭하면 위쪽 막대가 사라지고 전체 화면이 돼요', 5000);
     }, 1500);
