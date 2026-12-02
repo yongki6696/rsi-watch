@@ -947,6 +947,7 @@ body.portrait #app {
   align-items: center;
   justify-content: center;
   background: var(--fc-wall);
+  background: radial-gradient(ellipse 90% 75% at 32% 18%, var(--fc-wall-hi) 0%, var(--fc-wall) 60%, var(--fc-wall-lo) 100%);
   transition: transform 6s ease-in-out;
   --fc-u: 8px;
 }
@@ -965,7 +966,7 @@ body.design-flip #fx {
 #flip.fc-white {
   --fc-wall: #d6d3cd;
   --fc-case: #fbfbfa;
-  --fc-case2: #e9e9e6;
+  --fc-case2: #e3e3df;
   --fc-frame: #1c1c1c;
   --fc-face: #fdfdfc;
   --fc-ink: #141414;
@@ -976,6 +977,23 @@ body.design-flip #fx {
   --fc-card-ink: #f5f5f5;
   --fc-seam: #cfcfcf;
   --fc-gloss: rgba(255, 255, 255, 0.06);
+  /* 입체감: 빛은 왼쪽 위에서 */
+  --fc-wall-hi: #ecebe7;
+  --fc-wall-lo: #c2beb6;
+  --fc-hl: rgba(255, 255, 255, 0.95);
+  --fc-hl2: rgba(255, 255, 255, 0.55);
+  --fc-shade: rgba(0, 0, 0, 0.3);
+  --fc-shade2: rgba(0, 0, 0, 0.15);
+  --fc-edge: rgba(0, 0, 0, 0.09);
+  --fc-lip-hi: rgba(255, 255, 255, 1);
+  --fc-lip-lo: rgba(0, 0, 0, 0.16);
+  --fc-valley: rgba(0, 0, 0, 0.11);
+  --fc-recess: rgba(0, 0, 0, 0.28);
+  --fc-recess2: rgba(0, 0, 0, 0.11);
+  --fc-rim-lo: rgba(255, 255, 255, 0.5);
+  --fc-glare: rgba(255, 255, 255, 0.12);
+  --fc-card-hi: #4d4d4d;
+  --fc-hinge: rgba(0, 0, 0, 0.55);
 }
 
 #flip.fc-black {
@@ -992,6 +1010,22 @@ body.design-flip #fx {
   --fc-card-ink: #121212;
   --fc-seam: #3a3a3a;
   --fc-gloss: rgba(0, 0, 0, 0.04);
+  --fc-wall-hi: #4b4b4b;
+  --fc-wall-lo: #242424;
+  --fc-hl: rgba(255, 255, 255, 0.2);
+  --fc-hl2: rgba(255, 255, 255, 0.07);
+  --fc-shade: rgba(0, 0, 0, 0.6);
+  --fc-shade2: rgba(0, 0, 0, 0.35);
+  --fc-edge: rgba(0, 0, 0, 0.5);
+  --fc-lip-hi: rgba(255, 255, 255, 0.2);
+  --fc-lip-lo: rgba(0, 0, 0, 0.7);
+  --fc-valley: rgba(0, 0, 0, 0.55);
+  --fc-recess: rgba(0, 0, 0, 0.85);
+  --fc-recess2: rgba(0, 0, 0, 0.5);
+  --fc-rim-lo: rgba(255, 255, 255, 0.07);
+  --fc-glare: rgba(255, 255, 255, 0.09);
+  --fc-card-hi: #ffffff;
+  --fc-hinge: rgba(0, 0, 0, 0.38);
 }
 
 .fc-case {
@@ -1002,12 +1036,18 @@ body.design-flip #fx {
   padding: var(--fc-b, 40px);
   padding-top: var(--fc-bt, var(--fc-b, 40px));
   border-radius: var(--fc-r, 0);
-  background: linear-gradient(160deg, var(--fc-case) 0%, var(--fc-case) 55%, var(--fc-case2) 100%);
+  background:
+    radial-gradient(130% 70% at 22% 0%, var(--fc-hl2) 0%, rgba(255, 255, 255, 0) 60%),
+    linear-gradient(160deg, var(--fc-case) 0%, var(--fc-case) 50%, var(--fc-case2) 100%);
   box-shadow:
-    inset 0 0 0 1px rgba(0, 0, 0, 0.08),
-    inset 0 calc(var(--fc-u) * 0.6) calc(var(--fc-u) * 1.2) rgba(255, 255, 255, 0.35),
-    inset 0 calc(var(--fc-u) * -0.8) calc(var(--fc-u) * 1.8) rgba(0, 0, 0, 0.14),
-    0 calc(var(--fc-u) * 2) calc(var(--fc-u) * 6) rgba(0, 0, 0, 0.35);
+    inset 0 0 0 1px rgba(0, 0, 0, 0.1),
+    inset 0 0 calc(var(--fc-u) * 1.4) var(--fc-edge),
+    inset 0 calc(var(--fc-u) * 0.9) calc(var(--fc-u) * 1.1) var(--fc-hl),
+    inset calc(var(--fc-u) * 0.9) 0 calc(var(--fc-u) * 1.8) var(--fc-hl2),
+    inset 0 calc(var(--fc-u) * -1.8) calc(var(--fc-u) * 3.2) var(--fc-shade),
+    inset calc(var(--fc-u) * -1.3) 0 calc(var(--fc-u) * 2.8) var(--fc-shade2),
+    0 calc(var(--fc-u) * 0.8) calc(var(--fc-u) * 1.6) rgba(0, 0, 0, 0.22),
+    0 calc(var(--fc-u) * 3.5) calc(var(--fc-u) * 9) rgba(0, 0, 0, 0.3);
 }
 
 .fc-face {
@@ -1019,8 +1059,29 @@ body.design-flip #fx {
   border: var(--fc-line, 3px) solid var(--fc-frame);
   border-radius: calc(var(--fc-u) * 3.2);
   box-shadow:
-    0 0 0 calc(var(--fc-u) * 1.1) rgba(0, 0, 0, 0.045),
-    inset 0 calc(var(--fc-u) * 0.5) calc(var(--fc-u) * 1.2) rgba(0, 0, 0, 0.06);
+    calc(var(--fc-u) * -0.25) calc(var(--fc-u) * -0.3) calc(var(--fc-u) * 0.5) var(--fc-lip-hi),
+    calc(var(--fc-u) * 0.3) calc(var(--fc-u) * 0.45) calc(var(--fc-u) * 0.9) var(--fc-lip-lo),
+    0 0 calc(var(--fc-u) * 2.8) calc(var(--fc-u) * 0.5) var(--fc-valley);
+}
+
+/* 문자판은 케이스보다 안쪽(움푹)에 있고 유리로 덮여 있는 느낌:
+   위·왼쪽 벽이 드리운 그늘, 아래 가장자리의 반사광, 대각선 유리 반사 (카드·바늘 위에 겹침) */
+.fc-face::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 5;
+  pointer-events: none;
+  background:
+    linear-gradient(122deg, rgba(255, 255, 255, 0) 24%, var(--fc-glare) 40%, rgba(255, 255, 255, 0) 58%),
+    radial-gradient(110% 50% at 16% -6%, var(--fc-glare) 0%, rgba(255, 255, 255, 0) 62%);
+  box-shadow:
+    inset 0 calc(var(--fc-u) * 2) calc(var(--fc-u) * 2.6) calc(var(--fc-u) * -0.6) var(--fc-recess),
+    inset calc(var(--fc-u) * 1.4) 0 calc(var(--fc-u) * 2.2) calc(var(--fc-u) * -0.6) var(--fc-recess2),
+    inset 0 calc(var(--fc-u) * -0.6) calc(var(--fc-u) * 0.9) var(--fc-rim-lo);
 }
 
 .fc-cal {
@@ -1046,13 +1107,16 @@ body.design-flip #fx {
   width: calc(var(--fc-u) * 1.3);
   height: calc(var(--fc-u) * 3.7);
   background: var(--fc-card-bot);
+  box-shadow: calc(var(--fc-u) * 0.15) calc(var(--fc-u) * 0.25) calc(var(--fc-u) * 0.35) rgba(0, 0, 0, 0.3);
 }
 
 .flip {
   position: relative;
   perspective: calc(var(--fc-u) * 70);
   border-radius: calc(var(--fc-u) * 0.7);
-  box-shadow: 0 calc(var(--fc-u) * 0.35) calc(var(--fc-u) * 0.8) rgba(0, 0, 0, 0.32);
+  box-shadow:
+    0 calc(var(--fc-u) * 0.25) calc(var(--fc-u) * 0.35) rgba(0, 0, 0, 0.35),
+    0 calc(var(--fc-u) * 1) calc(var(--fc-u) * 1.8) rgba(0, 0, 0, 0.22);
 }
 
 .fl-half {
@@ -1067,14 +1131,17 @@ body.design-flip #fx {
 
 .fl-top {
   top: 0;
-  background: linear-gradient(180deg, var(--fc-card-top), var(--fc-card-bot) 140%);
+  background: linear-gradient(180deg, var(--fc-card-hi) 0%, var(--fc-card-top) 30%, var(--fc-card-bot) 140%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
   border-radius: calc(var(--fc-u) * 0.7) calc(var(--fc-u) * 0.7) 0 0;
   transform-origin: 50% 100%;
 }
 
 .fl-bottom {
   top: 50%;
-  background: linear-gradient(180deg, var(--fc-card-bot), var(--fc-card-bot));
+  background:
+    linear-gradient(180deg, var(--fc-hinge) 0%, rgba(0, 0, 0, 0) 28%),
+    linear-gradient(180deg, var(--fc-card-bot), var(--fc-card-bot));
   border-radius: 0 0 calc(var(--fc-u) * 0.7) calc(var(--fc-u) * 0.7);
   transform-origin: 50% 0;
 }
@@ -1183,11 +1250,28 @@ body.design-flip #fx {
   left: 0;
   right: 0;
   top: 50%;
-  height: calc(var(--fc-u) * 0.45);
-  margin-top: calc(var(--fc-u) * -0.22);
-  background: var(--fc-seam);
+  height: calc(var(--fc-u) * 0.6);
+  margin-top: calc(var(--fc-u) * -0.3);
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.7) 0%, rgba(0, 0, 0, 0.7) 42%, var(--fc-seam) 43%, var(--fc-seam) 100%);
   z-index: 4;
-  opacity: 0.85;
+}
+
+.fl-seam::before,
+.fl-seam::after {
+  content: "";
+  position: absolute;
+  top: calc(var(--fc-u) * -0.55);
+  width: calc(var(--fc-u) * 0.45);
+  height: calc(var(--fc-u) * 1.7);
+  background: var(--fc-face);
+}
+
+.fl-seam::before {
+  left: 0;
+}
+
+.fl-seam::after {
+  right: 0;
 }
 
 .fc-clock {
@@ -1225,8 +1309,17 @@ body.design-flip #fx {
 }
 
 .classic-dial .hand-shadow {
-  opacity: 0.2;
-  transform: translate(0.25%, 0.8%);
+  opacity: 0.32;
+  transform: translate(0.35%, 0.8%);
+}
+
+.classic-dial .hand-shadow:nth-of-type(2) {
+  transform: translate(0.5%, 1.15%);
+}
+
+.classic-dial .hand-shadow:nth-of-type(3) {
+  opacity: 0.26;
+  transform: translate(0.7%, 1.6%);
 }
 
 /* ───────── 야간 어둡게 · 도구 ───────── */

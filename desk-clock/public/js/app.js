@@ -262,7 +262,7 @@ function layoutFlip() {
   set('--fc-bt', bt + 'px');
   set('--fc-line', line + 'px');
   set('--fc-u', u.toFixed(3) + 'px');
-  set('--fc-r', portrait ? '0px' : Math.round(cw * 0.055) + 'px');
+  set('--fc-r', portrait ? '0px' : Math.round(cw * 0.075) + 'px'); // 가로: 사진처럼 둥근 모서리
   set('--fc-ds', Math.round(ds) + 'px');
   set('--fc-cy', Math.round(cy) + 'px');
   set('--fc-top', (calTop * u).toFixed(1) + 'px');

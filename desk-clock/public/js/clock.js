@@ -39,6 +39,15 @@ function classicHand(kind, shadow, uid) {
       '<circle cx="500" cy="500" r="13" style="' + red + '"/>' +
       (shadow ? '' : '<circle cx="500" cy="500" r="4.5" style="fill:var(--fc-hand,#111)"/>');
   }
+  // 가운데 축 덮개에 왼쪽 위 빛 → 볼록하게
+  if (!shadow && kind !== 'hour') {
+    var hi = uid + '-hi';
+    defs += '<defs><radialGradient id="' + hi + '" cx="0.35" cy="0.3" r="0.7">' +
+      '<stop offset="0" stop-color="#fff" stop-opacity="0.55"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs>';
+    body += kind === 'min'
+      ? '<circle cx="500" cy="500" r="30" fill="url(#' + hi + ')" opacity="0.6"/>'
+      : '<circle cx="500" cy="500" r="13" fill="url(#' + hi + ')"/>';
+  }
   return '<svg viewBox="0 0 1000 1000">' + defs + '<g' + filt + '>' + body + '</g></svg>';
 }
 
