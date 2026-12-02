@@ -9,6 +9,7 @@ export var DEFAULTS = {
   place: null, // { name, lat, lon, source }
   design: 'flip-white', // flip-white | flip-black | sky
   flipLang: 'en', // en | ko (플립 달력 글자)
+  numeralStyle: 'arabic', // arabic | roman (아날로그 시계판 숫자 모양, 두 디자인 공통)
   background: 'sky', // sky | space
   dial: 'globe', // globe | glass
   numerals: 'arabic', // arabic | bars
@@ -131,13 +132,15 @@ export function createSettingsSheet(sheet, card, getState, onChange, toast) {
     html += '<div class="s-sec"><h3>시계 디자인</h3>';
     html += row('디자인', '플립 달력 시계는 아이패드를 세로로 세워 두면 실제 벽시계처럼 보여요',
       seg('design', s.design, [['sky', '하늘시계'], ['flip-white', '플립 화이트'], ['flip-black', '플립 블랙']]));
+    html += row('시계 숫자', '아날로그 시계판의 숫자 모양 (예: 1 2 3 / I II III)',
+      seg('numeralStyle', s.numeralStyle, [['arabic', '아라비아 숫자'], ['roman', '로마 숫자']]));
     html += row('플립 달력 글자', '요일·월 표기 (예: MON / 월요일)', seg('flipLang', s.flipLang, [['en', '영어'], ['ko', '한글']]));
     html += '</div>';
 
     html += '<div class="s-sec"><h3>화면 (하늘시계 디자인)</h3>';
     html += row('배경', '실시간 하늘: 실제 해·달 위치, 구름 양, 바람에 맞춘 실사 하늘과 바다', seg('background', s.background, [['sky', '실시간 하늘'], ['space', '우주']]));
     html += row('시계판', '3D 지구: 지금 해가 비추는 곳과 밤의 도시 불빛', seg('dial', s.dial, [['globe', '3D 지구'], ['glass', '유리']]));
-    html += row('눈금', '', seg('numerals', s.numerals, [['arabic', '숫자'], ['bars', '막대']]));
+    html += row('눈금', '숫자 모양은 위 ‘시계 숫자’에서 골라요', seg('numerals', s.numerals, [['arabic', '숫자'], ['bars', '막대']]));
     html += row('초침', '', seg('seconds', s.seconds, [['sweep', '부드럽게'], ['tick', '째깍'], ['off', '숨김']]));
     html += row('날짜·디지털 시각', '유리 시계판 안에 표시', seg('digital', s.digital, [[true, '표시'], [false, '숨김']]));
     html += row('하늘 움직임', '구름이 바람 따라 흐르고 바다가 일렁여요. 끄면 30초마다 한 번만 그려요', seg('skyMotion', s.skyMotion, ONOFF));

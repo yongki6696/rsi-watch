@@ -429,6 +429,42 @@ await check('설정 화면: 아이폰에선 항목 이름 아래 전체 폭 선�
   await ctx.close();
 });
 
+await check('시계 숫자: 로마 숫자를 고르면 플립·하늘시계 시계판 모두 I~XII, 저장됨', async () => {
+  const ARABIC = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'];
+  const ROMAN = ['I', 'II', 'III', 'IIII', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+  const { ctx, page, errors } = await open('2026-11-30T10:09:30+09:00', Object.assign({}, SEOUL, { design: 'flip-white' }));
+  await page.waitForSelector('body[data-ready="1"]');
+  const nums = (sel) => page.evaluate((s) => [...document.querySelectorAll(s)].map((t) => t.textContent), sel);
+  assert.deepEqual(await nums('#fc-clock .face text.cnum'), ARABIC);
+  await page.mouse.click(600, 400);
+  await page.click('#btn-settings');
+  await page.click('.seg[data-key="numeralStyle"] button[data-v="roman"]');
+  assert.deepEqual(await nums('#fc-clock .face text.cnum'), ROMAN);
+  // 숫자가 시 막대(반지름 452)에 닿지 않음
+  const far = await page.evaluate(() => {
+    const svg = document.querySelector('#fc-clock .face'), m = svg.getScreenCTM().inverse();
+    let max = 0;
+    for (const t of svg.querySelectorAll('text.cnum')) {
+      const b = t.getBoundingClientRect();
+      for (const [x, y] of [[b.left, b.top], [b.right, b.top], [b.left, b.bottom], [b.right, b.bottom]]) {
+        const p = new DOMPoint(x, y).matrixTransform(m);
+        max = Math.max(max, Math.hypot(p.x - 500, p.y - 500));
+      }
+    }
+    return Math.round(max);
+  });
+  assert.ok(far < 470, 'numeral box reaches ' + far);
+  await page.click('.seg[data-key="design"] button[data-v="sky"]');
+  assert.deepEqual(await nums('#clock .face text.num'), ROMAN); // 3D 지구 시계판
+  await page.click('.seg[data-key="dial"] button[data-v="glass"]');
+  assert.deepEqual(await nums('#clock .face text.num'), ROMAN); // 유리 시계판
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('deskclock.settings.v1')).numeralStyle), 'roman');
+  await page.click('.seg[data-key="numeralStyle"] button[data-v="arabic"]');
+  assert.deepEqual(await nums('#clock .face text.num'), ARABIC);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
 await browser.close();
 server.close();
 for (const [mark, name] of results) console.log(mark, name);

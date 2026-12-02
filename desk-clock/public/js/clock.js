@@ -8,6 +8,8 @@
 var NS = 'http://www.w3.org/2000/svg';
 var DUR = { hour: 43200000, min: 3600000, sec: 60000 };
 var WEEK = ['일', '월', '화', '수', '목', '금', '토'];
+// 로마 숫자: 시계판 전통대로 4는 IIII (VIII와 좌우 균형)
+var ROMAN = ['', 'I', 'II', 'III', 'IIII', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
 
 function pt(r, deg) {
   var a = (deg * Math.PI) / 180;
@@ -40,8 +42,8 @@ function classicHand(kind, shadow, uid) {
   return '<svg viewBox="0 0 1000 1000">' + defs + '<g' + filt + '>' + body + '</g></svg>';
 }
 
-// 클래식 문자판: 분 점·시 막대, 굵은 숫자, 글자
-function classicFace() {
+// 클래식 문자판: 분 점·시 막대, 굵은 숫자(아라비아 또는 로마), 글자
+function classicFace(roman) {
   var s = '';
   for (var i = 0; i < 60; i++) {
     if (i % 5 === 0) {
@@ -54,8 +56,10 @@ function classicFace() {
     }
   }
   for (var h = 1; h <= 12; h++) {
-    var p = pt(378, h * 30);
-    s += '<text class="cnum" x="' + f1(p[0]) + '" y="' + f1(p[1] + 3) + '" font-size="128">' + h + '</text>';
+    // 로마 숫자는 글자가 넓어서 조금 작게, 안쪽에 (VIII도 시 막대에 닿지 않게)
+    var p = pt(roman ? 356 : 378, h * 30);
+    s += '<text class="cnum' + (roman ? ' croman' : '') + '" x="' + f1(p[0]) + '" y="' + f1(p[1] + 3) + '" font-size="' +
+      (roman ? 100 : 128) + '">' + (roman ? ROMAN[h] : h) + '</text>';
   }
   s += '<text class="cbrand" x="500" y="252" font-size="27">QUARTZ</text>';
   s += '<text class="ccal" x="500" y="712" font-size="28">automatic calendar</text>';
@@ -104,7 +108,7 @@ export function createClock(root, look) {
     }
   });
 
-  var opts = { dial: 'glass', numerals: 'arabic', digital: true, seconds: 'sweep' };
+  var opts = { dial: 'glass', numerals: 'arabic', numeralStyle: 'arabic', digital: true, seconds: 'sweep' };
   var anims = { hour: [], min: [], sec: [] };
   var useWaapi = typeof Element !== 'undefined' && typeof Element.prototype.animate === 'function';
   var tickTimer = null;
@@ -114,7 +118,7 @@ export function createClock(root, look) {
 
   function buildFace() {
     if (look === 'classic') {
-      face.innerHTML = classicFace();
+      face.innerHTML = classicFace(opts.numeralStyle === 'roman');
       dateEl = timeEl = null;
       root.className = baseClass + ' classic-dial' + (opts.seconds === 'off' ? ' no-seconds' : '');
       return;
@@ -137,10 +141,13 @@ export function createClock(root, look) {
         '" stroke="rgba(255,255,255,' + a + ')" stroke-width="' + w + '"/>';
     }
     if (globe || opts.numerals === 'arabic') {
+      var roman = opts.numeralStyle === 'roman';
       for (var h = 1; h <= 12; h++) {
-        var p = pt(globe ? 446 : 372, h * 30);
-        s += '<text class="num" x="' + f1(p[0]) + '" y="' + f1(p[1] + (globe ? 2 : 4)) + '" font-size="' +
-          (globe ? 46 : 88) + '">' + h + '</text>';
+        var r = globe ? (roman ? 436 : 446) : (roman ? 360 : 372);
+        var size = globe ? (roman ? 38 : 46) : (roman ? 70 : 88);
+        var p = pt(r, h * 30);
+        s += '<text class="num' + (roman ? ' roman' : '') + '" x="' + f1(p[0]) + '" y="' + f1(p[1] + (globe ? 2 : 4)) + '" font-size="' +
+          size + '">' + (roman ? ROMAN[h] : h) + '</text>';
       }
     }
     if (!globe) {
@@ -267,7 +274,7 @@ export function createClock(root, look) {
 
   return {
     configure: function (o) {
-      var changedFace = o.dial !== opts.dial || o.numerals !== opts.numerals;
+      var changedFace = o.dial !== opts.dial || o.numerals !== opts.numerals || o.numeralStyle !== opts.numeralStyle;
       var changedSec = o.seconds !== opts.seconds;
       opts = Object.assign({}, opts, o);
       buildFace();

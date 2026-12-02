@@ -1210,6 +1210,10 @@ body.design-flip #fx {
   letter-spacing: -3px;
 }
 
+.classic-dial .face .croman {
+  letter-spacing: -1px;
+}
+
 .classic-dial .face .cbrand {
   font-weight: 700;
   letter-spacing: 3px;

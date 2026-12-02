@@ -193,13 +193,13 @@ function applySettings(intro) {
     clock.stop();
     globe.stop();
     realSky.stop();
-    flipClock.configure({ dial: 'classic', seconds: s.seconds });
+    flipClock.configure({ dial: 'classic', seconds: s.seconds, numeralStyle: s.numeralStyle });
     flipCal.setLang(s.flipLang || 'en');
     layoutFlip();
     flipCal.show(new Date(), intro ? 'intro' : 'instant');
   } else {
     flipClock.stop();
-    clock.configure({ dial: s.dial, numerals: s.numerals, seconds: s.seconds, digital: s.digital });
+    clock.configure({ dial: s.dial, numerals: s.numerals, numeralStyle: s.numeralStyle, seconds: s.seconds, digital: s.digital });
     if (s.dial === 'globe') {
       globe.setAnimated(!!s.globeMotion);
       globe.start();
