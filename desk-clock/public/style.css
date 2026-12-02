@@ -994,6 +994,11 @@ body.design-flip #fx {
   --fc-glare: rgba(255, 255, 255, 0.12);
   --fc-card-hi: #4d4d4d;
   --fc-hinge: rgba(0, 0, 0, 0.55);
+  --fc-num-top: #3c3c3c;
+  --fc-num-bot: #050505;
+  --fc-num-side: #555555;
+  --fc-num-rim: #b8b8b8;
+  --fc-num-shadow: 0.3;
   --fc-slot: #0a0a0a;
   --fc-slot-lip: rgba(255, 255, 255, 0);
   --fc-slot-bevel: rgba(0, 0, 0, 0.22);
@@ -1032,6 +1037,11 @@ body.design-flip #fx {
   --fc-glare: rgba(255, 255, 255, 0.09);
   --fc-card-hi: #ffffff;
   --fc-hinge: rgba(0, 0, 0, 0.38);
+  --fc-num-top: #ffffff;
+  --fc-num-bot: #d4d4d4;
+  --fc-num-side: #8a8a8a;
+  --fc-num-rim: rgba(255, 255, 255, 0);
+  --fc-num-shadow: 0.6;
   --fc-slot: #000000;
   --fc-slot-lip: rgba(255, 255, 255, 0.16);
   --fc-slot-bevel: rgba(0, 0, 0, 0);
@@ -1330,6 +1340,27 @@ body.design-flip #fx {
 
 .classic-dial .face .croman {
   letter-spacing: -1px;
+}
+
+/* 블록 숫자 겹: 그림자 · 옆면 · 모서리 빛 · 앞면(광택 그라데이션) */
+.classic-dial .face .cn-shadow text {
+  fill: #000;
+}
+
+.classic-dial .face .cn-shadow {
+  opacity: var(--fc-num-shadow, 0.3);
+}
+
+.classic-dial .face .cn-side text {
+  fill: var(--fc-num-side, #4a4a4a);
+}
+
+.classic-dial .face .cn-rim text {
+  fill: var(--fc-num-rim, #b0b0b0);
+}
+
+.classic-dial .face .cn-face {
+  fill: url(#cn-face);
 }
 
 .classic-dial .face .cbrand {

@@ -53,23 +53,44 @@ function classicHand(kind, shadow, uid) {
 
 // 클래식 문자판: 분 점·시 막대, 굵은 숫자(아라비아 또는 로마), 글자
 function classicFace(roman) {
-  var s = '';
-  for (var i = 0; i < 60; i++) {
-    if (i % 5 === 0) {
-      var a = pt(452, i * 6), b = pt(482, i * 6);
-      s += '<line x1="' + f1(a[0]) + '" y1="' + f1(a[1]) + '" x2="' + f1(b[0]) + '" y2="' + f1(b[1]) +
-        '" style="stroke:var(--fc-ink,#111)" stroke-width="14"/>';
-    } else {
-      var c = pt(467, i * 6);
-      s += '<circle cx="' + f1(c[0]) + '" cy="' + f1(c[1]) + '" r="6" style="fill:var(--fc-ink,#111)"/>';
-    }
-  }
+  // 숫자와 시 막대는 문자판에 붙인 블록처럼: 그림자 → 옆면(두께) → 윗면 모서리 빛 → 앞면(광택) 순서로 겹쳐 그림
+  // 색은 CSS 변수(--fc-num-*)로 정해서 흰색·검은색 디자인이 같은 코드를 씀
+  var fs = roman ? 100 : 128;
+  var k = fs / 128; // 블록 두께·그림자 길이는 글자 크기에 비례
+  var nums = '', bars = '', dots = '';
   for (var h = 1; h <= 12; h++) {
     // 로마 숫자는 글자가 넓어서 조금 작게, 안쪽에 (VIII도 시 막대에 닿지 않게)
     var p = pt(roman ? 356 : 378, h * 30);
-    s += '<text class="cnum' + (roman ? ' croman' : '') + '" x="' + f1(p[0]) + '" y="' + f1(p[1] + 3) + '" font-size="' +
-      (roman ? 100 : 128) + '">' + (roman ? ROMAN[h] : h) + '</text>';
+    nums += '<text class="cnum' + (roman ? ' croman' : '') + '" x="' + f1(p[0]) + '" y="' + f1(p[1] + 3) + '" font-size="' + fs + '">' +
+      (roman ? ROMAN[h] : h) + '</text>';
   }
+  for (var i = 0; i < 60; i++) {
+    if (i % 5 === 0) {
+      var a = pt(452, i * 6), b = pt(482, i * 6);
+      bars += '<line x1="' + f1(a[0]) + '" y1="' + f1(a[1]) + '" x2="' + f1(b[0]) + '" y2="' + f1(b[1]) + '" stroke-width="14"/>';
+    } else {
+      var c = pt(467, i * 6);
+      dots += '<circle cx="' + f1(c[0]) + '" cy="' + f1(c[1]) + '" r="6" style="fill:var(--fc-ink,#111)"/>';
+    }
+  }
+  var layer = function (cls, dx, dy, barStyle, withBars) {
+    return '<g class="' + cls + '" transform="translate(' + f1(dx) + ' ' + f1(dy) + ')">' + nums +
+      (withBars ? '<g style="' + barStyle + '">' + bars + '</g>' : '') + '</g>';
+  };
+  var s = '<defs>' +
+    '<filter id="cn-blur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="' + f1(5 * k) + '"/></filter>' +
+    '<linearGradient id="cn-face" x1="0" y1="0" x2="0.3" y2="1">' +
+    '<stop offset="0" style="stop-color:var(--fc-num-top,#3a3a3a)"/><stop offset="1" style="stop-color:var(--fc-num-bot,#050505)"/>' +
+    '</linearGradient></defs>';
+  // 문자판에 떨어지는 그림자 (빛은 왼쪽 위)
+  s += '<g filter="url(#cn-blur)">' + layer('cn-shadow', 10 * k, 15 * k, 'stroke:#000', true) + '</g>';
+  // 옆면: 오른쪽 아래로 조금씩 밀린 복사본을 겹쳐 두께를 만듦
+  for (var j = 6; j >= 1; j--) s += layer('cn-side', j * 1.05 * k, j * 1.35 * k, 'stroke:var(--fc-num-side,#4a4a4a)', j <= 4);
+  // 윗면 왼쪽 위 모서리에 비친 빛
+  s += layer('cn-rim', -1.6 * k, -1.6 * k, 'stroke:var(--fc-num-rim,#b0b0b0)', true);
+  s += dots;
+  // 앞면
+  s += '<g class="cn-front"><g style="stroke:var(--fc-ink,#111)">' + bars + '</g>' + nums.replace(/class="cnum/g, 'class="cnum cn-face') + '</g>';
   s += '<text class="cbrand" x="500" y="252" font-size="27">QUARTZ</text>';
   s += '<text class="ccal" x="500" y="712" font-size="28">automatic calendar</text>';
   return s;

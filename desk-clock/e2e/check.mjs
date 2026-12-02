@@ -435,16 +435,16 @@ await check('시계 숫자: 로마 숫자를 고르면 플립·하늘시계 시�
   const { ctx, page, errors } = await open('2026-11-30T10:09:30+09:00', Object.assign({}, SEOUL, { design: 'flip-white' }));
   await page.waitForSelector('body[data-ready="1"]');
   const nums = (sel) => page.evaluate((s) => [...document.querySelectorAll(s)].map((t) => t.textContent), sel);
-  assert.deepEqual(await nums('#fc-clock .face text.cnum'), ARABIC);
+  assert.deepEqual(await nums('#fc-clock .face text.cn-face'), ARABIC);
   await page.mouse.click(600, 400);
   await page.click('#btn-settings');
   await page.click('.seg[data-key="numeralStyle"] button[data-v="roman"]');
-  assert.deepEqual(await nums('#fc-clock .face text.cnum'), ROMAN);
+  assert.deepEqual(await nums('#fc-clock .face text.cn-face'), ROMAN);
   // 숫자가 시 막대(반지름 452)에 닿지 않음
   const far = await page.evaluate(() => {
     const svg = document.querySelector('#fc-clock .face'), m = svg.getScreenCTM().inverse();
     let max = 0;
-    for (const t of svg.querySelectorAll('text.cnum')) {
+    for (const t of svg.querySelectorAll('text.cn-face, .cn-side text')) { // 앞면과 옆면(두께)까지
       const b = t.getBoundingClientRect();
       for (const [x, y] of [[b.left, b.top], [b.right, b.top], [b.left, b.bottom], [b.right, b.bottom]]) {
         const p = new DOMPoint(x, y).matrixTransform(m);
