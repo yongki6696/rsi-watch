@@ -211,14 +211,27 @@ function applySettings(intro) {
   }
   wake.setEnabled(!!s.keepAwake);
   if (!s.burnIn) $('#app').style.transform = $('#flip').style.transform = '';
-  // 혹시 화면 아래가 비어 보여도 케이스와 같은 색이 보이도록
-  document.documentElement.style.backgroundColor = flip ? (s.design === 'flip-black' ? '#0b0b0b' : '#e9e9e6') : '';
-  // 홈 화면에 추가할 때 쓰는 아이콘: 플립 블랙을 고른 상태면 검은 아이콘
-  $('#touch-icon').setAttribute('href', s.design === 'flip-black' ? 'icons/app-black-180.png' : 'icons/app-white-180.png');
+  applyChrome(s.design);
 }
 
 // 플립 시계: 세로 화면이면 아이패드 화면 전체가 시계 몸체, 가로면 가운데에 세워 둔 모양
-// 화면 크기 (iOS 홈 화면 앱의 높이 버그를 보정한 값, index.html 첫 스크립트 참고)
+// 상태 막대 · 바탕색 · 홈 화면 아이콘을 디자인에 맞춤 (index.html 머리말 스크립트와 같은 규칙)
+//  · 상태 막대는 불투명: 플립 화이트는 흰색, 플립 블랙·하늘시계는 검은색
+//  · 홈 화면에 추가할 때 쓰는 아이콘·앱 정보(manifest)도 지금 디자인 색으로
+function applyChrome(design) {
+  var white = design === 'flip-white', black = design === 'flip-black';
+  var set = function (sel, attr, v) { var el = document.querySelector(sel); if (el) el.setAttribute(attr, v); };
+  var bg = white ? '#f0f0ed' : black ? '#111111' : '';
+  document.documentElement.style.backgroundColor = bg;
+  document.body.style.backgroundColor = bg;
+  set('meta[name="apple-mobile-web-app-status-bar-style"]', 'content', white ? 'default' : 'black');
+  set('meta[name="theme-color"]', 'content', white ? '#fbfbfa' : black ? '#000000' : '#081026');
+  set('meta[name="color-scheme"]', 'content', white ? 'light' : 'dark');
+  set('link[rel="manifest"]', 'href', white ? 'manifest.webmanifest' : 'manifest-dark.webmanifest');
+  set('#touch-icon', 'href', black ? 'icons/app-black-180.png' : 'icons/app-white-180.png');
+}
+
+// 화면 크기 (실제로 보이는 크기와 상태 막대 높이, index.html 첫 스크립트 참고)
 function viewport() {
   return window.deskViewport ? window.deskViewport() : { w: window.innerWidth, h: window.innerHeight, top: 0 };
 }

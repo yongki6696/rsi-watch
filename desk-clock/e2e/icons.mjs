@@ -98,9 +98,10 @@ if (PREVIEW) {
   await render(icon('white'), 1024, path.join(OUT, 'app-white-preview.png'));
   await render(icon('black'), 1024, path.join(OUT, 'app-black-preview.png'));
 } else {
-  for (const size of [180, 192, 512]) await render(icon('white'), size, path.join(OUT, `app-white-${size}.png`));
-  await render(icon('white', 0.84), 512, path.join(OUT, 'app-white-maskable-512.png'));
-  await render(icon('black'), 180, path.join(OUT, 'app-black-180.png'));
+  for (const theme of ['white', 'black']) {
+    for (const size of [180, 192, 512]) await render(icon(theme), size, path.join(OUT, `app-${theme}-${size}.png`));
+    await render(icon(theme, 0.84), 512, path.join(OUT, `app-${theme}-maskable-512.png`));
+  }
 }
 await browser.close();
 console.log('icons written to', OUT);

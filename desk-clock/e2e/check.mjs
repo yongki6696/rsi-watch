@@ -337,24 +337,67 @@ async function openIphoneBug(settings, probeTop = 62) {
   return { ctx, page };
 }
 
-await check('아이폰 홈 화면 앱: 짧게 알려 주는 화면 높이를 보정해 아래쪽 빈 띠 없음', async () => {
+await check('아이폰: 보이는 높이 안에 시계가 다 들어가고(아래 잘림 없음) 상태 막대가 덮는 만큼 문자판을 내림', async () => {
+  // 앱 화면이 812pt만 보이는 경우: 시계는 812 안에 다 들어가야 함 (그 아래는 앱이 그릴 수 없는 곳)
   for (const probeTop of [62, 0]) {
-  const { ctx, page } = await openIphoneBug({ askedLocation: true, place: SEOUL.place }, probeTop);
-  const r = await page.evaluate(() => {
-    const h = (sel) => Math.round(document.querySelector(sel).getBoundingClientRect().height);
-    const cs = getComputedStyle(document.querySelector('.fc-case'));
-    return { appH: document.documentElement.style.getPropertyValue('--app-h'), body: h('body'), flip: h('#flip'), fcase: h('.fc-case'), dim: h('#dim'),
-      extraTop: parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) };
-  });
-  assert.equal(r.appH, '874px');
-  assert.deepEqual([r.body, r.flip, r.fcase, r.dim], [874, 874, 874, 874]);
-  assert.equal(r.extraTop, 62, 'probe ' + probeTop); // 세로: 상태 막대 아래부터 문자판 (못 읽어도 모자란 높이로)
-  await ctx.close();
+    const { ctx, page } = await openIphoneBug({ askedLocation: true, place: SEOUL.place }, probeTop);
+    const r = await page.evaluate(() => {
+      const h = (sel) => Math.round(document.querySelector(sel).getBoundingClientRect().height);
+      const cs = getComputedStyle(document.querySelector('.fc-case'));
+      return { appH: document.documentElement.style.getPropertyValue('--app-h'), body: h('body'), flip: h('#flip'), fcase: h('.fc-case'), dim: h('#dim'),
+        extraTop: parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) };
+    });
+    assert.equal(r.appH, '812px');
+    assert.deepEqual([r.body, r.flip, r.fcase, r.dim], [812, 812, 812, 812]);
+    assert.equal(r.extraTop, probeTop); // 반투명 상태 막대가 덮으면 그만큼 아래에서 문자판 시작, 불투명이면 0
+    await ctx.close();
   }
-  // 하늘시계 화면도 화면 끝까지
   const sky = await openIphoneBug(Object.assign({}, SEOUL));
-  assert.equal(await sky.page.evaluate(() => Math.round(document.querySelector('#app').getBoundingClientRect().height)), 874);
+  assert.equal(await sky.page.evaluate(() => Math.round(document.querySelector('#app').getBoundingClientRect().height)), 812);
   await sky.ctx.close();
+});
+
+await check('상태 막대 · 바탕색 · 앱 정보가 디자인을 따라감 (화이트는 흰 막대, 블랙·하늘시계는 검은 막대)', async () => {
+  const read = (page) => page.evaluate(() => ({
+    bar: document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').content,
+    theme: document.querySelector('meta[name="theme-color"]').content,
+    scheme: document.querySelector('meta[name="color-scheme"]').content,
+    manifest: document.querySelector('link[rel="manifest"]').getAttribute('href'),
+    icon: document.querySelector('#touch-icon').getAttribute('href'),
+    bg: getComputedStyle(document.documentElement).backgroundColor
+  }));
+  const WHITE = { bar: 'default', theme: '#fbfbfa', scheme: 'light', manifest: 'manifest.webmanifest', icon: 'icons/app-white-180.png', bg: 'rgb(240, 240, 237)' };
+  const BLACK = { bar: 'black', theme: '#000000', scheme: 'dark', manifest: 'manifest-dark.webmanifest', icon: 'icons/app-black-180.png', bg: 'rgb(17, 17, 17)' };
+  const SKY = { bar: 'black', theme: '#081026', scheme: 'dark', manifest: 'manifest-dark.webmanifest', icon: 'icons/app-white-180.png', bg: 'rgb(8, 16, 38)' };
+  // 켤 때 (저장된 디자인) — 앱 스크립트를 막아도 머리말 스크립트가 정함
+  for (const [design, want] of [[undefined, WHITE], ['flip-black', BLACK], ['sky', SKY]]) {
+    const ctx = await browser.newContext({ viewport: { width: 820, height: 1180 }, timezoneId: 'Asia/Seoul', locale: 'ko-KR' });
+    await ctx.addInitScript((d) => { if (d) localStorage.setItem('deskclock.settings.v1', JSON.stringify({ v: 2, design: d, askedLocation: true })); }, design);
+    const page = await ctx.newPage();
+    await page.route('**/js/app.js', (r) => r.abort());
+    await page.route('https://**/*', (r) => r.abort());
+    await page.goto(BASE);
+    const got = await read(page);
+    delete got.bg; const w = Object.assign({}, want); delete w.bg; // 바탕색은 앱 스크립트까지 봐야 하므로 아래에서
+    assert.deepEqual(got, w, String(design));
+    await ctx.close();
+  }
+  // 설정에서 바꿀 때
+  const { ctx, page, errors } = await open('2026-11-30T15:42:20+09:00', Object.assign({}, SEOUL, { design: 'flip-white' }));
+  await page.waitForSelector('body[data-ready="1"]');
+  assert.deepEqual(await read(page), WHITE);
+  await page.mouse.click(600, 400);
+  await page.click('#btn-settings');
+  await page.click('.seg[data-key="design"] button[data-v="flip-black"]');
+  assert.deepEqual(await read(page), BLACK);
+  await page.click('.seg[data-key="design"] button[data-v="sky"]');
+  assert.deepEqual(await read(page), SKY);
+  // 어두운 앱 정보 파일과 아이콘
+  const dark = await (await page.request.get(new URL('manifest-dark.webmanifest', BASE).href)).json();
+  assert.equal(dark.short_name, '탁상시계');
+  for (const i of dark.icons) assert.equal((await page.request.get(new URL(i.src, BASE).href)).status(), 200, i.src);
+  assert.deepEqual(errors, []);
+  await ctx.close();
 });
 
 await check('설정 화면: 아이폰에선 항목 이름 아래 전체 폭 선택지, 아이패드에선 옆에, 흑백 색상', async () => {

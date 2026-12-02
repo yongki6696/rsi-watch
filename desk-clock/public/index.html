@@ -5,9 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="탁상시계">
-<meta name="theme-color" content="#0b1530">
+<meta name="theme-color" content="#fbfbfa">
+<meta name="color-scheme" content="light">
 <meta name="description" content="아이패드를 탁상시계로 — 플립 달력 벽시계, 아날로그 시계, 오늘의 날씨, 달력, 실시간 하늘">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -15,13 +16,32 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" sizes="180x180" href="icons/app-white-180.png" id="touch-icon">
 <link rel="icon" type="image/png" sizes="192x192" href="icons/app-white-192.png">
+<script>
+  // 고른 디자인에 맞춰 상태 막대 · 바탕색 · 홈 화면 아이콘을 화면을 그리기 전에 정합니다.
+  // 상태 막대는 불투명(플립 화이트는 흰색, 나머지는 검은색)으로 둬요. 반투명으로 두면 아이폰 홈 화면 앱에서
+  // 앱 화면이 상태 막대 높이만큼 짧게 그려져 맨 아래가 잘리고 다른 색 띠가 보이는 문제가 있어요.
+  // 디자인을 정하는 규칙은 js/settings.js 의 loadSettings 와 같아요.
+  (function () {
+    var s = {};
+    try { s = JSON.parse(localStorage.getItem('deskclock.settings.v1') || '{}') || {}; } catch (e) { s = {}; }
+    var d = s.design && (s.v || s.design !== 'sky') ? s.design : 'flip-white';
+    window.__deskDesign = d;
+    if (d === 'flip-white') return;
+    function set(sel, attr, v) { var el = document.querySelector(sel); if (el) el.setAttribute(attr, v); }
+    set('meta[name="apple-mobile-web-app-status-bar-style"]', 'content', 'black');
+    set('meta[name="theme-color"]', 'content', d === 'flip-black' ? '#000000' : '#081026');
+    set('meta[name="color-scheme"]', 'content', 'dark');
+    set('link[rel="manifest"]', 'href', 'manifest-dark.webmanifest');
+    if (d === 'flip-black') set('#touch-icon', 'href', 'icons/app-black-180.png');
+  })();
+</script>
 <link rel="stylesheet" href="style.css">
 <title>탁상시계</title>
 </head>
 <body>
   <script>
-    // 화면 크기 보정: 아이폰·아이패드 홈 화면 앱(상태 막대 반투명)은 화면 높이를 상태 막대만큼 짧게 알려 줘서
-    // 아래쪽에 빈 띠가 생겨요. 실제 화면 높이를 --app-h 로 넣고, 다른 코드도 deskViewport()로 같은 값을 씁니다.
+    // 화면 크기: 실제로 보이는 높이를 --app-h 로 넣고, 다른 코드도 deskViewport()로 같은 값을 씁니다.
+    // top = 화면 위를 덮는 상태 막대 높이 (불투명 상태 막대면 0)
     (function () {
       var probe = document.createElement('div');
       probe.setAttribute('data-safe-probe', '');
@@ -31,17 +51,6 @@
       function size() {
         var w = window.innerWidth, h = window.innerHeight;
         var top = parseFloat(getComputedStyle(probe).paddingTop) || 0;
-        var standalone = navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
-        if (standalone && window.screen) {
-          var lo = Math.min(screen.width, screen.height), hi = Math.max(screen.width, screen.height);
-          var fullW = w > h ? hi : lo, fullH = w > h ? lo : hi;
-          var gap = fullH - h;
-          // 화면 전체를 쓰는 창(분할 화면 아님)인데 상태 막대 정도(80pt 이하)만큼 짧으면 실제 화면 높이로
-          if (Math.abs(w - fullW) < 2 && gap > 0 && gap <= 80) {
-            h = fullH;
-            if (top < 1) top = gap; // 상태 막대 높이를 아직 못 읽었으면 모자란 만큼이 곧 상태 막대 높이
-          }
-        }
         document.documentElement.style.setProperty('--app-h', h + 'px');
         return { w: w, h: h, top: top };
       }
@@ -136,16 +145,16 @@
 
   <script>
     // 첫 화면 깜빡임 방지: 저장된 디자인(처음엔 플립 화이트)을 화면을 그리기 전에 바로 적용합니다.
-    // 규칙은 js/settings.js 의 loadSettings 와 같아요. 나머지 처리는 js/app.js 가 이어서 합니다.
+    // 디자인은 머리말 스크립트가 정한 값. 나머지 처리는 js/app.js 가 이어서 합니다.
     (function () {
-      var s = {};
-      try { s = JSON.parse(localStorage.getItem('deskclock.settings.v1') || '{}') || {}; } catch (e) { s = {}; }
-      var d = s.design && (s.v || s.design !== 'sky') ? s.design : 'flip-white';
-      if (d !== 'sky') {
-        document.body.className += ' design-flip';
-        document.getElementById('flip').className = d === 'flip-black' ? 'fc-black' : 'fc-white';
-        document.documentElement.style.backgroundColor = d === 'flip-black' ? '#0b0b0b' : '#e9e9e6';
-      }
+      var d = window.__deskDesign || 'flip-white';
+      if (d === 'sky') return;
+      document.body.className += ' design-flip';
+      document.getElementById('flip').className = d === 'flip-black' ? 'fc-black' : 'fc-white';
+      // 화면 가장자리에 혹시 바탕이 보여도 시계 케이스와 같은 색
+      var bg = d === 'flip-black' ? '#111111' : '#f0f0ed';
+      document.documentElement.style.backgroundColor = bg;
+      document.body.style.backgroundColor = bg;
     })();
   </script>
 
