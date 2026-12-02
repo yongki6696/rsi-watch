@@ -19,6 +19,34 @@
 <title>탁상시계</title>
 </head>
 <body>
+  <script>
+    // 화면 크기 보정: 아이폰·아이패드 홈 화면 앱(상태 막대 반투명)은 화면 높이를 상태 막대만큼 짧게 알려 줘서
+    // 아래쪽에 빈 띠가 생겨요. 실제 화면 높이를 --app-h 로 넣고, 다른 코드도 deskViewport()로 같은 값을 씁니다.
+    (function () {
+      var probe = document.createElement('div');
+      probe.setAttribute('data-safe-probe', '');
+      probe.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;' +
+        'padding-top:constant(safe-area-inset-top);padding-top:env(safe-area-inset-top)';
+      document.body.appendChild(probe);
+      function size() {
+        var w = window.innerWidth, h = window.innerHeight;
+        var top = parseFloat(getComputedStyle(probe).paddingTop) || 0;
+        var standalone = navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+        if (standalone && window.screen) {
+          var lo = Math.min(screen.width, screen.height), hi = Math.max(screen.width, screen.height);
+          var fullW = w > h ? hi : lo, fullH = w > h ? lo : hi;
+          // 화면 전체를 쓰는 창이고(분할 화면 아님) 모자란 높이가 상태 막대 높이와 같을 때만 보정
+          if (Math.abs(w - fullW) < 2 && h < fullH && Math.abs(fullH - h - top) < 3) h = fullH;
+        }
+        return { w: w, h: h, top: top };
+      }
+      function apply() { document.documentElement.style.setProperty('--app-h', size().h + 'px'); }
+      window.deskViewport = size;
+      apply();
+      window.addEventListener('resize', apply);
+      window.addEventListener('orientationchange', function () { setTimeout(apply, 300); setTimeout(apply, 1000); });
+    })();
+  </script>
   <canvas id="sky" aria-hidden="true"></canvas>
   <canvas id="skygl" aria-hidden="true"></canvas>
   <div id="fx" aria-hidden="true"><div class="fx-layer fx-a"></div><div class="fx-layer fx-b"></div></div>
@@ -112,6 +140,7 @@
       if (d !== 'sky') {
         document.body.className += ' design-flip';
         document.getElementById('flip').className = d === 'flip-black' ? 'fc-black' : 'fc-white';
+        document.documentElement.style.backgroundColor = d === 'flip-black' ? '#0b0b0b' : '#e9e9e6';
       }
     })();
   </script>

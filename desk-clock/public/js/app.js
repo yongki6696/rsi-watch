@@ -211,20 +211,30 @@ function applySettings(intro) {
   }
   wake.setEnabled(!!s.keepAwake);
   if (!s.burnIn) $('#app').style.transform = $('#flip').style.transform = '';
+  // 혹시 화면 아래가 비어 보여도 케이스와 같은 색이 보이도록
+  document.documentElement.style.backgroundColor = flip ? (s.design === 'flip-black' ? '#0b0b0b' : '#e9e9e6') : '';
   // 홈 화면에 추가할 때 쓰는 아이콘: 플립 블랙을 고른 상태면 검은 아이콘
   $('#touch-icon').setAttribute('href', s.design === 'flip-black' ? 'icons/app-black-180.png' : 'icons/app-white-180.png');
 }
 
 // 플립 시계: 세로 화면이면 아이패드 화면 전체가 시계 몸체, 가로면 가운데에 세워 둔 모양
+// 화면 크기 (iOS 홈 화면 앱의 높이 버그를 보정한 값, index.html 첫 스크립트 참고)
+function viewport() {
+  return window.deskViewport ? window.deskViewport() : { w: window.innerWidth, h: window.innerHeight, top: 0 };
+}
+
 function layoutFlip() {
-  var W = window.innerWidth, H = window.innerHeight;
+  var vp = viewport();
+  var W = vp.w, H = vp.h;
   var portrait = H >= W * 1.08;
   var cw = portrait ? W : Math.min(W, Math.round(H * 0.8));
   var ch = H;
   var b = Math.round(cw * 0.065);
+  // 세로로 화면을 꽉 채울 때는 위쪽 상태 막대(시각·배터리) 아래부터 문자판이 오도록
+  var bt = portrait ? b + Math.round(vp.top) : b;
   var line = Math.max(2, Math.round(cw * 0.0075));
   var fw = cw - 2 * b - 2 * line;
-  var fh = ch - 2 * b - 2 * line;
+  var fh = ch - b - bt - 2 * line;
   var u = fw / 100;
   var fhU = fh / u;
   var extra = Math.max(0, fhU - 130); // 참고 사진(문자판 100×130)보다 남는 세로 길이
@@ -236,6 +246,7 @@ function layoutFlip() {
   set('--fc-cw', cw + 'px');
   set('--fc-ch', ch + 'px');
   set('--fc-b', b + 'px');
+  set('--fc-bt', bt + 'px');
   set('--fc-line', line + 'px');
   set('--fc-u', u.toFixed(3) + 'px');
   set('--fc-r', portrait ? '0px' : Math.round(cw * 0.055) + 'px');
@@ -250,7 +261,7 @@ function layout() {
     layoutFlip();
     return;
   }
-  var w = window.innerWidth, h = window.innerHeight;
+  var vp = viewport(), w = vp.w, h = vp.h;
   document.body.classList.toggle('portrait', h > w * 1.05);
   var area = $('#clock-area').getBoundingClientRect();
   var size = Math.floor(Math.min(area.width, area.height) * 0.97);

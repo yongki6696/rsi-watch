@@ -82,7 +82,8 @@ export function createSky(canvas) {
 
   function resize() {
     dpr = Math.min(window.devicePixelRatio || 1, 1.25);
-    var w = window.innerWidth, h = window.innerHeight;
+    var vp = window.deskViewport ? window.deskViewport() : null; // iOS 홈 화면 앱 높이 보정 (index.html)
+    var w = vp ? vp.w : window.innerWidth, h = vp ? vp.h : window.innerHeight;
     portrait = h > w;
     W = Math.round(w * dpr);
     H = Math.round(h * dpr);

@@ -311,6 +311,49 @@ await check('처음 켜면 플립 화이트 (예전에 저장된 하늘시계 �
   await ctx.close();
 });
 
+// iPhone 16 Pro(402×874pt) 홈 화면 앱의 버그를 흉내: 창 높이를 상태 막대(62)만큼 짧은 812로 알려 줌
+async function openIphoneBug(settings) {
+  const ctx = await browser.newContext({ viewport: { width: 402, height: 812 }, timezoneId: 'Asia/Seoul', locale: 'ko-KR' });
+  await ctx.addInitScript((s) => {
+    Object.defineProperty(navigator, 'standalone', { get: () => true });
+    Object.defineProperty(screen, 'width', { get: () => 402 });
+    Object.defineProperty(screen, 'height', { get: () => 874 });
+    // 상태 막대 높이(safe-area-inset-top = 62)를 흉내
+    const orig = window.getComputedStyle;
+    window.getComputedStyle = function (el, pseudo) {
+      const cs = orig.call(window, el, pseudo);
+      if (!el || !el.hasAttribute || !el.hasAttribute('data-safe-probe')) return cs;
+      return new Proxy(cs, { get: (t, k) => (k === 'paddingTop' ? '62px' : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) });
+    };
+    localStorage.setItem('deskclock.settings.v1', JSON.stringify(s));
+  }, settings);
+  await routeFonts(ctx);
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date('2026-12-02T12:09:35+09:00'));
+  await page.route('https://**open-meteo.com/**', (r) => r.abort());
+  await page.goto(BASE);
+  await page.waitForSelector('body[data-ready="1"]');
+  return { ctx, page };
+}
+
+await check('아이폰 홈 화면 앱: 짧게 알려 주는 화면 높이를 보정해 아래쪽 빈 띠 없음', async () => {
+  const { ctx, page } = await openIphoneBug({ askedLocation: true, place: SEOUL.place });
+  const r = await page.evaluate(() => {
+    const h = (sel) => Math.round(document.querySelector(sel).getBoundingClientRect().height);
+    const cs = getComputedStyle(document.querySelector('.fc-case'));
+    return { appH: document.documentElement.style.getPropertyValue('--app-h'), body: h('body'), flip: h('#flip'), fcase: h('.fc-case'), dim: h('#dim'),
+      extraTop: parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) };
+  });
+  assert.equal(r.appH, '874px');
+  assert.deepEqual([r.body, r.flip, r.fcase, r.dim], [874, 874, 874, 874]);
+  assert.equal(r.extraTop, 62); // 세로: 상태 막대 아래부터 문자판
+  await ctx.close();
+  // 하늘시계 화면도 화면 끝까지
+  const sky = await openIphoneBug(Object.assign({}, SEOUL));
+  assert.equal(await sky.page.evaluate(() => Math.round(document.querySelector('#app').getBoundingClientRect().height)), 874);
+  await sky.ctx.close();
+});
+
 await browser.close();
 server.close();
 for (const [mark, name] of results) console.log(mark, name);

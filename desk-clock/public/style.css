@@ -48,8 +48,9 @@ body {
   position: fixed;
   top: 0;
   right: 0;
-  bottom: 0;
   left: 0;
+  /* --app-h: 실제 화면 높이 (index.html 첫 스크립트가 iOS 홈 화면 앱의 높이 버그를 보정해서 넣음) */
+  height: var(--app-h, 100%);
   touch-action: manipulation;
 }
 
@@ -75,7 +76,7 @@ button {
   top: 0;
   left: 0;
   width: 100%;
-  height: 100%;
+  height: var(--app-h, 100%);
   display: block;
 }
 
@@ -95,8 +96,8 @@ body.realsky #sky {
   position: fixed;
   top: 0;
   right: 0;
-  bottom: 0;
   left: 0;
+  height: var(--app-h, 100%);
   overflow: hidden;
   pointer-events: none;
   opacity: 0;
@@ -145,8 +146,8 @@ body.realsky #sky {
   position: fixed;
   top: 0;
   right: 0;
-  bottom: 0;
   left: 0;
+  height: var(--app-h, 100%);
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
@@ -941,8 +942,8 @@ body.portrait #app {
   position: fixed;
   top: 0;
   right: 0;
-  bottom: 0;
   left: 0;
+  height: var(--app-h, 100%);
   align-items: center;
   justify-content: center;
   background: var(--fc-wall);
@@ -999,6 +1000,7 @@ body.design-flip #fx {
   width: var(--fc-cw, 100%);
   height: var(--fc-ch, 100%);
   padding: var(--fc-b, 40px);
+  padding-top: var(--fc-bt, var(--fc-b, 40px));
   border-radius: var(--fc-r, 0);
   background: linear-gradient(160deg, var(--fc-case) 0%, var(--fc-case) 55%, var(--fc-case2) 100%);
   box-shadow:
@@ -1229,8 +1231,8 @@ body.design-flip #fx {
   position: fixed;
   top: 0;
   right: 0;
-  bottom: 0;
   left: 0;
+  height: var(--app-h, 100%);
   background: #000;
   opacity: 0;
   pointer-events: none;
@@ -1306,8 +1308,8 @@ body.ui #toolbar {
   position: fixed;
   top: 0;
   right: 0;
-  bottom: 0;
   left: 0;
+  height: var(--app-h, 100%);
   z-index: 30;
   display: flex;
   align-items: center;

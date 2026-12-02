@@ -454,8 +454,9 @@ export function createRealSky(canvas) {
   }
 
   function resize() {
-    cssW = window.innerWidth;
-    cssH = window.innerHeight;
+    var vp = window.deskViewport ? window.deskViewport() : null; // iOS 홈 화면 앱 높이 보정 (index.html)
+    cssW = vp ? vp.w : window.innerWidth;
+    cssH = vp ? vp.h : window.innerHeight;
     // 화면(별·해·달)은 최대 1.5배 해상도, 구름·바다 층은 긴 변 720px로 그린 뒤 늘림
     var dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     var scale = Math.min(dpr, 2048 / Math.max(cssW, cssH));
