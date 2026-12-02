@@ -994,6 +994,12 @@ body.design-flip #fx {
   --fc-glare: rgba(255, 255, 255, 0.12);
   --fc-card-hi: #4d4d4d;
   --fc-hinge: rgba(0, 0, 0, 0.55);
+  --fc-slot: #0a0a0a;
+  --fc-slot-lip: rgba(255, 255, 255, 0);
+  --fc-slot-bevel: rgba(0, 0, 0, 0.22);
+  --fc-slot-shade: rgba(0, 0, 0, 0.85);
+  --fc-slot-shade2: rgba(0, 0, 0, 0.5);
+  --fc-slot-lit: rgba(255, 255, 255, 0.22);
 }
 
 #flip.fc-black {
@@ -1026,6 +1032,12 @@ body.design-flip #fx {
   --fc-glare: rgba(255, 255, 255, 0.09);
   --fc-card-hi: #ffffff;
   --fc-hinge: rgba(0, 0, 0, 0.38);
+  --fc-slot: #000000;
+  --fc-slot-lip: rgba(255, 255, 255, 0.16);
+  --fc-slot-bevel: rgba(0, 0, 0, 0);
+  --fc-slot-shade: rgba(0, 0, 0, 0.5);
+  --fc-slot-shade2: rgba(0, 0, 0, 0.3);
+  --fc-slot-lit: rgba(255, 255, 255, 0.75);
 }
 
 .fc-case {
@@ -1107,16 +1119,39 @@ body.design-flip #fx {
   width: calc(var(--fc-u) * 1.3);
   height: calc(var(--fc-u) * 3.7);
   background: var(--fc-card-bot);
-  box-shadow: calc(var(--fc-u) * 0.15) calc(var(--fc-u) * 0.25) calc(var(--fc-u) * 0.35) rgba(0, 0, 0, 0.3);
+  box-shadow:
+    0 0 0 calc(var(--fc-u) * 0.25) var(--fc-slot),
+    inset 0 calc(var(--fc-u) * 0.6) calc(var(--fc-u) * 0.6) calc(var(--fc-u) * -0.2) var(--fc-slot-shade);
 }
 
 .flip {
   position: relative;
   perspective: calc(var(--fc-u) * 70);
-  border-radius: calc(var(--fc-u) * 0.7);
+  /* 넘어가는 카드도 창 밖으로 나오지 않음 — 문자판 가장자리에 가려지는 기계처럼 */
+  overflow: hidden;
+  border-radius: calc(var(--fc-u) * 0.5);
+  /* 카드 둘레의 어두운 틈(창 안쪽 공간) + 창 아래·오른쪽 가장자리 */
   box-shadow:
-    0 calc(var(--fc-u) * 0.25) calc(var(--fc-u) * 0.35) rgba(0, 0, 0, 0.35),
-    0 calc(var(--fc-u) * 1) calc(var(--fc-u) * 1.8) rgba(0, 0, 0, 0.22);
+    0 0 0 calc(var(--fc-u) * 0.4) var(--fc-slot),
+    calc(var(--fc-u) * 0.2) calc(var(--fc-u) * 0.3) 0 calc(var(--fc-u) * 0.45) var(--fc-slot-lip),
+    calc(var(--fc-u) * -0.3) calc(var(--fc-u) * -0.35) calc(var(--fc-u) * 0.6) calc(var(--fc-u) * 0.45) var(--fc-slot-bevel);
+}
+
+/* 문자판 가장자리가 카드에 드리운 그늘(위·왼쪽)과 창 아래 벽에 비친 빛 — 넘어가는 카드 위에도 겹침 */
+.flip::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 6;
+  pointer-events: none;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 calc(var(--fc-u) * 2.2) calc(var(--fc-u) * 2) calc(var(--fc-u) * -0.4) var(--fc-slot-shade),
+    inset calc(var(--fc-u) * 1.2) 0 calc(var(--fc-u) * 1.4) calc(var(--fc-u) * -0.4) var(--fc-slot-shade2),
+    inset 0 calc(var(--fc-u) * -0.35) 0 var(--fc-slot-lit);
 }
 
 .fl-half {
@@ -1131,9 +1166,8 @@ body.design-flip #fx {
 
 .fl-top {
   top: 0;
-  background: linear-gradient(180deg, var(--fc-card-hi) 0%, var(--fc-card-top) 30%, var(--fc-card-bot) 140%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
-  border-radius: calc(var(--fc-u) * 0.7) calc(var(--fc-u) * 0.7) 0 0;
+  background: linear-gradient(180deg, var(--fc-card-top) 0%, var(--fc-card-top) 35%, var(--fc-card-bot) 140%);
+  border-radius: calc(var(--fc-u) * 0.5) calc(var(--fc-u) * 0.5) 0 0;
   transform-origin: 50% 100%;
 }
 
@@ -1142,7 +1176,7 @@ body.design-flip #fx {
   background:
     linear-gradient(180deg, var(--fc-hinge) 0%, rgba(0, 0, 0, 0) 28%),
     linear-gradient(180deg, var(--fc-card-bot), var(--fc-card-bot));
-  border-radius: 0 0 calc(var(--fc-u) * 0.7) calc(var(--fc-u) * 0.7);
+  border-radius: 0 0 calc(var(--fc-u) * 0.5) calc(var(--fc-u) * 0.5);
   transform-origin: 50% 0;
 }
 
@@ -1263,7 +1297,7 @@ body.design-flip #fx {
   top: calc(var(--fc-u) * -0.55);
   width: calc(var(--fc-u) * 0.45);
   height: calc(var(--fc-u) * 1.7);
-  background: var(--fc-face);
+  background: var(--fc-slot);
 }
 
 .fl-seam::before {
