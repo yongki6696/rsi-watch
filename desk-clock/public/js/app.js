@@ -13,7 +13,33 @@ import { createFlipCalendar } from './flip.js';
 var $ = function (s) { return document.querySelector(s); };
 var DIM_LEVEL = { off: 0, mild: 0.22, medium: 0.4, strong: 0.6 };
 
+// 전체 화면: 아이패드의 위쪽 상태 막대(시각·배터리·•••)까지 숨김.
+// 기기가 사용자의 '탭'이 있을 때만 허락하므로 화면을 탭할 때 들어감 (설정에서 끌 수 있음)
+function fsSupported() {
+  var d = document, el = d.documentElement;
+  return !!(d.fullscreenEnabled || d.webkitFullscreenEnabled) && !!(el.requestFullscreen || el.webkitRequestFullscreen);
+}
+function fsActive() {
+  return !!(document.fullscreenElement || document.webkitFullscreenElement);
+}
+function enterFullscreen() {
+  if (!state.settings.fullscreen || !fsSupported() || fsActive()) return;
+  var el = document.documentElement;
+  try {
+    var p = el.requestFullscreen ? el.requestFullscreen() : el.webkitRequestFullscreen();
+    if (p && p.catch) p.catch(function () {});
+  } catch (e) { /* 허락되지 않으면 그대로 */ }
+}
+function exitFullscreen() {
+  if (!fsActive()) return;
+  try {
+    var p = document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen();
+    if (p && p.catch) p.catch(function () {});
+  } catch (e) { /* 무시 */ }
+}
+
 var state = {
+  fsSupported: fsSupported(),
   settings: loadSettings(),
   forecast: null,
   air: null,
@@ -378,6 +404,10 @@ function onSettingChange(key) {
     refreshWeather();
     return;
   }
+  if (key === 'fullscreen') {
+    if (state.settings.fullscreen) enterFullscreen(); else exitFullscreen();
+    return;
+  }
   if (key === 'flipLang') {
     flipCal.setLang(state.settings.flipLang || 'en');
     return;
@@ -413,7 +443,8 @@ function onMinute() {
   minuteCount++;
   if (minuteCount % 3 === 0) burnInShift();
   // 새벽 4시 자동 새로고침 (켜 둔 지 1시간 이상, 인터넷 연결 시)
-  if (state.settings.autoReload && now.getHours() === 4 && now.getMinutes() === 0 &&
+  // 전체 화면 중에는 새로고침하면 다시 탭해야 하므로 건너뜀 (새 버전 적용은 따로 자동)
+  if (state.settings.autoReload && now.getHours() === 4 && now.getMinutes() === 0 && !fsActive() &&
       Date.now() - state.startedAt > 3600000 && navigator.onLine !== false && !sheet.isOpen()) {
     location.reload();
   }
@@ -438,6 +469,7 @@ function showUi() {
 
 document.addEventListener('click', function (e) {
   wake.onGesture();
+  enterFullscreen();
   if (sheet.isOpen()) return;
   var t = e.target;
   if (t.closest && (t.closest('#toolbar') || t.closest('.c-nav'))) return;
@@ -546,6 +578,15 @@ function boot() {
     var relayout = function () { clearTimeout(resizeTimer); resizeTimer = setTimeout(layout, 150); };
     if (document.fonts.ready) document.fonts.ready.then(relayout);
     if (document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', relayout);
+  }
+  // 전체 화면이 켜지고 꺼질 때 다시 배치 (상태 막대 자리가 생기거나 없어짐)
+  ['fullscreenchange', 'webkitfullscreenchange'].forEach(function (ev) {
+    document.addEventListener(ev, function () { setTimeout(layout, 60); setTimeout(layout, 600); });
+  });
+  if (state.settings.fullscreen && state.fsSupported && !fsActive()) {
+    setTimeout(function () {
+      if (!fsActive()) toast('화면을 한 번 탭하면 위쪽 막대가 사라지고 전체 화면이 돼요', 5000);
+    }, 1500);
   }
   // 켠 직후에는 화면 크기·상태 막대 높이를 늦게 알려 주는 기기가 있어 조금 뒤 한 번 더 배치
   setTimeout(layout, 600);

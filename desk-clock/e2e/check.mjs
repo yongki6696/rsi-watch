@@ -465,6 +465,24 @@ await check('시계 숫자: 로마 숫자를 고르면 플립·하늘시계 시�
   await ctx.close();
 });
 
+await check('전체 화면: 화면을 탭하면 전체 화면(상단 바 숨김), 설정에서 끄면 해제', async () => {
+  const { ctx, page, errors } = await open('2026-11-30T10:09:30+09:00', Object.assign({}, SEOUL, { design: 'flip-white', fullscreen: true }));
+  await page.waitForSelector('body[data-ready="1"]');
+  assert.equal(await page.evaluate(() => !!document.fullscreenElement), false);
+  await page.mouse.click(600, 400);
+  await page.waitForFunction(() => !!document.fullscreenElement, null, { timeout: 3000 });
+  await page.click('#btn-settings');
+  await page.click('.seg[data-key="fullscreen"] button[data-v="false"]');
+  await page.waitForFunction(() => !document.fullscreenElement, null, { timeout: 3000 });
+  // 끈 뒤에는 탭해도 전체 화면이 되지 않음
+  await page.click('.s-close');
+  await page.mouse.click(600, 400);
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => !!document.fullscreenElement), false);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
 await browser.close();
 server.close();
 for (const [mark, name] of results) console.log(mark, name);

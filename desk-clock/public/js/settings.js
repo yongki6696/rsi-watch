@@ -22,6 +22,7 @@ export var DEFAULTS = {
   keepAwake: true,
   burnIn: true,
   autoReload: true,
+  fullscreen: true, // 탭하면 전체 화면(위쪽 상태 막대 숨김) — 아이패드
   askedLocation: false
 };
 
@@ -153,9 +154,13 @@ export function createSettingsSheet(sheet, card, getState, onChange, toast) {
     html += '</div>';
 
     html += '<div class="s-sec"><h3>24시간 켜 두기</h3>';
+    html += row('전체 화면 (상단 바 숨기기)', getState().fsSupported
+      ? '켜 두면 화면을 한 번 탭할 때 위쪽 시각·배터리 줄이 사라져요'
+      : '이 화면에서는 기기가 전체 화면을 허락하지 않아요. 아이패드는 Safari에서 이 주소를 열면 돼요',
+      seg('fullscreen', s.fullscreen, ONOFF));
     html += row('화면 켜짐 유지', wakeText, seg('keepAwake', s.keepAwake, ONOFF));
     html += row('번인 방지', '몇 분마다 화면 전체를 몇 픽셀씩 옮겨요', seg('burnIn', s.burnIn, ONOFF));
-    html += row('매일 새벽 4시 새로고침', '오래 켜 두어도 가볍게 유지하고 새 버전을 받아요', seg('autoReload', s.autoReload, ONOFF));
+    html += row('매일 새벽 4시 새로고침', '오래 켜 두어도 가볍게 유지해요 (전체 화면 중에는 건너뛰어요)', seg('autoReload', s.autoReload, ONOFF));
     html += '</div>';
 
     html += '<div class="s-sec"><h3>아이패드를 탁상시계로 쓰는 법</h3><div class="s-help"><ol>' +
