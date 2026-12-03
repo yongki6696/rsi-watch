@@ -1,6 +1,6 @@
 // 오프라인에서도 시계가 뜨도록 앱 파일과 글꼴(Noto Sans KR)을 저장해 둡니다.
 // 날씨 API 응답은 저장하지 않습니다(앱이 기기 저장소에 마지막 값을 따로 보관).
-var VERSION = 'desk-clock-v20';
+var VERSION = 'desk-clock-v21';
 var FONTS = 'desk-clock-fonts-v1';
 var SHELL = [
   './', 'index.html', 'style.css', 'manifest.webmanifest', 'manifest-dark.webmanifest',

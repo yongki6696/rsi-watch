@@ -55,8 +55,17 @@
       function size() {
         var w = window.innerWidth, h = window.innerHeight;
         var top = parseFloat(getComputedStyle(probe).paddingTop) || 0;
+        // gap = 맨 아래 띠: 상태 막대가 투명하면 아이패드·아이폰이 앱 화면을 상태 막대 높이만큼 짧게 그려서
+        // 화면 맨 아래에 앱이 그릴 수 없는 띠가 남음 (앱 바탕색으로 칠해짐)
+        var gap = 0;
+        var standalone = navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+        if (standalone && window.screen && top > 0) {
+          var lo = Math.min(screen.width, screen.height), hi = Math.max(screen.width, screen.height);
+          var fullW = w > h ? hi : lo, fullH = w > h ? lo : hi;
+          if (Math.abs(w - fullW) < 2 && Math.abs(fullH - h - top) < 3) gap = fullH - h;
+        }
         document.documentElement.style.setProperty('--app-h', h + 'px');
-        return { w: w, h: h, top: top };
+        return { w: w, h: h, top: top, gap: gap };
       }
       window.deskViewport = size;
       size();

@@ -531,6 +531,57 @@ await check('아이패드: 상태 막대가 투명(black-translucent), 디자인
   await ctx.close();
 });
 
+// 아이패드 홈 화면 앱 + 투명 상태 막대: 앱 화면이 20pt 짧게(1160) 그려지고 맨 아래 20pt 띠가 남는 경우를 흉내
+async function openIpadGap(at, settings) {
+  const ctx = await browser.newContext({ viewport: { width: 820, height: 1160 }, timezoneId: 'Asia/Seoul', locale: 'ko-KR' });
+  await ctx.addInitScript((s) => {
+    Object.defineProperty(navigator, 'standalone', { get: () => true });
+    Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' });
+    Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 5 });
+    Object.defineProperty(screen, 'width', { get: () => 820 });
+    Object.defineProperty(screen, 'height', { get: () => 1180 });
+    const orig = window.getComputedStyle;
+    window.getComputedStyle = function (el, pseudo) {
+      const cs = orig.call(window, el, pseudo);
+      if (!el || !el.hasAttribute || !el.hasAttribute('data-safe-probe')) return cs;
+      return new Proxy(cs, { get: (t, k) => (k === 'paddingTop' ? '20px' : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) });
+    };
+    localStorage.setItem('deskclock.settings.v1', JSON.stringify(s));
+  }, settings);
+  await routeFonts(ctx);
+  const page = await ctx.newPage();
+  await page.clock.setFixedTime(new Date(at));
+  await page.route('https://**open-meteo.com/**', (r) => r.abort());
+  await page.goto(BASE);
+  await page.waitForSelector('body[data-ready="1"]');
+  return { ctx, page };
+}
+
+await check('아이패드 맨 아래 띠: 시계 아래쪽과 같은 색, 밤에 화면을 어둡게 하면 띠도 같이 어둡게', async () => {
+  const read = (page) => page.evaluate(() => ({
+    gap: document.body.classList.contains('bottom-gap'),
+    portrait: document.querySelector('#flip').classList.contains('fc-portrait'),
+    theme: document.querySelector('meta[name="theme-color"]').content,
+    bg: getComputedStyle(document.documentElement).backgroundColor
+  }));
+  const day = await openIpadGap('2026-12-03T13:00:00+09:00', Object.assign({}, SEOUL, { design: 'flip-white', dim: 'mild' }));
+  let r = await read(day.page);
+  assert.deepEqual(r, { gap: true, portrait: true, theme: 'rgb(235, 235, 232)', bg: 'rgb(235, 235, 232)' });
+  await day.ctx.close();
+  const night = await openIpadGap('2026-12-03T23:00:00+09:00', Object.assign({}, SEOUL, { design: 'flip-white', dim: 'mild' }));
+  r = await read(night.page);
+  assert.equal(r.theme, 'rgb(183, 183, 181)'); // 22% 어둡게
+  assert.equal(r.bg, r.theme);
+  await night.ctx.close();
+  const black = await openIpadGap('2026-12-03T13:00:00+09:00', Object.assign({}, SEOUL, { design: 'flip-black' }));
+  assert.equal((await read(black.page)).theme, 'rgb(18, 18, 18)');
+  await black.ctx.close();
+  // 아이폰(불투명 상태 막대, 상태 막대가 화면을 덮지 않음)은 띠가 없으므로 그대로
+  const phone = await openIphoneBug(Object.assign({}, SEOUL, { design: 'flip-white' }), 0);
+  assert.equal(await phone.page.evaluate(() => document.body.classList.contains('bottom-gap')), false);
+  await phone.ctx.close();
+});
+
 await browser.close();
 server.close();
 for (const [mark, name] of results) console.log(mark, name);

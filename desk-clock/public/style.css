@@ -999,6 +999,7 @@ body.design-flip #fx {
   --fc-num-side: #4a4a4a;
   --fc-num-rim: #cfcfcf;
   --fc-num-shadow: 0.18;
+  --fc-strip: #ebebe8; /* 맨 아래 띠와 이어지는 케이스 아래쪽 색 (app.js 의 STRIP 과 같게) */
   --fc-slot: #0a0a0a;
   --fc-slot-lip: rgba(255, 255, 255, 0);
   --fc-slot-bevel: rgba(0, 0, 0, 0.22);
@@ -1042,6 +1043,7 @@ body.design-flip #fx {
   --fc-num-side: #9a9a9a;
   --fc-num-rim: rgba(255, 255, 255, 0);
   --fc-num-shadow: 0.6;
+  --fc-strip: #121212;
   --fc-slot: #000000;
   --fc-slot-lip: rgba(255, 255, 255, 0.16);
   --fc-slot-bevel: rgba(0, 0, 0, 0);
@@ -1084,6 +1086,46 @@ body.design-flip #fx {
     calc(var(--fc-u) * -0.25) calc(var(--fc-u) * -0.3) calc(var(--fc-u) * 0.5) var(--fc-lip-hi),
     calc(var(--fc-u) * 0.3) calc(var(--fc-u) * 0.45) calc(var(--fc-u) * 0.9) var(--fc-lip-lo),
     0 0 calc(var(--fc-u) * 2.8) calc(var(--fc-u) * 0.5) var(--fc-valley);
+}
+
+/* 맨 아래 띠가 있을 때(투명 상태 막대): 띠는 앱이 그릴 수 없으니 시계 아래쪽을 띠와 같은 한 가지 색으로 이어 줌 */
+body.bottom-gap #flip.fc-portrait {
+  background: var(--fc-strip);
+}
+
+body.bottom-gap #flip.fc-portrait .fc-case {
+  /* 빛·그늘은 그림자 대신 그라데이션으로 — 그림자의 번짐이 맨 아래 한 줄을 밝게 만들지 않도록.
+     맨 위 겹(첫 줄)이 아래로 갈수록 띠 색으로 덮어서 마지막 줄은 정확히 띠 색 */
+  background:
+    linear-gradient(180deg, rgba(0, 0, 0, 0) calc(100% - var(--fc-u) * 7), var(--fc-strip) 100%),
+    linear-gradient(180deg, var(--fc-hl) 0, rgba(255, 255, 255, 0) calc(var(--fc-u) * 1.4)),
+    linear-gradient(90deg, var(--fc-hl2) 0, rgba(255, 255, 255, 0) calc(var(--fc-u) * 2)),
+    radial-gradient(130% 70% at 22% 0%, var(--fc-hl2) 0%, rgba(255, 255, 255, 0) 60%),
+    linear-gradient(160deg, var(--fc-case) 0%, var(--fc-case) 50%, var(--fc-case2) 100%);
+  box-shadow: none;
+}
+
+body.bottom-gap #flip:not(.fc-portrait) {
+  background:
+    linear-gradient(180deg, rgba(0, 0, 0, 0) 78%, var(--fc-wall-lo) 100%),
+    radial-gradient(ellipse 90% 75% at 32% 18%, var(--fc-wall-hi) 0%, var(--fc-wall) 60%, var(--fc-wall-lo) 100%);
+}
+
+/* 하늘시계: 맨 아래를 어두운 색으로 부드럽게 이어서 띠와 맞춤 */
+body.bottom-gap:not(.design-flip)::after {
+  content: "";
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 7vh;
+  z-index: 0;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(4, 6, 13, 0), rgb(4, 6, 13));
+}
+
+body.bottom-gap:not(.design-flip) #app {
+  z-index: 1;
 }
 
 /* 문자판은 케이스보다 안쪽(움푹)에 있고 유리로 덮여 있는 느낌:

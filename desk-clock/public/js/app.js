@@ -209,7 +209,35 @@ function updateDim(now) {
   var p = place();
   var alt = sunPosition(now, p.lat, p.lon).altitude;
   var night = Math.max(0, Math.min(1, (-alt + 0.5) / 7));
-  $('#dim').style.opacity = String((DIM_LEVEL[state.settings.dim] || 0) * night);
+  state.dimLevel = (DIM_LEVEL[state.settings.dim] || 0) * night;
+  $('#dim').style.opacity = String(state.dimLevel);
+  applyBottom();
+}
+
+// 맨 아래 띠(index.html 의 gap)와 시계 아래쪽을 같은 색으로 이어 줌.
+// 띠는 앱 바깥이라 밤에 화면을 어둡게 하는 막이 덮이지 않으므로, 띠 색도 그만큼 어둡게 계산해서 칠함
+var STRIP = {
+  'flip-white': { portrait: [235, 235, 232], landscape: [194, 190, 182] },
+  'flip-black': { portrait: [18, 18, 18], landscape: [36, 36, 36] },
+  sky: [4, 6, 13]
+};
+function applyBottom() {
+  var vp = viewport();
+  var gap = vp.gap > 0;
+  var d = state.settings.design;
+  document.body.classList.toggle('bottom-gap', gap);
+  var theme = d === 'flip-white' ? '#fbfbfa' : d === 'flip-black' ? '#000000' : '#081026';
+  var bg = d === 'flip-white' ? '#f0f0ed' : d === 'flip-black' ? '#111111' : '';
+  if (gap) {
+    var portrait = vp.h >= vp.w * 1.08;
+    var base = isFlip() ? STRIP[d][portrait ? 'portrait' : 'landscape'] : STRIP.sky;
+    var k = 1 - (state.dimLevel || 0);
+    theme = bg = 'rgb(' + base.map(function (v) { return Math.round(v * k); }).join(', ') + ')';
+  }
+  document.documentElement.style.backgroundColor = bg;
+  document.body.style.backgroundColor = bg;
+  var m = document.querySelector('meta[name="theme-color"]');
+  if (m) m.setAttribute('content', theme);
 }
 
 var shiftStep = 0;
@@ -261,15 +289,12 @@ function applySettings(intro) {
 function applyChrome(design) {
   var white = design === 'flip-white', black = design === 'flip-black';
   var set = function (sel, attr, v) { var el = document.querySelector(sel); if (el) el.setAttribute(attr, v); };
-  var bg = white ? '#f0f0ed' : black ? '#111111' : '';
-  document.documentElement.style.backgroundColor = bg;
-  document.body.style.backgroundColor = bg;
   // 아이패드는 투명(시계가 상태 막대 밑까지), 아이폰은 아래가 잘리는 문제 때문에 불투명
   set('meta[name="apple-mobile-web-app-status-bar-style"]', 'content', window.__deskIpad ? 'black-translucent' : white ? 'default' : 'black');
-  set('meta[name="theme-color"]', 'content', white ? '#fbfbfa' : black ? '#000000' : '#081026');
   set('meta[name="color-scheme"]', 'content', white ? 'light' : 'dark');
   set('link[rel="manifest"]', 'href', white ? 'manifest.webmanifest' : 'manifest-dark.webmanifest');
   set('#touch-icon', 'href', black ? 'icons/app-black-180.png' : 'icons/app-white-180.png');
+  applyBottom(); // 바탕색 · 테마 색 · 맨 아래 띠
 }
 
 // 화면 크기 (실제로 보이는 크기와 상태 막대 높이, index.html 첫 스크립트 참고)
@@ -307,6 +332,8 @@ function layoutFlip() {
   set('--fc-ds', Math.round(ds) + 'px');
   set('--fc-cy', Math.round(cy) + 'px');
   set('--fc-top', (calTop * u).toFixed(1) + 'px');
+  el.classList.toggle('fc-portrait', portrait);
+  applyBottom();
   flipCal.refit();
 }
 
@@ -347,6 +374,7 @@ function layout() {
   fit(wcard);
   fit(ccard);
   renderCal(now);
+  applyBottom();
 }
 
 // 내용이 카드보다 크면 글자 크기를 조금씩 줄여 딱 맞춤
