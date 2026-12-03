@@ -231,7 +231,7 @@ function applySettings(intro) {
   realSky.setAnimated(s.skyMotion !== false);
   if (flip) {
     clock.stop();
-    globe.stop();
+    globe.release();
     realSky.stop();
     flipClock.configure({ dial: 'classic', seconds: s.seconds, numeralStyle: s.numeralStyle });
     flipCal.setLang(s.flipLang || 'en');
@@ -246,7 +246,7 @@ function applySettings(intro) {
       globe.setPlace(place().lat, place().lon, place().name);
       setTimeout(function () { globe.resize(); }, 50);
     } else {
-      globe.stop();
+      globe.release();
     }
   }
   wake.setEnabled(!!s.keepAwake);
@@ -264,7 +264,8 @@ function applyChrome(design) {
   var bg = white ? '#f0f0ed' : black ? '#111111' : '';
   document.documentElement.style.backgroundColor = bg;
   document.body.style.backgroundColor = bg;
-  set('meta[name="apple-mobile-web-app-status-bar-style"]', 'content', white ? 'default' : 'black');
+  // 아이패드는 투명(시계가 상태 막대 밑까지), 아이폰은 아래가 잘리는 문제 때문에 불투명
+  set('meta[name="apple-mobile-web-app-status-bar-style"]', 'content', window.__deskIpad ? 'black-translucent' : white ? 'default' : 'black');
   set('meta[name="theme-color"]', 'content', white ? '#fbfbfa' : black ? '#000000' : '#081026');
   set('meta[name="color-scheme"]', 'content', white ? 'light' : 'dark');
   set('link[rel="manifest"]', 'href', white ? 'manifest.webmanifest' : 'manifest-dark.webmanifest');

@@ -26,9 +26,13 @@
     try { s = JSON.parse(localStorage.getItem('deskclock.settings.v1') || '{}') || {}; } catch (e) { s = {}; }
     var d = s.design && (s.v || s.design !== 'sky') ? s.design : 'flip-white';
     window.__deskDesign = d;
-    if (d === 'flip-white') return;
+    // 아이패드: 상태 막대를 투명하게(시계가 그 밑까지 보이고 시각·배터리 글자만 위에 떠 있음)
+    var ipad = /iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    window.__deskIpad = ipad;
     function set(sel, attr, v) { var el = document.querySelector(sel); if (el) el.setAttribute(attr, v); }
-    set('meta[name="apple-mobile-web-app-status-bar-style"]', 'content', 'black');
+    if (ipad) set('meta[name="apple-mobile-web-app-status-bar-style"]', 'content', 'black-translucent');
+    if (d === 'flip-white') return;
+    if (!ipad) set('meta[name="apple-mobile-web-app-status-bar-style"]', 'content', 'black');
     set('meta[name="theme-color"]', 'content', d === 'flip-black' ? '#000000' : '#081026');
     set('meta[name="color-scheme"]', 'content', 'dark');
     set('link[rel="manifest"]', 'href', 'manifest-dark.webmanifest');

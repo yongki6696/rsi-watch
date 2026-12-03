@@ -483,6 +483,54 @@ await check('전체 화면: 화면을 탭하면 전체 화면(상단 바 숨김)
   await ctx.close();
 });
 
+await check('화면 켜짐 유지(영상 방식): 영상은 한 번 받아 메모리에서 재생, 30분마다 새 영상으로 교체', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 820, height: 1180 }, timezoneId: 'Asia/Seoul', locale: 'ko-KR' });
+  await ctx.addInitScript((s) => {
+    delete Navigator.prototype.wakeLock; // 정식 화면 켜짐 유지가 없는 기기
+    localStorage.setItem('deskclock.settings.v1', JSON.stringify(s));
+  }, Object.assign({}, SEOUL, { design: 'flip-white', fullscreen: false }));
+  await routeFonts(ctx);
+  const page = await ctx.newPage();
+  let videoFetches = 0;
+  page.on('request', (r) => { if (r.url().includes('keepawake.mp4')) videoFetches++; });
+  await page.route('https://**open-meteo.com/**', (r) => r.abort());
+  await page.clock.install({ time: new Date('2026-12-02T20:00:00+09:00') });
+  await page.goto(BASE);
+  await page.waitForSelector('body[data-ready="1"]');
+  await page.mouse.click(400, 700);
+  await page.waitForFunction(() => document.querySelectorAll('video').length === 1, null, { timeout: 5000 });
+  const first = await page.evaluate(() => { const v = document.querySelector('video'); v.dataset.mark = 'first'; return v.src; });
+  assert.match(first, /^blob:/);
+  await page.clock.runFor(31 * 60000);
+  await page.waitForFunction(() => document.querySelectorAll('video').length === 1 && !document.querySelector('video').dataset.mark, null, { timeout: 5000 });
+  assert.equal(await page.evaluate(() => document.querySelectorAll('video').length), 1); // 예전 영상은 지워짐
+  assert.equal(videoFetches, 1); // 영상 파일은 처음 한 번만 받음
+  await ctx.close();
+});
+
+await check('아이패드: 상태 막대가 투명(black-translucent), 디자인을 바꿔도 그대로', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 820, height: 1180 }, timezoneId: 'Asia/Seoul', locale: 'ko-KR' });
+  await ctx.addInitScript((s) => {
+    Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' });
+    Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 5 });
+    localStorage.setItem('deskclock.settings.v1', JSON.stringify(s));
+  }, Object.assign({}, SEOUL, { design: 'flip-white' }));
+  await routeFonts(ctx);
+  const page = await ctx.newPage();
+  await page.route('https://**open-meteo.com/**', (r) => r.abort());
+  await page.goto(BASE);
+  await page.waitForSelector('body[data-ready="1"]');
+  const bar = () => page.getAttribute('meta[name="apple-mobile-web-app-status-bar-style"]', 'content');
+  assert.equal(await bar(), 'black-translucent');
+  await page.mouse.click(400, 700);
+  await page.click('#btn-settings');
+  for (const d of ['flip-black', 'sky', 'flip-white']) {
+    await page.click('.seg[data-key="design"] button[data-v="' + d + '"]');
+    assert.equal(await bar(), 'black-translucent', d);
+  }
+  await ctx.close();
+});
+
 await browser.close();
 server.close();
 for (const [mark, name] of results) console.log(mark, name);

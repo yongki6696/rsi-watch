@@ -74,6 +74,7 @@ export function createGlobe(canvas, els, base) {
   var place = { lat: 37.57, lon: 126.98 };
   var size = 0;
   var lost = false;
+  var loseExt = null; // 플립 화면 등에서 그래픽 메모리를 놓아 줄 때 씀
   var R = 0.93; // 캔버스 대비 구 반지름 (바깥은 대기 광채)
   var t0 = Date.now();
   var timeSource = function () { return new Date(); };
@@ -203,6 +204,11 @@ export function createGlobe(canvas, els, base) {
 
   function start() {
     if (running) return;
+    if (lost) {
+      // 일부러 놓아 둔 그래픽을 되살림 → 복구되면 아래 webglcontextrestored 에서 다시 시작
+      if (loseExt) { var x = loseExt; loseExt = null; x.restoreContext(); }
+      return;
+    }
     if (!gl && !init()) return;
     running = true;
     resize();
@@ -246,10 +252,21 @@ export function createGlobe(canvas, els, base) {
       if (running) { stop(); start(); }
     },
     setTimeSource: function (fn) { timeSource = fn; },
+    // 쓰지 않을 때 그래픽 메모리(지구 사진 등)를 놓아 줌. 다시 start() 하면 되살림
+    release: function () {
+      stop();
+      if (gl && !lost) {
+        var ext = gl.getExtension('WEBGL_lose_context');
+        if (ext) { loseExt = ext; lost = true; ext.loseContext(); }
+      }
+    },
     supported: function () {
       try {
         var c = document.createElement('canvas');
-        return !!(c.getContext('webgl') || c.getContext('experimental-webgl'));
+        var g = c.getContext('webgl') || c.getContext('experimental-webgl');
+        var ext = g && g.getExtension('WEBGL_lose_context');
+        if (ext) ext.loseContext(); // 확인만 하고 바로 놓아 줌
+        return !!g;
       } catch (e) { return false; }
     }
   };
