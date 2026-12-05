@@ -582,6 +582,7 @@ async function loadOrders({ silent = false, append: more = false } = {}) {
     S.counts = r.counts;
     S.unseen = r.unseen;
     S.total = r.total;
+    S.openClaims = r.openClaims;
     S.orders = more ? S.orders.concat(r.orders) : r.orders;
     // 사라진 주문은 선택 해제
     const ids = new Set(S.orders.map((o) => o.id));
@@ -618,6 +619,18 @@ function paintList() {
         S.q ? '' : noStores ? '먼저 스토어를 연결해주세요.' : d,
         noStores ? h('div', { style: { marginTop: '14px' } }, h('a', { class: 'btn primary', href: '#/stores' }, icon('plus', 'sm'), '스토어 연결하기')) : null
       )
+    );
+  } else if (S.tab === 'claim') {
+    // 취소·반품: 아직 처리 안 된 요청을 맨 위에 따로 (서버도 이 순서로 보내줌)
+    const isOpen = (o) => o.claim && !['CANCELED', 'RETURNED'].includes(o.status);
+    const open = S.orders.filter(isOpen);
+    const done = S.orders.filter((o) => !isOpen(o));
+    const total = S.openClaims ?? open.length;
+    const head = (cls, ...kids) => h('div', { class: `list-head ${cls}`, style: { gridColumn: '1 / -1' } }, ...kids);
+    list.replaceChildren(
+      head('todo', icon('alert', 'sm'), total ? `처리할 요청 ${total}건` : '처리할 요청 없음'),
+      ...(open.length ? open.map(orderCard) : [h('div', { class: 'list-none', style: { gridColumn: '1 / -1' } }, '처리를 기다리는 취소·반품 요청이 없어요 👍')]),
+      ...(done.length ? [head('done', '처리 끝난 취소·반품'), ...done.map(orderCard)] : [])
     );
   } else {
     list.replaceChildren(...S.orders.map(orderCard));

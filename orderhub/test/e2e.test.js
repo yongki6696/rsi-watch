@@ -665,6 +665,17 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     assert.match((await call('GET', `/api/orders/${cReturn.id}`)).items[0].market_status, /반품접수/);
     const claimTab = (await call('GET', '/api/orders?tab=claim')).orders.map((o) => o.id);
     for (const o of [nCancel, nReturn, cCancel, cReturn]) assert.ok(claimTab.includes(o.id));
+    // 처리 안 된 요청이 맨 위 (더 최근에 결제됐다가 이미 취소가 끝난 주문이 있어도)
+    const doneId = (await orderByNo('9200000981')).id;
+    app.db.run('UPDATE orders SET paid_at = ? WHERE id = ?', new Date().toISOString(), doneId);
+    const ct = await call('GET', '/api/orders?tab=claim');
+    const openIdx = ct.orders.map((o, i) => (o.claim && !['CANCELED', 'RETURNED'].includes(o.status) ? i : -1)).filter((i) => i >= 0);
+    assert.ok(openIdx.length >= 4);
+    assert.equal(ct.openClaims, openIdx.length, '처리할 요청 수');
+    assert.deepEqual(openIdx, openIdx.map((_, i) => i), '처리할 요청이 앞에 모여 있음');
+    assert.ok(ct.orders.findIndex((o) => o.id === doneId) > openIdx.at(-1), '끝난 취소는 그 뒤');
+    // 다른 탭은 그대로 (전체 탭엔 openClaims 없음)
+    assert.equal((await call('GET', '/api/orders?tab=all')).openClaims, undefined);
 
     // 사유 + 반품배송비 누가 내는지 (목록·상세·알림)
     const why = async (o) => (await call('GET', `/api/orders/${o.id}`)).items[0].claim_summary;

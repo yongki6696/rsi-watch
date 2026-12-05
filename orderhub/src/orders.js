@@ -337,9 +337,13 @@ class OrderStore {
     const off = (Math.max(Number(page) || 1, 1) - 1) * lim;
     // 신규/발주완료 탭은 오래된 주문부터(처리 순서), 나머지는 최신순
     const order = tab === 'new' || tab === 'purchased' ? 'ASC' : 'DESC';
+    // 취소·반품 탭: 아직 처리 안 된 요청(취소·반품·교환 요청 중)을 맨 위에, 그 안에서도 최신순
+    const OPEN_CLAIM = "(o.claim IS NOT NULL AND o.status NOT IN ('CANCELED','RETURNED'))";
+    const first = tab === 'claim' ? `${OPEN_CLAIM} DESC, ` : '';
+    const openClaims = tab === 'claim' ? this.db.get(`SELECT COUNT(*) AS n FROM orders o WHERE ${whereSql} AND ${OPEN_CLAIM}`, ...params).n : undefined;
     const rows = this.db.all(
       `SELECT o.*, s.type AS store_type, s.name AS store_name FROM orders o JOIN stores s ON s.id = o.store_id
-       WHERE ${whereSql} ORDER BY COALESCE(o.paid_at, o.created_at) ${order}, o.id ${order} LIMIT ? OFFSET ?`,
+       WHERE ${whereSql} ORDER BY ${first}COALESCE(o.paid_at, o.created_at) ${order}, o.id ${order} LIMIT ? OFFSET ?`,
       ...params,
       lim,
       off
@@ -355,7 +359,7 @@ class OrderStore {
       for (const it of items) byOrder.get(it.order_id)?.push(it);
       for (const r of rows) r.items = byOrder.get(r.id) || [];
     }
-    return { total, page: Number(page) || 1, limit: lim, orders: rows };
+    return { total, page: Number(page) || 1, limit: lim, orders: rows, ...(openClaims !== undefined ? { openClaims } : {}) };
   }
 
   // 아직 확인하지 않은 신규주문 수 (메뉴·앱 아이콘 숫자)
