@@ -32,7 +32,7 @@ export class JobRunner {
       _canceled: false,
     };
     this.jobs.push(job);
-    if (this.jobs.length > 30) this.jobs.splice(0, this.jobs.length - 30);
+    this._trim();
     this.onChange(job);
 
     const ctl = {
@@ -59,6 +59,16 @@ export class JobRunner {
     return job;
   }
 
+  /** 오래된 작업은 30개까지만 남긴다. 기다리거나 진행 중인 작업은 지우지 않는다 (한 번에 여러 개를 올릴 때). */
+  _trim(max = 30) {
+    let extra = this.jobs.length - max;
+    if (extra <= 0) return;
+    this.jobs = this.jobs.filter((j) => {
+      if (extra > 0 && ['done', 'failed', 'canceled'].includes(j.state)) { extra--; return false; }
+      return true;
+    });
+  }
+
   _finish(job, state, message, err) {
     this._endWait(job, { action: 'cancel' }, true);
     job.state = state;
@@ -66,6 +76,7 @@ export class JobRunner {
     job.error = err ? { code: err.code || null, platform: err.platform || null } : null;
     job.step = '';
     job.finishedAt = Date.now();
+    this._trim();
     this.onChange(job);
   }
 
@@ -116,6 +127,11 @@ export class JobRunner {
 
   busyWith(itemId) {
     return this.jobs.some((j) => j.itemId === itemId && ['queued', 'running', 'waiting'].includes(j.state));
+  }
+
+  /** 기다리거나 진행 중인 작업이 하나라도 있는지 */
+  hasActive() {
+    return this.jobs.some((j) => ['queued', 'running', 'waiting'].includes(j.state));
   }
 
   /** 화면에 보낼 정보만 */

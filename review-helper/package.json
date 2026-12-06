@@ -1,6 +1,6 @@
 {
   "name": "review-helper",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "네이버·쿠팡에서 산 상품의 리뷰를 쉽게 남기도록 도와주는 개인용 웹앱 (별점·느낌은 직접 고르고, 나머지는 자동)",
   "type": "module",

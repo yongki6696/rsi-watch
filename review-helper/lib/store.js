@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   browserPath: '', // 비우면 크롬 → 엣지 순서로 찾음
   listUrls: { naver: '', coupang: '' }, // 직접 정한 목록 주소 (비우면 자동)
   scanMore: 2, // 목록에서 "더보기"를 몇 번까지 누를지
+  scanCoupang: false, // [작성할 리뷰 찾기]에서 쿠팡도 찾을지 (기본은 네이버만)
 });
 
 const ITEM_STATUSES = new Set(['pending', 'posting', 'manual', 'done', 'skipped', 'gone', 'error']);
@@ -131,6 +132,7 @@ export class Store {
     if ('autoSubmit' in patch) s.autoSubmit = Boolean(patch.autoSubmit);
     if ('preview' in patch && ['uncertain', 'always'].includes(patch.preview)) s.preview = patch.preview;
     if ('useAI' in patch) s.useAI = Boolean(patch.useAI);
+    if ('scanCoupang' in patch) s.scanCoupang = Boolean(patch.scanCoupang);
     if ('aiModel' in patch) {
       const m = norm(patch.aiModel);
       if (m && /^[a-z0-9][a-z0-9.\-]{2,60}$/.test(m)) s.aiModel = m;

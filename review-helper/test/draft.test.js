@@ -25,6 +25,15 @@ test('고른 것만 쓴다: 태그도 메모도 없으면 별점 문장만', () 
   assert.ok(d.text.length >= 20);
 });
 
+test('한 번에 여러 개를 올릴 때: 별점만 있어도 글이 여러 가지로 나온다', () => {
+  const texts = Array.from({ length: 12 }, (_, i) => buildDraft({ rating: 5, seed: 1000 + i * 7919 }).text);
+  assert.ok(new Set(texts).size >= 4, texts.join(' / '));
+  for (const t of texts) {
+    assert.ok(t.length >= 20, t);
+    for (const tag of TAGS) for (const line of tag.lines) assert.ok(!t.includes(line), `안 고른 태그 문장: ${line}`);
+  }
+});
+
 test('낮은 별점은 아쉬운 점부터, 좋은 점은 "그래도"로 잇는다', () => {
   const d = buildDraft({ rating: 2, tags: ['slow', 'design'], seed: 5 });
   const iBad = d.text.search(/(배송이 생각보다|배송이 조금 늦)/);

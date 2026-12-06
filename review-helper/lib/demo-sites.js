@@ -3,6 +3,7 @@
 //  - /naver/...  : 주문 목록의 [리뷰쓰기] → 새 창(팝업)으로 작성 화면, 별점 버튼에 aria-label, [더보기]
 //  - /coupang/...: 주문 목록의 [리뷰 작성하기] 링크 → 같은 탭 이동, 글자 없는 별 5개, 필수 설문, 한줄요약, 사진 1장씩
 //  - /odd/...    : 화면 위 작성창, 캔버스로 그린 별점 (자동으로 못 누름 → 직접 마무리 흐름 확인용)
+//  - /naver/plain: 리뷰 쓰기 버튼이 없는 화면 (못 찾았을 때 진단 문구 확인용)
 import http from 'node:http';
 
 const ITEMS = {
@@ -156,6 +157,16 @@ function oddOrders(state) {
   `.card{display:flex;gap:12px;align-items:center;background:#fff;padding:14px;border-radius:8px}.card div{flex:1}.act{border:1px solid #333;padding:8px 12px;border-radius:6px;cursor:pointer}.layer{position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center}.layer[hidden]{display:none}.box{background:#fff;padding:20px;border-radius:12px;width:420px}.box textarea{display:block;width:100%;height:120px;margin:10px 0;box-sizing:border-box}`);
 }
 
+// 리뷰 쓰기 버튼을 못 찾는 화면 (테스트용): '리뷰쓰기'는 누를 수 없는 글자로만 있고, 기간이 지난 상품과 '리뷰 관리' 링크가 있다.
+// 이런 화면에서는 오류 문구에 진단(어떤 화면에서 '리뷰' 글자를 왜 버튼으로 안 봤는지)이 붙어야 한다.
+function naverPlain() {
+  return page('구매내역 (체험용)', `<main><h1>구매내역</h1>
+    <p>최근 6개월 동안 구매한 상품이에요. 배송이 끝난 상품은 구매확정을 눌러 주세요.</p>
+    <div class="row"><b>무선 충전기 15W</b> <div class="label">리뷰쓰기</div></div>
+    <div class="row"><b>USB-C 케이블 1m</b> <span>리뷰작성 기간이 지났어요</span></div>
+    <p><a href="#">리뷰 관리</a></p></main>`, '.row{background:#fff;padding:12px;border-radius:8px;margin-bottom:8px}.label{color:#999}');
+}
+
 function loginPage(site) {
   return page('로그인 (체험용)', `<main><h1>로그인 (체험용 가짜 페이지)</h1><form method="post" action="/${site}/login"><p><input name="id" placeholder="아이디"></p><p><input type="password" name="pw" placeholder="비밀번호"></p><button>로그인</button></form></main>`);
 }
@@ -197,6 +208,7 @@ export function startDemoSites({ port = 0, requireLogin = {} } = {}) {
       return res.end();
     }
     if (p === '/naver/orders') return send(res, 200, naverOrders(state));
+    if (p === '/naver/plain') return send(res, 200, naverPlain());
     if (p === '/naver/review/write' && item('naver')) return send(res, 200, naverWrite(item('naver')));
     if (p === '/coupang/orders') return send(res, 200, coupangOrders(state));
     if (p === '/coupang/review/write' && item('coupang')) return send(res, 200, coupangWrite(item('coupang')));

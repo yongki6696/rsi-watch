@@ -6,8 +6,19 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { createApp } from '../lib/app.js';
+import { demoPlatforms } from '../lib/platforms.js';
+import { itemIdFor } from '../lib/store.js';
 
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'rh-app-'));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitIdle(app, ms = 10000) {
+  const end = Date.now() + ms;
+  while (app.jobs.hasActive()) {
+    if (Date.now() > end) throw new Error('작업이 끝나지 않았어요');
+    await sleep(50);
+  }
+}
 
 /** fetch는 Host 머리글을 못 바꿔서 http로 직접 보낸다. */
 function raw(app, { method = 'GET', path: p = '/', headers = {}, body } = {}) {
@@ -150,5 +161,84 @@ test('이 PC에서 접속하는 경우와 요청 검사', async (t) => {
     assert.equal(skip.json.item.status, 'skipped');
     const back = await raw(app, { method: 'PUT', path: `/api/items/${id}`, ...J({ status: 'done' }) });
     assert.equal(back.json.item.status, 'skipped', '화면에서는 skipped/pending만 바꿀 수 있다');
+  });
+});
+
+// 브라우저가 없는 경로를 줘서 작업은 바로 실패하게 하고(실제 사이트에 접속하지 않음), 고르는 규칙만 본다.
+test('한 번에 등록과 "쿠팡도 찾기" (브라우저 없이)', async (t) => {
+  const app = await createApp({
+    dataDir: tmpDir(),
+    port: 0,
+    host: '127.0.0.1',
+    browserPath: path.join(tmpDir(), 'no-such-chrome'),
+    platforms: demoPlatforms('http://127.0.0.1:9'),
+    batchGapMs: [0, 0],
+    log: () => {},
+  });
+  t.after(() => app.close());
+
+  await t.test('[작성할 리뷰 찾기]는 기본으로 네이버만, 설정을 켜면 쿠팡도 찾는다', async () => {
+    assert.equal(app.store.settings.scanCoupang, false);
+    const a = await raw(app, { method: 'POST', path: '/api/scan', ...J({ platform: 'all' }) });
+    assert.equal(a.status, 202);
+    assert.deepEqual(a.json.jobs.map((j) => j.platform), ['naver']);
+    const one = await raw(app, { method: 'POST', path: '/api/scan', ...J({ platform: 'coupang' }) });
+    assert.deepEqual(one.json.jobs.map((j) => j.platform), ['coupang'], '쿠팡만 콕 집어 찾는 건 된다');
+    await raw(app, { method: 'PUT', path: '/api/settings', ...J({ scanCoupang: true }) });
+    const b = await raw(app, { method: 'POST', path: '/api/scan', ...J({ platform: 'all' }) });
+    assert.deepEqual(b.json.jobs.map((j) => j.platform), ['naver', 'coupang']);
+    await waitIdle(app);
+  });
+
+  await t.test('올릴 수 없는 상품은 빼고, 하나도 없으면 아무것도 바꾸지 않는다', async () => {
+    app.store.applyScan('naver', ['a', 'b', 'c'].map((k) => ({ key: k, name: `상품 ${k}`, option: '', date: '', image: '', href: '', kind: '리뷰쓰기' })), 'http://127.0.0.1:9/naver/orders');
+    const [a, b, c] = ['a', 'b', 'c'].map((k) => itemIdFor('naver', k));
+    app.store.updateItem(c, { status: 'skipped' });
+    app.store.updateItem(b, { draft: { rating: 3, text: '리뷰 쓰기 창에서 직접 고쳐 쓴 글이에요.' } });
+
+    const none = await raw(app, {
+      method: 'POST',
+      path: '/api/batch-post',
+      ...J({ items: [{ id: a, rating: 0 }, { id: a, rating: 9 }, { id: c, rating: 5 }, { id: 'naver-zzz', rating: 5 }, { id: '../db', rating: 5 }] }),
+    });
+    assert.equal(none.status, 400);
+    assert.equal(app.store.getItem(a).draft.rating, 0, '거절하면 별점도 그대로');
+    const bad = await raw(app, { method: 'POST', path: '/api/batch-post', ...J({ items: 'all' }) });
+    assert.equal(bad.status, 400);
+
+    // 앞에 끝나지 않는 작업을 하나 두어, 한 번에 등록한 상품들이 차례를 기다리게 한다.
+    let release;
+    const holding = new Promise((r) => { release = r; });
+    app.jobs.add('scan', { title: '앞 작업' }, () => holding);
+
+    const ok = await raw(app, { method: 'POST', path: '/api/batch-post', ...J({ items: [{ id: a, rating: 5 }, { id: b, rating: 3 }, { id: c, rating: 5 }] }) });
+    assert.equal(ok.status, 202);
+    assert.deepEqual(ok.json.jobs.map((j) => j.itemId), [a, b]);
+    assert.equal(ok.json.skipped, 1);
+    assert.equal(app.store.getItem(a).draft.rating, 5);
+    const again = await raw(app, { method: 'POST', path: '/api/batch-post', ...J({ items: [{ id: a, rating: 5 }] }) });
+    assert.equal(again.status, 400, '이미 차례를 기다리는 상품은 또 넣지 않는다');
+    const edit = await raw(app, { method: 'PUT', path: `/api/items/${b}`, ...J({ draft: { text: '바꾸려는 글' } }) });
+    assert.equal(edit.status, 409, '차례를 기다리는 동안에는 글을 못 바꾼다');
+
+    release();
+    await waitIdle(app);
+    const ja = app.jobs.list().find((j) => j.id === ok.json.jobs[0].id);
+    const jb = app.jobs.list().find((j) => j.id === ok.json.jobs[1].id);
+    assert.equal(ja.state, 'failed');
+    assert.equal(ja.error.code, 'browser');
+    assert.equal(app.store.getItem(a).status, 'error');
+    const textA = app.store.getItem(a).draft.text;
+    assert.ok(textA.length >= 20, '별점에 맞춰 글을 만들어 둔다');
+    assert.equal(jb.state, 'canceled', '브라우저를 못 열면 남은 상품은 멈춘다');
+    assert.match(jb.message, /멈췄어요/);
+    assert.equal(app.store.getItem(b).status, 'pending');
+    assert.equal(app.store.getItem(b).draft.text, '리뷰 쓰기 창에서 직접 고쳐 쓴 글이에요.', '써 둔 글은 그대로 둔다');
+  });
+
+  await t.test('남은 등록 모두 취소', async () => {
+    const r = await raw(app, { method: 'POST', path: '/api/jobs/cancel-posts', headers: { 'x-rh': '1' } });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.canceled, 0);
   });
 });

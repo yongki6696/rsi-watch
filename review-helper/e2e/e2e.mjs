@@ -26,7 +26,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'rh-e2e-'));
 const T = { timeout: 180000, skip: SKIP };
 
-async function setup({ requireLogin, platforms } = {}) {
+async function setup({ requireLogin, platforms, appOpts = {} } = {}) {
   const demo = await startDemoSites({ requireLogin });
   const app = await createApp({
     dataDir: tmp(),
@@ -36,7 +36,9 @@ async function setup({ requireLogin, platforms } = {}) {
     browserArgs: ARGS,
     demoSites: demo,
     platforms: platforms ? platforms(demo.url) : undefined,
+    batchGapMs: [100, 300],
     log: () => {},
+    ...appOpts,
   });
   const api = async (method, p, body, type) => {
     const headers = { 'x-rh': '1' };
@@ -78,6 +80,17 @@ async function scan(api, platform, mode = 'auto') {
 }
 
 const itemNamed = async (api, re) => (await api('GET', '/api/state')).items.find((i) => re.test(i.name));
+
+/** 브라우저의 탭 목록 (자동 조작 연결이 끊겨 있어도 볼 수 있다) */
+const tabs = async (app, part = '') => (await app.browser.listTabs()).filter((p) => p.url.includes(part));
+
+async function waitFor(fn, ms = 10000) {
+  const end = Date.now() + ms;
+  while (!(await fn())) {
+    if (Date.now() > end) throw new Error('기다리던 상태가 되지 않았어요');
+    await sleep(100);
+  }
+}
 
 /** 진짜 JPEG를 만들고, 위치 정보처럼 보이는 EXIF 조각을 끼워 넣는다. */
 async function makeJpeg(app, label) {
@@ -134,10 +147,11 @@ test('로그인이 필요하면 알려 주고, 로그인한 뒤에는 찾는다'
   assert.deepEqual(job.error, { code: 'need_login', platform: 'coupang' });
   assert.match(job.message, /로그인/);
 
-  await env.api('POST', '/api/login', { platform: 'coupang' });
-  const ctx = env.app.browser.context;
+  const login = await env.api('POST', '/api/login', { platform: 'coupang' });
+  assert.match(login.message, /로그인/, '화면에 띄울 안내 문구를 돌려준다');
   await sleep(500);
-  assert.ok(ctx.pages().some((p) => p.url().includes('/coupang/login')), '로그인 창이 새 탭으로 열려야');
+  assert.equal((await tabs(env.app, '/coupang/login')).length, 1, '로그인 창이 새 탭으로 열려야');
+  assert.equal(env.app.browser.connected, false, '사용자가 로그인하는 동안에는 자동 조작 연결을 붙여 두지 않는다');
 
   env.demo.setLoggedIn('coupang', true);
   const [ok] = await scan(env.api, 'coupang');
@@ -177,7 +191,7 @@ test('네이버: 새 창(팝업) 작성 화면에 별점·글·사진 2장을 �
   assert.equal(after.status, 'done');
   assert.equal(after.how, 'auto');
   assert.equal(st.historyCount, 1);
-  assert.equal(env.app.browser.context.pages().filter((p) => p.url().includes('/review/write')).length, 0, '작성 창은 닫혀야');
+  assert.equal((await tabs(env.app, '/review/write')).length, 0, '작성 창은 닫혀야');
 
   await scan(env.api, 'naver');
   const st2 = await env.api('GET', '/api/state');
@@ -269,7 +283,7 @@ test('등록 전 확인에서 취소하면 올리지 않고, 자동 등록을 �
   assert.equal(canceled.state, 'canceled');
   assert.equal(env.demo.state.received.length, 0);
   assert.equal((await env.api('GET', '/api/state')).items.find((i) => i.id === item.id).status, 'pending');
-  assert.equal(env.app.browser.context.pages().filter((p) => p.url().includes('/review/write')).length, 0, '취소하면 작성 창도 닫아야');
+  assert.equal((await tabs(env.app, '/review/write')).length, 0, '취소하면 작성 창도 닫아야');
 
   await env.api('PUT', '/api/settings', { preview: 'uncertain', autoSubmit: false });
   const second = await env.api('POST', `/api/items/${item.id}/post`, { rating: 4, text, summary: '' });
@@ -297,6 +311,7 @@ test('화면: 리뷰 쓰기 창에서 별점·느낌을 고르고 사진을 올�
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await env.api('PUT', '/api/settings', { scanCoupang: true });
   await page.goto(env.app.url);
   await page.locator('#btnScan').click();
   await page.waitForFunction(() => document.querySelectorAll('.item').length === 5, null, { timeout: 90000 });
@@ -340,9 +355,7 @@ test('화면: 리뷰 쓰기 창에서 별점·느낌을 고르고 사진을 올�
   assert.deepEqual(errors, []);
 
   if (process.env.RH_SHOTS) {
-    await page.locator('.tabs [data-filter="todo"]').click();
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await page.screenshot({ path: path.join(ROOT, 'docs', 'list.png') });
+    // 목록 사진(list.png)은 '한 번에 등록' 화면 테스트에서 찍는다.
     const phone = await ui.newPage({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
     await phone.goto(env.app.url);
     await phone.locator('.item').first().waitFor();
@@ -353,4 +366,127 @@ test('화면: 리뷰 쓰기 창에서 별점·느낌을 고르고 사진을 올�
     await phone.waitForTimeout(300);
     await phone.screenshot({ path: path.join(ROOT, 'docs', 'phone.png') });
   }
+});
+
+test('목록을 못 찾으면, 무엇을 봤는지 진단 문구를 붙여 알려 준다', T, async (t) => {
+  const env = await setup({ platforms: (base) => demoPlatforms(base, { naverCandidates: [`${base}/naver/plain`] }) });
+  t.after(env.close);
+  const [job] = await scan(env.api, 'naver');
+  assert.equal(job.state, 'failed');
+  assert.deepEqual(job.error, { code: 'list_not_found', platform: 'naver' });
+  assert.match(job.message, /진단: 127\.0\.0\.1:\d+\/naver\/plain "구매내역/);
+  assert.match(job.message, /'리뷰' 3곳/);
+  assert.match(job.message, /리뷰쓰기\[버튼 아님\]/);
+  assert.match(job.message, /리뷰작성 기간이 지났어요\[다른 버튼\]/);
+  assert.match(job.message, /리뷰 관리\[다른 글\]/);
+});
+
+test('한 번에 등록: 별점만 골라 네이버 상품 여러 개를 차례로 올리고, 끝나면 연결을 끊는다', T, async (t) => {
+  const env = await setup({ appOpts: { idleDetachMs: 300 } });
+  t.after(env.close);
+  await scan(env.api, 'naver');
+  const items = (await env.api('GET', '/api/state')).items.filter((i) => i.status === 'pending');
+  assert.equal(items.length, 3);
+  // 고구마는 리뷰 쓰기 창에서 같은 별점(4점)으로 글을 써 뒀다 → 그 글을 그대로 쓴다
+  const sweet = items.find((i) => /고구마/.test(i.name));
+  const mine = '한입 크기라 아이 간식으로 좋아요. 잘 먹었어요.';
+  await env.api('PUT', `/api/items/${sweet.id}`, { draft: { rating: 4, text: mine } });
+
+  const { jobs, skipped } = await env.api('POST', '/api/batch-post', { items: items.map((i) => ({ id: i.id, rating: i.id === sweet.id ? 4 : 5 })) });
+  assert.equal(jobs.length, 3);
+  assert.equal(skipped, 0);
+  for (const j of jobs) {
+    const done = await finish(env.api, j.id); // 확인 단계가 오면 실패한다 (한 번에 등록은 기다리지 않아야)
+    assert.equal(done.state, 'done', done.message);
+  }
+
+  const got = env.demo.state.received;
+  assert.equal(got.length, 3);
+  const n1 = got.find((r) => r.item === 'n1');
+  assert.equal(n1.rating, 4);
+  assert.equal(n1.content, mine, '써 둔 글은 그대로 올린다');
+  const others = got.filter((r) => r.item !== 'n1');
+  assert.deepEqual(others.map((r) => r.item).sort(), ['n2', 'n4'], '[더보기] 뒤에 있던 상품도 올린다');
+  for (const r of others) {
+    assert.equal(r.rating, 5);
+    assert.ok(r.content.length >= 20, r.content);
+  }
+  const st = await env.api('GET', '/api/state');
+  assert.ok(st.items.every((i) => i.status === 'done'));
+  assert.equal(st.items.find((i) => i.id === sweet.id).draft.text, mine);
+  assert.ok(st.items.filter((i) => i.id !== sweet.id).every((i) => i.draft.rating === 5 && i.draft.text.length >= 20), '만든 글은 기록해 둔다');
+
+  // 목록 탭을 다시 쓰고(상품마다 새 탭을 열지 않음), 작성 창은 닫는다
+  assert.equal((await tabs(env.app, '/naver/orders')).length, 1);
+  assert.equal((await tabs(env.app, '/review/write')).length, 0);
+  // 다 끝나면 잠시 뒤 자동 조작 연결을 끊는다 (크롬 창은 그대로)
+  await waitFor(() => !env.app.browser.connected, 5000);
+  assert.ok((await tabs(env.app)).length >= 1);
+  assert.equal(env.app.browser.status().running, true);
+});
+
+test('한 번에 등록: 사이트가 묻는 필수 질문이 있으면 대신 답하지 않고 남겨 둔 채 다음 상품으로 넘어간다', T, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  await scan(env.api, 'coupang');
+  const items = (await env.api('GET', '/api/state')).items;
+  assert.equal(items.length, 2);
+  const { jobs } = await env.api('POST', '/api/batch-post', { items: items.map((i) => ({ id: i.id, rating: 5 })) });
+  for (const j of jobs) {
+    const done = await finish(env.api, j.id);
+    assert.equal(done.state, 'failed');
+    assert.equal(done.error.code, 'needs_user');
+    assert.match(done.message, /필수 질문\("(맛은|두께는) 어떤가요\?"\)/);
+  }
+  assert.equal(env.demo.state.received.length, 0);
+  for (const it of (await env.api('GET', '/api/state')).items) {
+    assert.equal(it.status, 'error');
+    assert.match(it.error, /\[다시 하기\]/);
+  }
+});
+
+test('화면: 한 번에 등록 창에서 별점을 바꾸고 고른 상품만 올린다', T, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const ui = await chromium.launch({ executablePath: BROWSER, args: ['--no-sandbox'] });
+  t.after(() => ui.close());
+  const scale = process.env.RH_SHOTS ? 2 : 1;
+  const page = await ui.newPage({ viewport: { width: 1000, height: 860 }, deviceScaleFactor: scale });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('dialog', (d) => d.accept().catch(() => {}));
+  await page.goto(env.app.url);
+  assert.equal(await page.locator('[data-login="coupang"]').isVisible(), false, '쿠팡을 안 쓰면 쿠팡 버튼은 숨긴다');
+  assert.equal(await page.locator('[data-login="naver"]').isVisible(), true);
+
+  await page.locator('#btnScan').click();
+  await page.waitForFunction(() => document.querySelectorAll('.item').length === 3, null, { timeout: 90000 });
+  await page.waitForFunction(() => !document.querySelector('#btnScan').disabled);
+  assert.equal(await page.locator('#btnBatch').textContent(), '한 번에 등록 (3개)');
+  if (process.env.RH_SHOTS) {
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForTimeout(400); // 버튼 색이 바뀌는 효과가 끝난 뒤에 찍는다
+    await page.screenshot({ path: path.join(ROOT, 'docs', 'list.png') });
+  }
+
+  await page.locator('#btnBatch').click();
+  await page.locator('#batch[open]').waitFor();
+  assert.equal(await page.locator('#batchList .batch-row').count(), 3);
+  assert.equal(await page.locator('#batchList .mini-stars button.on').count(), 15, '처음에는 모두 5점');
+  assert.equal(await page.locator('#batchGo').textContent(), '3개 등록하기');
+  await page.locator('.batch-row', { hasText: '이어폰' }).locator('[data-star="4"]').click();
+  assert.equal(await page.locator('.batch-row', { hasText: '이어폰' }).locator('.mini-stars button.on').count(), 4);
+  await page.locator('.batch-row', { hasText: '텀블러' }).locator('input[type="checkbox"]').click();
+  assert.equal(await page.locator('#batchGo').textContent(), '2개 등록하기');
+  assert.equal(await page.locator('#batchAll').evaluate((el) => el.indeterminate), true);
+  if (process.env.RH_SHOTS) await page.locator('#batch .sheet-inner').screenshot({ path: path.join(ROOT, 'docs', 'batch.png') });
+
+  await page.locator('#batchGo').click();
+  await page.locator('#batch').waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.querySelector('#cntDone').textContent === '2', null, { timeout: 90000 });
+  const got = env.demo.state.received.map((r) => [r.item, r.rating]).sort();
+  assert.deepEqual(got, [['n1', 5], ['n2', 4]]);
+  assert.equal(await page.locator('#btnBatch').textContent(), '한 번에 등록 (1개)', '뺀 상품은 남아 있다');
+  assert.deepEqual(errors, []);
 });

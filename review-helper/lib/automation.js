@@ -10,6 +10,8 @@ const ERROR_TEXT = /(선택해\s*주세요|입력해\s*주세요|필수|최소\s
 
 export const needLogin = (platform) => new AppError('need_login', `${platform.label} 로그인이 필요해요. [${platform.label} 로그인]을 누르고 PC에 뜬 브라우저 창에서 로그인한 뒤 다시 시도해 주세요.`, { platform: platform.id });
 const canceled = (resp) => new AppError('canceled', resp && resp.action === 'timeout' ? '응답이 없어서 취소했어요.' : '취소했어요.');
+// 한 번에 등록할 때(사용자가 지켜보지 않을 수 있음): 확인이 필요한 상품은 기다리지 않고 남겨 두고 다음으로 넘어간다.
+const needsUser = (reason) => new AppError('needs_user', `${reason} 이 상품은 [다시 하기]를 눌러 따로 올려 주세요.`);
 
 // ------------------------------------------------------------------ 공통 도우미
 export async function callAgent(frame, name, ...args) {
@@ -42,7 +44,7 @@ export async function gotoPage(page, url, platform) {
   const status = resp ? resp.status() : 0;
   const title = await page.title().catch(() => '');
   if (status === 429 || /access denied|request blocked|비정상적인\s*접근|접근이\s*제한/i.test(title)) {
-    throw new AppError('blocked', `${platform.label}이(가) 자동 접속으로 보고 막았어요. 잠시 뒤에 다시 시도하거나, PC 브라우저 창에서 직접 목록을 연 뒤 [지금 화면에서 찾기]를 눌러 주세요.`);
+    throw new AppError('blocked', platform.blockedHelp || `${platform.label}이(가) 자동 접속으로 보고 막았어요. 잠시 뒤에 다시 시도하거나, PC 브라우저 창에서 직접 목록을 연 뒤 [지금 화면에서 찾기]를 눌러 주세요.`);
   }
   if (platform.isLoginUrl(page.url())) throw needLogin(platform);
   return status;
@@ -71,6 +73,7 @@ async function scanFrames(page) {
   let emptyHint = false;
   let loginHint = false;
   let hasMore = false;
+  const diag = { total: 0, samples: [] };
   for (const frame of page.frames()) {
     const r = await safeAgent(frame, 'scanTargets');
     if (!r) continue;
@@ -78,8 +81,38 @@ async function scanFrames(page) {
     emptyHint = emptyHint || r.emptyHint;
     loginHint = loginHint || r.loginHint;
     hasMore = hasMore || r.hasMore;
+    if (r.diag) {
+      diag.total += r.diag.total;
+      for (const s of r.diag.samples) if (diag.samples.length < 6) diag.samples.push(s);
+    }
   }
-  return { targets, emptyHint, loginHint, hasMore };
+  const title = await page.title().catch(() => '');
+  return { targets, emptyHint, loginHint, hasMore, diag, title };
+}
+
+// 원인 찾기용 진단 문구: 어떤 화면을 봤고, 그 화면의 '리뷰' 글자를 왜 버튼으로 보지 않았는지.
+// 사용자가 이 문구를 캡처해서 보내 주면 실제 사이트에 맞게 고칠 수 있다.
+const WHY = { ok: '찾음', noclick: '버튼 아님', hidden: '안 보임', exclude: '다른 버튼', long: '긴 글', other: '다른 글' };
+const shortUrl = (u) => {
+  try { const x = new URL(u); return (x.host + x.pathname).replace(/\/$/, '').slice(0, 48); } catch { return String(u || '').slice(0, 48); }
+};
+export function diagText(tried) {
+  const parts = tried.slice(-3).map((t) => {
+    const where = `${shortUrl(t.url)}${t.title ? ` "${norm(t.title).slice(0, 14)}"` : ''}`;
+    if (t.failed) return `${where} 못 엶`;
+    const d = t.diag || { total: 0, samples: [] };
+    if (!d.total) return `${where} '리뷰' 글자 없음`;
+    return `${where} '리뷰' ${d.total}곳: ${d.samples.slice(0, 4).map((s) => `${s.t}[${WHY[s.why] || s.why}]`).join(', ')}`;
+  });
+  return parts.length ? ` (진단: ${parts.join(' / ')})` : '';
+}
+
+/** 늦게 그려지는 화면을 위해: 아래로 내렸다가 올리고 잠시 기다린다. */
+async function nudge(page) {
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight)).catch(() => {});
+  await sleep(1500);
+  await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
+  await sleep(600);
 }
 
 async function clickMore(page) {
@@ -108,42 +141,57 @@ async function scanWithMore(page, more) {
  * @returns {Promise<{targets:object[], emptyHint:boolean, listUrl:string}>}
  */
 export async function scanPlatform({ browser, platform, settings, learned, mode = 'auto', step = () => {} }) {
-  const page = await browser.workPage();
+  const ctx = await browser.ensure();
   browser.dialogs.auto = true;
   try {
     if (mode === 'current') {
-      const ctx = await browser.ensure();
       const pages = ctx.pages().filter((p) => !p.isClosed() && platform.owns(p.url()));
       if (!pages.length) {
         throw new AppError('list_not_found', `PC 브라우저 창에 ${platform.label} 화면이 열려 있지 않아요. 리뷰 쓰기 버튼이 보이는 화면을 연 뒤 다시 눌러 주세요.`);
       }
       let best = null;
+      const tried = [];
       for (const p of pages) {
         step(`${platform.label} 화면에서 리뷰 쓰기 버튼 찾는 중`);
-        const r = await scanWithMore(p, 0);
+        let r = await scanWithMore(p, 0);
+        if (!r.targets.length && !r.emptyHint) {
+          await nudge(p);
+          r = await scanWithMore(p, 0);
+        }
+        tried.push({ url: p.url(), title: r.title, diag: r.diag });
         if (!best || r.targets.length > best.targets.length) best = { ...r, page: p };
       }
       if (!best.targets.length && !best.emptyHint) {
-        throw new AppError('list_not_found', `지금 열린 ${platform.label} 화면에서 리뷰 쓰기 버튼을 찾지 못했어요.`);
+        throw new AppError('list_not_found', `지금 열린 ${platform.label} 화면에서 리뷰 쓰기 버튼을 찾지 못했어요. 리뷰 쓰기 버튼이 보이는 화면을 연 뒤 다시 눌러 주세요.${diagText(tried)}`);
       }
+      await browser.useAsWork(best.page);
       return { targets: best.targets, emptyHint: best.emptyHint, listUrl: stripHash(best.page.url()) };
     }
 
+    const page = await browser.workPage();
     const urls = [...new Set([settings.listUrls && settings.listUrls[platform.id], learned, ...platform.candidates].filter(Boolean))];
+    const tried = [];
     for (const url of urls) {
       step(`${platform.label} 목록 여는 중`);
       try {
         await gotoPage(page, url, platform);
       } catch (e) {
         if (e.code === 'need_login' || e.code === 'blocked') throw e;
+        tried.push({ url, failed: true });
         continue;
       }
       step(`${platform.label} 리뷰 쓰기 버튼 찾는 중`);
-      const r = await scanWithMore(page, settings.scanMore ?? 2);
+      let r = await scanWithMore(page, settings.scanMore ?? 2);
+      if (!r.targets.length && !r.emptyHint && !r.loginHint) {
+        // 늦게 그려지는 화면일 수 있어서 한 번 더 본다.
+        await nudge(page);
+        r = await scanWithMore(page, settings.scanMore ?? 2);
+      }
       if (!r.targets.length && r.loginHint) throw needLogin(platform);
       if (r.targets.length || r.emptyHint) return { targets: r.targets, emptyHint: r.emptyHint, listUrl: stripHash(page.url()) };
+      tried.push({ url: page.url(), title: r.title, diag: r.diag });
     }
-    throw new AppError('list_not_found', `${platform.label}에서 리뷰 쓰기 버튼이 있는 목록을 자동으로 찾지 못했어요. PC 브라우저 창에서 리뷰 쓰기 버튼이 보이는 화면(주문 목록이나 '작성 가능한 리뷰')을 연 뒤 [지금 화면에서 찾기]를 눌러 주세요.`);
+    throw new AppError('list_not_found', `${platform.label}에서 리뷰 쓰기 버튼이 있는 목록을 자동으로 찾지 못했어요. PC 브라우저 창에서 리뷰 쓰기 버튼이 보이는 화면(주문 목록이나 '작성 가능한 리뷰')을 연 뒤 [지금 화면에서 찾기]를 눌러 주세요.${diagText(tried)}`);
   } finally {
     browser.dialogs.auto = false;
   }
@@ -414,7 +462,7 @@ async function finishManually({ ctl, browser, platform, page, form, reason }) {
   browser.dialogs.auto = false;
   const shot = form ? await snapForm(form, ctl) : null;
   if (page && !page.isClosed()) {
-    browser.lastShown = page;
+    browser.markShown(page);
     await page.bringToFront().catch(() => {});
   }
   const baseline = form ? ((await safeAgent(form.frame, 'outcomeSnapshot')) || { success: [], errors: [] }) : null;
@@ -446,14 +494,18 @@ async function finishManually({ ctl, browser, platform, page, form, reason }) {
  * @param {object} p.item      store의 항목 (listUrl, key, name, kind, href)
  * @param {{rating:number, text:string, summary:string, photos:string[]}} p.review
  * @param {object} p.settings
- * @param {object} p.ctl       jobs.js 의 제어 객체 (step, wait, endWait, saveShot)
+ * @param {object} p.ctl       jobs.js 의 제어 객체 (step, wait, endWait, saveShot, canceled)
+ * @param {boolean} [p.unattended] 한 번에 등록: 사용자 확인이 필요하면 기다리지 않고 'needs_user'로 끝낸다
+ *                                 (필수가 아닌 추가 질문은 비워 둔다. "등록 전 확인: 항상"이면 그때는 기다린다)
  */
-export async function postReview({ browser, platform, item, review, settings, ctl }) {
+export async function postReview({ browser, platform, item, review, settings, ctl, unattended = false }) {
   const ctx = await browser.ensure();
-  const listPage = await browser.workPage();
+  let listPage = await browser.workPage();
   const pagesBefore = new Set(ctx.pages());
+  const stopIfCanceled = () => { if (ctl.canceled) throw canceled(); };
   browser.dialogs.auto = true;
   try {
+    stopIfCanceled();
     ctl.step('리뷰 쓰는 화면 여는 중');
     let formPage;
     if (item.href) {
@@ -461,8 +513,17 @@ export async function postReview({ browser, platform, item, review, settings, ct
       formPage = listPage;
     } else {
       if (!item.listUrl) throw new AppError('item_gone', '이 상품을 찾은 목록 주소가 없어요. [작성할 리뷰 찾기]를 다시 눌러 주세요.');
-      await gotoPage(listPage, item.listUrl, platform);
-      let frame = await markTargetAnyFrame(listPage, item);
+      // 목록이 이미 열려 있는 탭이 있으면 새로 불러오지 않고 그대로 쓴다 (여러 개를 이어서 올릴 때 빠르고, 사이트에 덜 부담).
+      let frame = null;
+      const open = ctx.pages().find((p) => !p.isClosed() && stripHash(p.url()) === item.listUrl);
+      if (open) {
+        frame = await markTargetAnyFrame(open, item);
+        if (frame) { listPage = open; await browser.useAsWork(open); }
+      }
+      if (!frame) {
+        await gotoPage(listPage, item.listUrl, platform);
+        frame = await markTargetAnyFrame(listPage, item);
+      }
       for (let i = 0; !frame && i < (settings.scanMore || 0); i++) {
         if (!(await clickMore(listPage))) break;
         frame = await markTargetAnyFrame(listPage, item);
@@ -475,19 +536,27 @@ export async function postReview({ browser, platform, item, review, settings, ct
     ctl.step('리뷰 작성 칸 찾는 중');
     let form = await waitForForm(formPage, 20000);
     if (!form) {
+      if (unattended) throw needsUser('리뷰 작성 칸을 찾지 못했어요.');
       return await finishManually({ ctl, browser, platform, page: formPage, form: null, reason: '리뷰 작성 칸을 찾지 못했어요. PC 브라우저 창에서 직접 작성하고 등록해 주세요.' });
     }
 
     const problems = [];
     const unsure = [];
 
+    stopIfCanceled();
     ctl.step(`별점 ${review.rating}점 누르는 중`);
     const st = await setStars(form, review.rating);
     if (!st.ok) problems.push('별점');
     else if (!st.verified) unsure.push(`별점 ${review.rating}점이 제대로 눌렸는지 확인하지 못했어요.`);
     form = (await reanalyze(form)) || form;
 
-    const open = (form.info.questions || []).filter((q) => !q.selected);
+    let open = (form.info.questions || []).filter((q) => !q.selected);
+    if (unattended && open.length) {
+      // 사이트가 묻는 질문(사이즈·맛 등)은 사용자만 답할 수 있다: 필수면 남겨 두고, 필수가 아니면 비워 둔다.
+      const req = open.find((q) => q.required);
+      if (req) throw needsUser(`사이트에서 묻는 필수 질문("${req.text}")이 있어요.`);
+      open = [];
+    }
     if (open.length) {
       ctl.step('추가 질문에 답을 기다리는 중');
       const resp = await ctl.wait('questions', { questions: open }, 15 * 60e3);
@@ -525,13 +594,19 @@ export async function postReview({ browser, platform, item, review, settings, ct
     form = (await reanalyze(form)) || form;
     const manualCtx = { ctl, browser, platform, page: form.frame.page(), form };
     if (problems.length) {
+      if (unattended) throw needsUser(`자동으로 못 한 부분이 있어요: ${problems.join(', ')}.`);
       return await finishManually({ ...manualCtx, reason: `자동으로 못 한 부분이 있어요: ${problems.join(', ')}. PC 브라우저 창에서 마저 채우고 등록해 주세요.` });
     }
     if (!settings.autoSubmit) {
+      // 사용자가 직접 등록 버튼을 누르겠다고 정한 경우라 한 번에 등록할 때도 기다린다.
       return await finishManually({ ...manualCtx, reason: '내용을 모두 넣었어요. PC 브라우저 창에서 확인하고 등록 버튼을 눌러 주세요. (설정에서 "자동 등록"을 켜면 이 단계 없이 바로 올려요)' });
     }
     if (!form.info.submit) {
+      if (unattended) throw needsUser('등록 버튼을 찾지 못했어요.');
       return await finishManually({ ...manualCtx, reason: '등록 버튼을 찾지 못했어요. PC 브라우저 창에서 직접 눌러 주세요.' });
+    }
+    if (unsure.length && unattended && settings.preview !== 'always') {
+      throw needsUser(`등록 전에 확인이 필요해요: ${unsure[0]}`);
     }
     if (unsure.length || settings.preview === 'always') {
       const shot = await snapForm(form, ctl);
@@ -544,14 +619,17 @@ export async function postReview({ browser, platform, item, review, settings, ct
       form = (await reanalyze(form)) || form;
     }
 
+    stopIfCanceled();
     ctl.step('등록하는 중');
     const outcome = await submitAndWatch({ form, browser, platform });
     if (outcome.ok && outcome.sure) return { how: 'auto', message: outcome.message };
     if (outcome.ok) {
       ctl.step('등록됐는지 목록에서 확인하는 중');
       if (!(await stillListed(browser, platform, item))) return { how: 'auto', message: outcome.message };
+      if (unattended) throw needsUser('등록 버튼은 눌렀지만 목록에 아직 리뷰 쓰기 버튼이 보여요. 등록됐는지 PC 브라우저 창에서 확인해 주세요.');
       return await finishManually({ ctl, browser, platform, page: await browser.workPage(), form: null, reason: '등록 버튼은 눌렀지만 목록에 아직 리뷰 쓰기 버튼이 보여요. PC 브라우저 창에서 확인해 주세요. 등록됐다면 [완료했어요]를 눌러 주세요.' });
     }
+    if (unattended) throw needsUser(`등록이 끝나지 않았어요${outcome.message ? ` ("${outcome.message}")` : ''}.`);
     const still = await reanalyze(form).catch(() => null);
     return await finishManually({
       ...manualCtx,
@@ -560,11 +638,13 @@ export async function postReview({ browser, platform, item, review, settings, ct
     });
   } finally {
     browser.dialogs.auto = false;
-    // 이번 작업 중에 열렸다가 남은 창(팝업)은 정리한다. 작업용 탭은 그대로 둔다.
+    // 이번 작업 중에 열렸다가 남은 창(작성 팝업 등)은 정리한다. 작업용 탭과 사용자가 직접 연 탭은 그대로 둔다.
     for (const p of ctx.pages()) {
-      if (!pagesBefore.has(p) && p !== browser.work && !browser.keep.has(p) && !p.isClosed()) await p.close().catch(() => {});
+      if (pagesBefore.has(p) || p === browser.work || p.isClosed()) continue;
+      const opener = await p.opener().catch(() => null);
+      if (opener) await p.close().catch(() => {});
     }
-    browser.lastShown = null;
+    browser.markShown(null);
   }
 }
 

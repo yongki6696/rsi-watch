@@ -158,6 +158,33 @@ main { max-width: 760px; margin: 0 auto; padding: 14px 14px 80px; }
 .count { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 99px; background: var(--soft); font-size: 12px; text-align: center; }
 .list { display: flex; flex-direction: column; gap: 10px; }
 .empty { text-align: center; color: var(--muted); padding: 40px 12px; }
+.no-coupang .cp-only { display: none !important; }
+
+/* ---------- 한 번에 등록 ---------- */
+.batch-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 12px; margin: 0 0 10px; border-radius: 12px; background: var(--primary-soft);
+}
+.batch-bar .grow { color: var(--primary); font-size: 14px; min-width: 180px; }
+.jobs-head { display: flex; align-items: center; gap: 8px; padding: 0 2px; }
+.batch-all { border-bottom: 1px solid var(--line); }
+.batch-all input, .batch-row input[type="checkbox"] { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--primary); }
+.batch-list { list-style: none; padding: 0; margin: 8px 0 12px; display: flex; flex-direction: column; gap: 8px; }
+.batch-row {
+  display: grid; grid-template-columns: auto 48px 1fr; gap: 10px; align-items: center;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px;
+}
+.batch-row.off { opacity: .55; }
+.batch-row .thumb-wrap { width: 48px; height: 48px; border-radius: 8px; }
+.batch-row .item-name { font-size: 14px; }
+.mini-stars { display: flex; margin: 2px 0 0 -3px; }
+.mini-stars button {
+  width: 34px; height: 34px; padding: 0; border: 0; background: none; cursor: pointer;
+  font-size: 26px; line-height: 1; color: var(--line);
+}
+.mini-stars button.on { color: var(--star); }
+.batch-hint { font-size: 12px; color: var(--muted); }
+.batch-hint.err { color: var(--bad); }
 
 .item {
   display: grid; grid-template-columns: 64px 1fr auto; gap: 12px; align-items: center;

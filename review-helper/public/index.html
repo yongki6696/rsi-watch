@@ -33,21 +33,21 @@
     <button type="button" id="btnScan" class="btn primary big">작성할 리뷰 찾기</button>
     <div class="hero-row">
       <button type="button" class="btn small" data-login="naver">네이버 로그인</button>
-      <button type="button" class="btn small" data-login="coupang">쿠팡 로그인</button>
+      <button type="button" class="btn small cp-only" data-login="coupang">쿠팡 로그인</button>
       <button type="button" id="btnShow" class="btn small ghost">PC 브라우저 보기</button>
     </div>
     <p id="scanInfo" class="muted small"></p>
     <details class="help">
       <summary>처음이세요? / 목록을 못 찾을 때</summary>
       <ol>
-        <li>[네이버 로그인]·[쿠팡 로그인]을 누르면 PC에 브라우저 창이 떠요. 그 창에서 직접 로그인해 주세요. (이 프로그램은 아이디·비밀번호를 받지 않아요.)</li>
+        <li>[네이버 로그인]을 누르면 PC에 브라우저 창이 떠요. 그 창에서 직접 로그인해 주세요. (이 프로그램은 아이디·비밀번호를 받지 않아요.)</li>
         <li>[작성할 리뷰 찾기]를 누르면 구매확정된 상품 중 리뷰를 쓸 수 있는 것들을 가져와요.</li>
-        <li>상품마다 [리뷰 쓰기]를 눌러 별점과 느낌을 고르면 글을 만들어 주고, 등록까지 대신 해요.</li>
+        <li>[한 번에 등록]을 누르면 별점만 확인하고 전부 차례로 올려요. 하나씩 고쳐 쓰고 싶으면 상품마다 [리뷰 쓰기]를 누르면 돼요.</li>
       </ol>
-      <p>자동으로 목록을 못 찾으면, PC 브라우저 창에서 리뷰 쓰기 버튼이 보이는 화면(주문 목록이나 '작성 가능한 리뷰')을 직접 연 뒤 아래 버튼을 눌러 주세요.</p>
+      <p>자동으로 목록을 못 찾으면, PC 브라우저 창에서 리뷰 쓰기 버튼이 보이는 화면(주문 목록이나 '작성 가능한 리뷰')을 직접 연 뒤 아래 버튼을 눌러 주세요. 그래도 안 되면 나온 안내(진단) 문구를 캡처해서 보내 주세요.</p>
       <div class="hero-row">
         <button type="button" class="btn small" data-current="naver">네이버: 지금 화면에서 찾기</button>
-        <button type="button" class="btn small" data-current="coupang">쿠팡: 지금 화면에서 찾기</button>
+        <button type="button" class="btn small cp-only" data-current="coupang">쿠팡: 지금 화면에서 찾기</button>
       </div>
     </details>
   </section>
@@ -59,6 +59,10 @@
     <button type="button" role="tab" data-filter="done" aria-selected="false">완료 <span class="count" id="cntDone">0</span></button>
     <button type="button" role="tab" data-filter="other" aria-selected="false">건너뜀 <span class="count" id="cntOther">0</span></button>
   </nav>
+  <div id="batchBar" class="batch-bar" hidden>
+    <span class="grow">별점만 확인하면 전부 차례로 올려 드려요.</span>
+    <button type="button" id="btnBatch" class="btn primary small">한 번에 등록</button>
+  </div>
   <section id="list" class="list"></section>
   <p id="empty" class="empty" hidden></p>
 </main>
@@ -129,6 +133,31 @@
   </div>
 </dialog>
 
+<!-- 한 번에 등록 -->
+<dialog id="batch" class="sheet" aria-labelledby="batchTitle">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <div class="grow">
+        <h2 id="batchTitle">한 번에 등록</h2>
+        <div class="muted small">별점만 확인하면 차례로 올려요</div>
+      </div>
+      <button type="button" class="icon-btn" data-close aria-label="닫기">✕</button>
+    </header>
+    <div class="sheet-body">
+      <p class="small">별점은 <b>5점</b>으로 골라 뒀어요. 아쉬웠던 상품만 별점을 바꾸고, 안 올릴 상품은 체크를 풀어 주세요.</p>
+      <p class="muted small">글은 별점에 맞춰 기본 문장으로 만들어요. 리뷰 쓰기 창에서 같은 별점으로 써 둔 글이 있으면 그 글을 그대로 써요.</p>
+      <label class="row batch-all"><input type="checkbox" id="batchAll"> <span class="grow">모두 고르기</span><span class="muted small" id="batchCount"></span></label>
+      <ul id="batchList" class="batch-list"></ul>
+      <p class="muted small">사이트가 따로 묻는 필수 질문이 있거나 확인이 필요한 상품은 건너뛰어요. 그런 상품은 나중에 [다시 하기]로 따로 올리면 돼요. 올리는 동안 PC 브라우저 창은 닫지 말아 주세요.</p>
+    </div>
+    <footer class="sheet-foot">
+      <button type="button" class="btn ghost" data-close>취소</button>
+      <span class="grow"></span>
+      <button type="button" class="btn primary" id="batchGo">등록하기</button>
+    </footer>
+  </div>
+</dialog>
+
 <!-- 작업 중 확인 (추가 질문 / 등록 전 확인 / 직접 마무리) -->
 <dialog id="ask" class="sheet" aria-labelledby="askTitle">
   <div class="sheet-inner">
@@ -167,6 +196,12 @@
       </section>
       <section class="field">
         <label class="row">
+          <span class="grow"><b>쿠팡도 찾기</b><br><span class="muted small">켜면 [작성할 리뷰 찾기]에서 쿠팡도 같이 찾아요. 꺼 두면 네이버만 찾아요.</span></span>
+          <input type="checkbox" id="setCoupang" class="toggle">
+        </label>
+      </section>
+      <section class="field">
+        <label class="row">
           <span class="grow"><b>AI로 문장 다듬기</b><br><span class="muted small">고른 별점·느낌·한마디만 보내서 Claude가 문장을 자연스럽게 다듬어요. 미리 설정이 필요해요(설명서 참고). 안 되면 기본 문장으로 만들어요.</span></span>
           <input type="checkbox" id="setAI" class="toggle">
         </label>
@@ -184,7 +219,7 @@
       <details class="field">
         <summary><b>고급</b></summary>
         <label class="col"><span>네이버 목록 주소 <span class="muted small">비우면 자동으로 찾아요</span></span><input id="setUrlNaver" inputmode="url" spellcheck="false" placeholder="https://"></label>
-        <label class="col"><span>쿠팡 목록 주소 <span class="muted small">비우면 자동으로 찾아요</span></span><input id="setUrlCoupang" inputmode="url" spellcheck="false" placeholder="https://"></label>
+        <label class="col cp-only"><span>쿠팡 목록 주소 <span class="muted small">비우면 자동으로 찾아요</span></span><input id="setUrlCoupang" inputmode="url" spellcheck="false" placeholder="https://"></label>
         <label class="col"><span>브라우저 경로 <span class="muted small">비우면 크롬 → 엣지 순서로 찾아요</span></span><input id="setBrowser" spellcheck="false"></label>
         <label class="row"><span class="grow">목록에서 [더보기]를 누를 횟수</span><input id="setMore" type="number" min="0" max="10" class="tiny"></label>
       </details>

@@ -36,6 +36,7 @@ const S = {
   askKey: '',
   askDeclined: new Set(),
   dismissed: new Set(),
+  batch: new Map(), // 한 번에 등록 창: 상품 id → { on, rating }
   es: null,
   resync: false,
   booted: false,
@@ -152,7 +153,11 @@ function connect() {
   on('job', (j) => {
     const i = S.data.jobs.findIndex((x) => x.id === j.id);
     if (i >= 0) S.data.jobs[i] = j; else S.data.jobs.push(j);
-    if (S.data.jobs.length > 30) S.data.jobs.splice(0, S.data.jobs.length - 30);
+    if (S.data.jobs.length > 30) {
+      // 끝난 작업부터 덜어 낸다 (한 번에 등록으로 차례를 기다리는 작업이 많을 때도 화면에 남게).
+      let extra = S.data.jobs.length - 30;
+      S.data.jobs = S.data.jobs.filter((x) => { if (extra > 0 && !ACTIVE.has(x.state)) { extra--; return false; } return true; });
+    }
     if (j.state === 'waiting' && navigator.vibrate) navigator.vibrate(150);
     renderJobs();
     renderList();
@@ -160,7 +165,7 @@ function connect() {
     syncAsk();
   });
   on('browser', (b) => { S.data.browser = b; renderBrowser(); });
-  on('settings', (s) => { S.data.settings = s; });
+  on('settings', (s) => { S.data.settings = s; applyPlatforms(); renderScanInfo(); renderList(); });
   es.onopen = () => {
     $('#offline').hidden = true;
     if (S.resync) { S.resync = false; refresh(); }
@@ -183,6 +188,7 @@ async function refresh() {
 // ------------------------------------------------------------------ 그리기
 function renderAll() {
   $('#demoBadge').hidden = !S.data.demo;
+  applyPlatforms();
   renderBrowser();
   renderScanInfo();
   renderScanButton();
@@ -191,16 +197,23 @@ function renderAll() {
   syncAsk();
 }
 
+/** 쿠팡을 안 쓰면(설정 "쿠팡도 찾기" 꺼짐) 쿠팡 버튼을 숨긴다. */
+const coupangOn = () => Boolean(S.data.settings.scanCoupang);
+const shownPlatforms = () => S.data.platforms.filter((p) => p.id !== 'coupang' || coupangOn());
+function applyPlatforms() {
+  document.body.classList.toggle('no-coupang', !coupangOn());
+}
+
 function renderBrowser() {
   const b = S.data.browser || {};
   const el = $('#browserState');
   el.className = 'browser-state' + (b.running ? ' on' : b.error ? ' bad' : '');
-  el.textContent = b.running ? 'PC 브라우저 연결됨' : b.error ? '브라우저 문제' : 'PC 브라우저 꺼짐';
-  el.title = b.error || (b.running ? `${b.exe || '브라우저'}와 연결돼 있어요` : '필요할 때 자동으로 켜져요');
+  el.textContent = b.running ? 'PC 브라우저 열림' : b.error ? '브라우저 문제' : 'PC 브라우저 꺼짐';
+  el.title = b.error || (b.running ? `${b.exe || '브라우저'} 창이 열려 있어요` : '필요할 때 자동으로 켜져요');
 }
 
 function renderScanInfo() {
-  const parts = S.data.platforms.map((p) => {
+  const parts = shownPlatforms().map((p) => {
     const sc = S.data.scans && S.data.scans[p.id];
     return `${p.label} ${sc ? `${ago(sc.at)} 확인` : '아직 안 찾아봄'}`;
   });
@@ -230,7 +243,11 @@ function renderJobs() {
     .filter((j) => !ACTIVE.has(j.state) && !S.dismissed.has(j.id) && Date.now() - (j.finishedAt || 0) < 15 * 60e3)
     .slice(-4)
     .reverse();
-  box.replaceChildren(...active.map(jobRow), ...recent.map(jobRow));
+  const posts = active.filter((j) => j.type === 'post');
+  const head = posts.length >= 2
+    ? h('div', { class: 'jobs-head' }, h('span', { class: 'grow muted small' }, `리뷰 ${posts.length}개를 차례로 올리는 중이에요. PC 브라우저 창은 닫지 말아 주세요.`), btn('남은 등록 모두 취소', cancelAllPosts, 'ghost'))
+    : null;
+  box.replaceChildren(...[head].filter(Boolean), ...active.map(jobRow), ...recent.map(jobRow));
   box.hidden = !active.length && !recent.length;
 }
 
@@ -244,7 +261,7 @@ function jobRow(j) {
   if (j.state === 'waiting') acts.push(btn('확인하기', () => openAsk(j.id), 'primary'));
   if (live) acts.push(btn('취소', () => cancelJob(j.id), 'ghost'));
   const err = j.error || {};
-  if (j.state === 'failed' && err.code === 'need_login' && err.platform) acts.push(btn(`${platformLabel(err.platform)} 로그인`, () => login(err.platform)));
+  if (j.state === 'failed' && (err.code === 'need_login' || err.code === 'blocked') && err.platform) acts.push(btn(`${platformLabel(err.platform)} 로그인`, () => login(err.platform)));
   if (j.state === 'failed' && (err.code === 'list_not_found' || err.code === 'blocked') && err.platform) acts.push(btn('지금 화면에서 찾기', () => scan(err.platform, 'current')));
   if (!live) acts.push(h('button', { type: 'button', class: 'icon-btn small', 'aria-label': '알림 닫기', onclick: () => { S.dismissed.add(j.id); renderJobs(); } }, '✕'));
   return h('div', { class: `job job-${j.state}` },
@@ -283,14 +300,25 @@ function renderList() {
   for (const t of $$('.tabs [data-filter]')) t.setAttribute('aria-selected', String(t.dataset.filter === S.filter));
   const list = { todo, done, other }[S.filter];
   $('#list').replaceChildren(...list.map(card));
+  renderBatchBar();
   const empty = $('#empty');
   empty.hidden = list.length > 0;
   if (!list.length) {
     const scanned = S.data.platforms.some((p) => S.data.scans && S.data.scans[p.id]);
+    const where = coupangOn() ? '네이버·쿠팡' : '네이버';
     empty.textContent = S.filter === 'todo'
-      ? (scanned ? '지금 작성할 리뷰가 없어요.' : '[작성할 리뷰 찾기]를 누르면 네이버·쿠팡에서 리뷰를 쓸 수 있는 상품을 가져와요.')
+      ? (scanned ? '지금 작성할 리뷰가 없어요.' : `[작성할 리뷰 찾기]를 누르면 ${where}에서 리뷰를 쓸 수 있는 상품을 가져와요.`)
       : S.filter === 'done' ? '아직 등록한 리뷰가 없어요.' : '건너뛴 상품이 없어요.';
   }
+}
+
+/** 한 번에 올릴 수 있는 상품: 아직 안 올렸고(실패 포함) 지금 작업 중이 아닌 것 */
+const batchable = () => S.data.items.filter((it) => (it.status === 'pending' || it.status === 'error') && !activeJobFor(it.id));
+
+function renderBatchBar() {
+  const n = batchable().length;
+  $('#batchBar').hidden = S.filter !== 'todo' || n === 0;
+  $('#btnBatch').textContent = `한 번에 등록 (${n}개)`;
 }
 
 function card(it) {
@@ -349,9 +377,105 @@ async function scan(platform, mode = 'auto') {
 
 async function login(platform) {
   try {
-    await api('POST', '/api/login', { platform });
-    toast(`PC에 뜬 브라우저 창에서 ${platformLabel(platform)}에 로그인해 주세요. 로그인한 뒤 [작성할 리뷰 찾기]를 누르면 돼요.`, 6000);
+    const r = await api('POST', '/api/login', { platform });
+    toast(r.message || `PC에 뜬 브라우저 창에서 ${platformLabel(platform)}에 로그인해 주세요. 로그인한 뒤 [작성할 리뷰 찾기]를 누르면 돼요.`, 8000);
   } catch (e) { toast(e.message, 6000); }
+}
+
+async function cancelAllPosts() {
+  if (!confirm('차례를 기다리는 리뷰 등록을 모두 취소할까요? (지금 올리고 있는 상품은 등록 버튼을 누르기 전이면 멈춰요)')) return;
+  try {
+    const r = await api('POST', '/api/jobs/cancel-posts');
+    toast(r.canceled ? `${r.canceled}개를 취소했어요.` : '취소할 등록이 없어요.');
+  } catch (e) { toast(e.message); }
+}
+
+// ------------------------------------------------------------------ 한 번에 등록 창
+function openBatch() {
+  const list = batchable();
+  if (!list.length) { toast('올릴 상품이 없어요. [작성할 리뷰 찾기]를 먼저 눌러 주세요.'); return; }
+  const prev = S.batch;
+  S.batch = new Map(list.map((it) => {
+    const p = prev.get(it.id);
+    // 실패했던 상품은 같은 이유로 또 안 될 수 있어서 처음에는 빼 둔다.
+    return [it.id, p || { on: it.status === 'pending', rating: (it.draft && it.draft.rating) || 5 }];
+  }));
+  renderBatch();
+  const dlg = $('#batch');
+  if (!dlg.open) dlg.showModal();
+  $('#batch .sheet-body').scrollTop = 0;
+}
+
+function batchHint(it, sel) {
+  if (it.status === 'error' && it.error) return h('div', { class: 'batch-hint err' }, `지난번: ${it.error}`);
+  const d = it.draft || {};
+  const keep = d.rating === sel.rating && (d.text || '').trim().length >= 10;
+  return h('div', { class: 'batch-hint' }, keep ? '써 둔 글로 올려요' : `${S.data.ratingLabels[sel.rating]} · 별점에 맞춰 글을 만들어요`);
+}
+
+function batchRow(it) {
+  const sel = S.batch.get(it.id);
+  const stars = h('div', { class: 'mini-stars', role: 'radiogroup', 'aria-label': '별점' },
+    [1, 2, 3, 4, 5].map((n) => h('button', {
+      type: 'button',
+      role: 'radio',
+      class: n <= sel.rating ? 'on' : '',
+      'aria-checked': String(n === sel.rating),
+      'aria-label': `${n}점`,
+      'data-star': n,
+      onclick: () => { sel.rating = n; sel.on = true; renderBatch(); },
+    }, '★')));
+  return h('li', { class: `batch-row${sel.on ? '' : ' off'}`, 'data-id': it.id },
+    h('input', {
+      type: 'checkbox',
+      checked: sel.on,
+      'aria-label': `${it.name || '상품'} 올리기`,
+      onchange: (ev) => { sel.on = ev.target.checked; renderBatch(); },
+    }),
+    thumb(it),
+    h('div', { class: 'item-main' },
+      h('div', { class: 'item-meta' },
+        h('span', { class: `pf pf-${it.platform}` }, platformLabel(it.platform)),
+        it.date ? h('span', { class: 'muted' }, it.date) : null),
+      h('div', { class: 'item-name' }, it.name || '(상품 이름을 읽지 못했어요)'),
+      stars,
+      batchHint(it, sel)));
+}
+
+function renderBatch() {
+  const items = batchable().filter((it) => S.batch.has(it.id));
+  const box = $('#batchList');
+  const scroll = $('#batch .sheet-body').scrollTop;
+  box.replaceChildren(...items.map(batchRow));
+  $('#batch .sheet-body').scrollTop = scroll;
+  const n = items.filter((it) => S.batch.get(it.id).on).length;
+  $('#batchAll').checked = n > 0 && n === items.length;
+  $('#batchAll').indeterminate = n > 0 && n < items.length;
+  $('#batchCount').textContent = `${n} / ${items.length}개`;
+  const go = $('#batchGo');
+  go.disabled = n === 0;
+  go.textContent = n ? `${n}개 등록하기` : '등록하기';
+}
+
+async function submitBatch() {
+  const items = batchable()
+    .filter((it) => S.batch.has(it.id) && S.batch.get(it.id).on)
+    .map((it) => ({ id: it.id, rating: S.batch.get(it.id).rating }));
+  if (!items.length) { toast('올릴 상품을 골라 주세요.'); return; }
+  const low = items.filter((x) => x.rating <= 2).length;
+  if (low && !confirm(`별점 2점 이하가 ${low}개 있어요. 이대로 올릴까요?`)) return;
+  const go = $('#batchGo');
+  go.disabled = true;
+  try {
+    const r = await api('POST', '/api/batch-post', { items });
+    S.batch = new Map();
+    $('#batch').close('sent');
+    toast(`${r.jobs.length}개를 차례로 올릴게요. PC 브라우저 창은 닫지 말고 그대로 두세요.${r.skipped ? ` (${r.skipped}개는 지금 올릴 수 없어서 뺐어요)` : ''}`, 6000);
+  } catch (e) {
+    toast(e.message, 5000);
+  } finally {
+    go.disabled = false;
+  }
 }
 
 async function showBrowser() {
@@ -676,6 +800,7 @@ function openSettings() {
   const s = S.data.settings;
   $('#setAuto').checked = s.autoSubmit;
   $('#setPreview').value = s.preview;
+  $('#setCoupang').checked = Boolean(s.scanCoupang);
   $('#setAI').checked = s.useAI;
   $('#setModel').value = s.aiModel;
   $('#setModelRow').hidden = !s.useAI;
@@ -700,6 +825,9 @@ async function saveSetting(patch) {
     const r = await api('PUT', '/api/settings', patch);
     S.data.settings = r.settings;
     $('#setModelRow').hidden = !r.settings.useAI;
+    applyPlatforms();
+    renderScanInfo();
+    renderList();
     toast('저장했어요.', 1500);
   } catch (e) { toast(e.message); }
 }
@@ -726,6 +854,12 @@ function bind() {
   $('#btnScan').addEventListener('click', () => scan('all'));
   $('#btnShow').addEventListener('click', showBrowser);
   $('#btnSettings').addEventListener('click', openSettings);
+  $('#btnBatch').addEventListener('click', openBatch);
+  $('#batchGo').addEventListener('click', submitBatch);
+  $('#batchAll').addEventListener('change', (ev) => {
+    for (const sel of S.batch.values()) sel.on = ev.target.checked;
+    renderBatch();
+  });
   for (const b of $$('[data-login]')) b.addEventListener('click', () => login(b.dataset.login));
   for (const b of $$('[data-current]')) b.addEventListener('click', () => scan(b.dataset.current, 'current'));
   for (const t of $$('.tabs [data-filter]')) t.addEventListener('click', () => { S.filter = t.dataset.filter; renderList(); });
@@ -737,6 +871,7 @@ function bind() {
   }
   $('#editor').addEventListener('close', () => { flushDraft(); S.editId = null; setTimeout(syncAsk, 0); });
   $('#settings').addEventListener('close', () => setTimeout(syncAsk, 0));
+  $('#batch').addEventListener('close', () => setTimeout(syncAsk, 0));
   $('#ask').addEventListener('close', () => {
     const rv = $('#ask').returnValue;
     if (S.askKey && rv !== 'answered' && rv !== 'auto') S.askDeclined.add(S.askKey);
@@ -764,6 +899,7 @@ function bind() {
   // 설정
   $('#setAuto').addEventListener('change', (e) => saveSetting({ autoSubmit: e.target.checked }));
   $('#setPreview').addEventListener('change', (e) => saveSetting({ preview: e.target.value }));
+  $('#setCoupang').addEventListener('change', (e) => saveSetting({ scanCoupang: e.target.checked }));
   $('#setAI').addEventListener('change', (e) => saveSetting({ useAI: e.target.checked }));
   $('#setModel').addEventListener('change', (e) => saveSetting({ aiModel: e.target.value }));
   $('#setUrlNaver').addEventListener('change', (e) => saveSetting({ listUrls: { naver: e.target.value } }));

@@ -9,7 +9,7 @@
 //   readStars()     지금 선택된 별점 읽기 (모르면 known:false)
 //   pageOutcome()   등록 뒤 성공/실패 신호 읽기
 export function installAgent() {
-  const VERSION = 9;
+  const VERSION = 11;
   if (window.__rh && window.__rh.version === VERSION) return VERSION;
 
   const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -80,15 +80,25 @@ export function installAgent() {
   const WRITE_EXCLUDE_RE = /(보기|수정|삭제|완료|기간|만료|마감|불가|내역|관리|작성한|작성된|확인하기|목록|안내)/;
   const MORE_RE = /^(주문\s*)?(더\s*보기|더\s*불러오기|이전\s*주문\s*더\s*보기|주문\s*내역\s*더\s*보기)$/;
 
-  function findWriteButtons() {
+  /**
+   * @param {object[]} [diag] 주면 '리뷰' 글자를 하나씩 보며 왜 버튼으로 보지 않았는지 적는다 (원인 찾기용)
+   *   why: ok(찾음) | exclude(보기·수정 같은 다른 버튼) | long(글이 길어 버튼이 아님) | noclick(누를 수 없는 글자) | hidden(안 보임) | other(리뷰 쓰기 글자가 아님)
+   */
+  function findWriteButtons(diag) {
     const found = new Set();
+    const note = (t, why) => { if (diag && diag.length < 200) diag.push({ t: norm(t).slice(0, 24), why }); };
     const consider = (start) => {
       let cur = start;
+      let lastT = '';
+      let matched = false;
       for (let i = 0; cur && cur !== document.body && i < 6; i++, cur = cur.parentElement) {
         const t = textOf(cur);
-        if (t.length > 40) return;
+        // 긴 글에 닿을 때까지 버튼을 못 찾음: 리뷰 쓰기 글자였으면 누를 수 없는 글자, 아니면 다른 글 (처음부터 긴 글이면 긴 글)
+        if (t.length > 40) { note(lastT || t, matched ? 'noclick' : lastT ? 'other' : 'long'); return; }
+        lastT = t;
         if (!WRITE_RE.test(t)) continue;
-        if (WRITE_EXCLUDE_RE.test(t)) return;
+        matched = true;
+        if (WRITE_EXCLUDE_RE.test(t)) { note(t, 'exclude'); return; }
         if (isClickable(cur) && isVisible(cur)) {
           let best = cur;
           let up = cur.parentElement;
@@ -97,9 +107,11 @@ export function installAgent() {
             if (up.matches(CLICKABLE_SEL)) { best = up; break; }
           }
           found.add(best);
+          note(t, 'ok');
           return;
         }
       }
+      if (lastT) note(lastT, !matched ? 'other' : isVisible(start) ? 'noclick' : 'hidden');
     };
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
       acceptNode: (n) => (/(리뷰|후기|상품평|구매평)/.test(n.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP),
@@ -107,10 +119,32 @@ export function installAgent() {
     for (let n = walker.nextNode(); n; n = walker.nextNode()) consider(n.parentElement);
     for (const inp of document.querySelectorAll('input[type="button"],input[type="submit"],[aria-label]')) {
       const v = inp.tagName === 'INPUT' ? norm(inp.value) : norm(inp.getAttribute('aria-label'));
-      if (v.length <= 40 && WRITE_RE.test(v) && !WRITE_EXCLUDE_RE.test(v) && isClickable(inp) && isVisible(inp)) found.add(inp);
+      if (v.length <= 40 && WRITE_RE.test(v) && !WRITE_EXCLUDE_RE.test(v) && isClickable(inp) && isVisible(inp)) {
+        found.add(inp);
+        note(v, 'ok');
+      }
     }
     const arr = [...found];
     return arr.filter((el) => !arr.some((o) => o !== el && o.contains(el))).sort(docOrder);
+  }
+
+  /** 원인 찾기용 요약: 이유별 개수와, 중복을 뺀 예시 몇 개 (찾은 것·애매한 것 먼저) */
+  const DIAG_ORDER = ['ok', 'noclick', 'hidden', 'exclude', 'long', 'other'];
+  function summarizeDiag(diag) {
+    const counts = {};
+    const seen = new Set();
+    const samples = [];
+    for (const d of diag) counts[d.why] = (counts[d.why] || 0) + 1;
+    for (const why of DIAG_ORDER) {
+      for (const d of diag) {
+        if (d.why !== why || samples.length >= 6) continue;
+        const k = d.why + '|' + d.t;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        samples.push(d);
+      }
+    }
+    return { total: diag.length, counts, samples };
   }
 
   const bigImages = (root) => [...root.querySelectorAll('img')].filter((i) => {
@@ -195,7 +229,8 @@ export function installAgent() {
   }
 
   function scanTargets() {
-    const btns = findWriteButtons();
+    const diag = [];
+    const btns = findWriteButtons(diag);
     const targets = [];
     const last = [];
     for (const btn of btns) {
@@ -213,7 +248,7 @@ export function installAgent() {
     const emptyHint = /(작성\s*(가능한|할\s*수\s*있는)|작성할|남길\s*수\s*있는|쓸\s*수\s*있는)\s*(리뷰|후기|상품평)[가이은는]?\s*(없|존재하지)/.test(bodyText)
       || /(주문|구매)\s*(내역|목록)[이가은는]?\s*없/.test(bodyText);
     const loginHint = !!document.querySelector('input[type="password"]');
-    return { targets, emptyHint, loginHint, hasMore: !!findMore(), url: location.href, title: document.title };
+    return { targets, emptyHint, loginHint, hasMore: !!findMore(), url: location.href, title: document.title, diag: summarizeDiag(diag) };
   }
 
   function markTarget(key, name, kind) {

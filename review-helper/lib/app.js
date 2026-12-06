@@ -16,7 +16,7 @@ import { buildDraft, TAGS, RATING_LABELS, OPPOSITE } from './draft.js';
 import { aiDraft } from './ai.js';
 import { startDemoSites } from './demo-sites.js';
 import { sanitizeImage } from './images.js';
-import { AppError, randomToken, randomName, firstLine } from './util.js';
+import { AppError, randomToken, randomName, firstLine, sleep } from './util.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -126,6 +126,8 @@ function pruneDir(dir, keep) {
  * @param {object} [opts.platforms]     사이트 정보 바꾸기 (테스트용)
  * @param {object} [opts.demoSites]     이미 띄운 가짜 쇼핑몰 (테스트용)
  * @param {object} [opts.aiClient]      가짜 AI 클라이언트 (테스트용)
+ * @param {number} [opts.idleDetachMs]  작업이 다 끝나고 이만큼 지나면 브라우저 연결을 끊는다
+ * @param {number[]} [opts.batchGapMs]  한 번에 등록할 때 상품 사이에 쉬는 시간 [최소, 최대] (ms)
  */
 export async function createApp(opts = {}) {
   const {
@@ -140,6 +142,8 @@ export async function createApp(opts = {}) {
     platforms: platformsOverride = null,
     demoSites: injectedDemo = null,
     aiClient = null,
+    idleDetachMs = 4000,
+    batchGapMs = [3000, 6000],
     log = (...a) => console.log(...a),
   } = opts;
 
@@ -156,6 +160,7 @@ export async function createApp(opts = {}) {
   }
   fs.mkdirSync(base, { recursive: true });
   const store = new Store(path.join(base, 'db.json')).load();
+  if (demo) store.updateSettings({ scanCoupang: true }); // 체험 모드는 두 쇼핑몰을 다 보여 준다
   cleanupPhotos();
 
   let demoSites = injectedDemo;
@@ -180,8 +185,18 @@ export async function createApp(opts = {}) {
     extraArgs: browserArgs,
     onChange: () => broadcast('browser', browser.status()),
   });
+  // 작업이 다 끝나면 잠시 뒤 브라우저 연결을 끊는다 (크롬은 켜 둔 채로).
+  // 사용자가 그 창을 직접 쓰는 동안(로그인 등)에는 자동 조작 연결이 붙어 있지 않게 하려는 것.
+  let idleTimer = null;
   const jobs = new JobRunner({
-    onChange: (job) => broadcast('job', jobs.view(job)),
+    onChange: (job) => {
+      broadcast('job', jobs.view(job));
+      if (['done', 'failed', 'canceled'].includes(job.state) && !jobs.hasActive()) {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => { if (!jobs.hasActive()) browser.detach().catch(() => {}); }, idleDetachMs);
+        idleTimer.unref();
+      }
+    },
     saveShot: (job, buf) => saveShot(buf),
   });
   const limiter = new AuthLimiter();
@@ -235,29 +250,55 @@ export async function createApp(opts = {}) {
   }
 
   // ---------- 작업: 리뷰 올리기 ----------
-  function startPost(itemId, review) {
+  /**
+   * @param {string} itemId
+   * @param {object|Function} review  {rating, text, summary}, 또는 작업 차례가 왔을 때 글을 만드는 함수 (한 번에 등록)
+   * @param {{batch?:{started:number, stopped:string}, unattended?:boolean}} [opts]
+   *   batch: 한 번에 등록하는 묶음. 상품 사이에 잠깐 쉬고, 로그인이 풀리거나 막히면 남은 상품은 멈춘다.
+   *   unattended: 사용자 확인이 필요한 상품은 기다리지 않고 남겨 둔다 (automation.js 참고).
+   */
+  function startPost(itemId, review, { batch = null, unattended = false } = {}) {
     const first = store.getItem(itemId);
     return jobs.add('post', { itemId, platform: first.platform, title: first.name || '이름 모를 상품' }, async (job, ctl) => {
+      if (batch) {
+        if (batch.stopped) throw new AppError('canceled', batch.stopped);
+        if (batch.started++ > 0) {
+          // 사이트에 부담을 덜 주도록, 사람이 하나씩 올리는 정도의 간격을 둔다.
+          ctl.step('다음 리뷰 준비 중');
+          const [lo, hi] = batchGapMs;
+          await sleep(lo + Math.random() * Math.max(0, hi - lo));
+        }
+      }
+      if (ctl.canceled) throw new AppError('canceled', '취소했어요.');
       const it = store.getItem(itemId);
       if (!it) throw new AppError('item_gone', '이 상품이 목록에서 지워졌어요.');
       const platform = P[it.platform];
       const photos = (it.draft.photos || []).map((n) => path.join(dirs.photos, it.id, n)).filter((f) => fs.existsSync(f));
       store.updateItem(it.id, { status: 'posting', error: '' });
       emitItem(it.id);
+      let rev = typeof review === 'function' ? null : review;
       try {
-        const r = await postReview({ browser, platform, item: it, review: { ...review, photos }, settings: store.settings, ctl });
+        if (!rev) rev = await review(it, ctl);
+        const r = await postReview({ browser, platform, item: it, review: { ...rev, photos }, settings: store.settings, ctl, unattended });
         store.updateItem(it.id, { status: 'done', postedAt: Date.now(), how: r.how, error: '' });
         store.addHistory({
-          platform: it.platform, itemId: it.id, name: it.name, rating: review.rating, text: review.text, summary: review.summary,
+          platform: it.platform, itemId: it.id, name: it.name, rating: rev.rating, text: rev.text, summary: rev.summary,
           photos: photos.length, how: r.how, result: 'done', message: String(r.message || '').slice(0, 200),
         });
         return r.how === 'auto' ? `리뷰를 올렸어요: ${it.name}` : `직접 마무리한 것으로 기록했어요: ${it.name}`;
       } catch (e) {
+        // 남은 상품도 똑같이 안 될 문제(로그인 풀림, 접속 막힘, 브라우저 문제)면 나머지는 멈춘다.
+        const stopWhy = {
+          need_login: `앞 상품에서 ${platform.label} 로그인이 필요해서 멈췄어요. 로그인한 뒤 [한 번에 등록]을 다시 눌러 주세요.`,
+          blocked: `앞 상품에서 ${platform.label}이(가) 자동 접속을 막아서 멈췄어요.`,
+          browser: '앞 상품에서 브라우저를 열지 못해서 멈췄어요.',
+        }[e.code];
+        if (batch && stopWhy) batch.stopped = stopWhy;
         if (e.code === 'canceled') {
           store.updateItem(it.id, { status: 'pending', error: '' });
         } else {
           store.updateItem(it.id, { status: e.code === 'item_gone' ? 'gone' : 'error', error: firstLine(e) });
-          store.addHistory({ platform: it.platform, itemId: it.id, name: it.name, rating: review.rating, result: 'failed', message: firstLine(e) });
+          store.addHistory({ platform: it.platform, itemId: it.id, name: it.name, rating: rev ? rev.rating : it.draft.rating, result: 'failed', message: firstLine(e) });
           if (!['need_login', 'blocked', 'item_gone'].includes(e.code)) await saveDebug(browser, dirs.debug, `post-${it.platform}`);
         }
         if (!e.platform) e.platform = it.platform;
@@ -266,6 +307,24 @@ export async function createApp(opts = {}) {
         emitItem(it.id);
       }
     });
+  }
+
+  /** 한 번에 등록: 고른 별점(과 리뷰 쓰기 창에서 골라 둔 느낌·한마디)만으로 글을 만든다. */
+  async function writeForBatch(it, rating, ctl) {
+    const tags = (it.draft.tags || []).filter((t) => TAG_IDS.has(t));
+    const memo = it.draft.memo || '';
+    let out = null;
+    if (store.settings.useAI) {
+      ctl.step('AI로 리뷰 글 만드는 중');
+      try {
+        out = await aiDraft({ name: it.name, option: it.option, rating, tags, memo }, { model: store.settings.aiModel, client: aiClient || undefined });
+      } catch { /* 안 되면 기본 문장으로 */ }
+    }
+    // 상품마다 다른 시드를 써서 여러 개를 올려도 글이 똑같지 않게 한다.
+    if (!out) out = buildDraft({ rating, tags, memo, seed: Date.now() + Math.floor(Math.random() * 1e6) });
+    store.updateItem(it.id, { draft: { rating, text: out.text, summary: out.summary } });
+    emitItem(it.id);
+    return { rating, text: out.text, summary: out.summary };
   }
 
   // ---------- 문장 만들기 ----------
@@ -453,7 +512,10 @@ export async function createApp(opts = {}) {
     if (m === 'POST' && p === '/api/scan') {
       const body = await readJson(req);
       const mode = body.mode === 'current' ? 'current' : 'auto';
-      const list = body.platform === 'all' ? PLATFORMS : [platformOf(body.platform).id];
+      // 쿠팡은 설정에서 "쿠팡도 찾기"를 켰을 때만 같이 찾는다 (기본은 네이버만).
+      const list = body.platform === 'all'
+        ? PLATFORMS.filter((pid) => pid !== 'coupang' || store.settings.scanCoupang)
+        : [platformOf(body.platform).id];
       const started = list.map((pid) => jobs.view(startScan(pid, mode)));
       return send(res, 202, { jobs: started });
     }
@@ -461,8 +523,49 @@ export async function createApp(opts = {}) {
     if (m === 'POST' && p === '/api/login') {
       const body = await readJson(req);
       const platform = platformOf(body.platform);
-      await browser.openTab(platform.loginUrl);
-      return send(res, 200, { ok: true });
+      if (jobs.hasActive()) throw new HttpError(409, '지금 다른 작업을 하는 중이에요. 작업이 끝난 뒤에 다시 눌러 주세요.');
+      // 로그인은 사용자가 직접 하므로 자동 조작 연결 없이 연다 (openPlain·focusTab이 연결을 끊고 연다).
+      if (platform.resetOnLogin) {
+        await browser.clearSite(platform.resetOnLogin);
+        await browser.openPlain(platform.loginEntryUrl || platform.loginUrl);
+      } else {
+        // 목록을 찾다가 로그인 화면으로 넘어간 탭이 있으면, 새 탭을 또 열지 않고 그 탭을 보여 준다.
+        const open = (await browser.listTabs()).find((t) => platform.isLoginUrl(t.url));
+        if (!(open && await browser.focusTab(open.id))) await browser.openPlain(platform.loginEntryUrl || platform.loginUrl);
+      }
+      return send(res, 200, { ok: true, message: platform.loginHelp || '' });
+    }
+
+    // 한 번에 등록: [{id, rating}] 목록을 받아 차례로 올린다. 글은 차례가 왔을 때 별점에 맞춰 만든다.
+    if (m === 'POST' && p === '/api/batch-post') {
+      const body = await readJson(req);
+      const list = Array.isArray(body.items) ? body.items.slice(0, 50) : [];
+      const batch = { started: 0, stopped: '' };
+      const started = [];
+      for (const entry of list) {
+        const id = String((entry && entry.id) || '');
+        const rating = Math.round(Number(entry && entry.rating));
+        const it = ITEM_ID_RE.test(id) ? store.getItem(id) : null;
+        if (!it || !(rating >= 1 && rating <= 5)) continue;
+        if (jobs.busyWith(it.id) || !['pending', 'error'].includes(it.status)) continue;
+        const d = it.draft || {};
+        // 리뷰 쓰기 창에서 같은 별점으로 글을 써 둔 상품은 그 글을 그대로 쓴다.
+        const keep = d.rating === rating && String(d.text || '').trim().length >= 10;
+        store.updateItem(it.id, { draft: { rating }, error: '' });
+        emitItem(it.id);
+        const prepare = keep
+          ? async (cur) => ({ rating, text: String(cur.draft.text).trim(), summary: cur.draft.summary || '' })
+          : async (cur, ctl) => writeForBatch(cur, rating, ctl);
+        started.push(jobs.view(startPost(it.id, prepare, { batch, unattended: true })));
+      }
+      if (!started.length) throw new HttpError(400, '올릴 수 있는 상품이 없어요. 목록을 새로 고친 뒤 다시 골라 주세요.');
+      return send(res, 202, { jobs: started, skipped: list.length - started.length });
+    }
+
+    if (m === 'POST' && p === '/api/jobs/cancel-posts') {
+      let n = 0;
+      for (const j of [...jobs.jobs]) if (j.type === 'post' && jobs.cancel(j.id)) n++;
+      return send(res, 200, { ok: true, canceled: n });
     }
 
     if (m === 'POST' && p === '/api/browser/show') {
@@ -615,6 +718,8 @@ export async function createApp(opts = {}) {
     if (closed) return;
     closed = true;
     clearInterval(ping);
+    clearTimeout(idleTimer);
+    for (const j of [...jobs.jobs]) jobs.cancel(j.id); // 남은 작업은 멈춘다 (브라우저는 아래에서 닫는다)
     for (const c of clients) c.end();
     clients.clear();
     try { store.saveNow(); } catch (e) { log('[저장 오류]', e); }
