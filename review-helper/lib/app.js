@@ -320,7 +320,7 @@ export async function createApp(opts = {}) {
       } catch { /* 안 되면 기본 문장으로 */ }
     }
     // 상품마다 다른 시드를 써서 여러 개를 올려도 글이 똑같지 않게 한다.
-    if (!out) out = buildDraft({ rating, tags, memo, seed: Date.now() + Math.floor(Math.random() * 1e6) });
+    if (!out) out = buildDraft({ rating, tags, memo, month: /한\s*달/.test(it.kind || ''), seed: Date.now() + Math.floor(Math.random() * 1e6) });
     store.updateItem(it.id, { draft: { rating, text: out.text, summary: out.summary } });
     emitItem(it.id);
     return { rating, text: out.text, summary: out.summary };
@@ -344,7 +344,7 @@ export async function createApp(opts = {}) {
         notice = `${firstLine(e)} 그래서 기본 문장으로 만들었어요.`;
       }
     }
-    if (!out) out = buildDraft({ rating, tags, memo, seed: Number(body.seed) || Date.now() });
+    if (!out) out = buildDraft({ rating, tags, memo, month: /한\s*달/.test(it.kind || ''), seed: Number(body.seed) || Date.now() });
     store.updateItem(it.id, { draft: { text: out.text, summary: out.summary } });
     emitItem(it.id);
     return { text: out.text, summary: out.summary, source, notice };

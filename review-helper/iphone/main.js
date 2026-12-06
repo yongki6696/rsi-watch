@@ -268,10 +268,17 @@ function fillText(el, text) {
   return norm(fieldValue(el)) === norm(text);
 }
 
-function makeText(rating, minChars) {
-  const d = buildDraft({ rating, seed: (now() ^ Math.floor(Math.random() * 1e9)) >>> 0 });
+/**
+ * 한달사용 리뷰인지: 목록에서 누른 버튼이 '한달리뷰쓰고 …'였으면. 작성 화면을 바로 열었으면 제목이 '한달(사용) 리뷰…'일 때만
+ * (상품 이름에 '한달'이 들어 있어도 처음 리뷰에 '한 달 지나서…'라고 쓰지 않게)
+ */
+const isMonthReview = (task) => (task ? /한\s*달/.test(task.kind || '') : /한\s*달\s*(사용\s*)?(리뷰|후기)/.test(document.title || ''));
+
+function makeText(rating, minChars, month = false) {
+  const d = buildDraft({ rating, month, seed: (now() ^ Math.floor(Math.random() * 1e9)) >>> 0 });
   let text = d.text;
-  for (let i = 0; minChars && text.length < minChars && i < 6; i++) text += ' ' + PAD_LINES[i % PAD_LINES.length];
+  const pads = month ? PAD_LINES.slice(1) : PAD_LINES; // 한 달 뒤에 '잘 받았습니다'는 빼고
+  for (let i = 0; minChars && text.length < minChars && i < 6; i++) text += ' ' + pads[i % pads.length];
   return { text, summary: d.summary };
 }
 
@@ -424,7 +431,7 @@ async function runForm(rating, task, form) {
     }
 
     UI.bar({ title, msg: '글을 넣는 중…' });
-    const { text, summary } = makeText(rating, info.minChars);
+    const { text, summary } = makeText(rating, info.minChars, isMonthReview(task));
     const textOk = fillText(document.querySelector('[data-rh="text"]'), text);
     if (info.summary && summary) fillText(document.querySelector('[data-rh="summary"]'), info.summary.max ? summary.slice(0, info.summary.max) : summary);
     await sleep(200);

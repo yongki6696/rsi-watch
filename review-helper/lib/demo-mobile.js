@@ -12,7 +12,7 @@
 //   spapages  일곱 상품, 페이지 번호 · 주소는 그대로이고 화면만 다시 그린다
 //             start=3 처음부터 3페이지를 보여 준다 · latepager=1 페이지 번호는 화면을 내려야 그린다 (늦게 뜨는 페이지 번호)
 // 그 밖에: slow=1 목록을 1.8초 늦게 그린다 · flaky=m4 두 번째로 목록을 그릴 때만 그 상품이 빠진다 (다시 해 보기 시험)
-//   label=mix 실제 네이버페이 결제내역처럼 상품 하나 건너 버튼 글자가 '리뷰쓰고 최대+150원', 옆 버튼은 '다시 담기'
+//   label=mix 실제 네이버페이 결제내역처럼 상품 하나 건너 버튼 글자가 '리뷰쓰고 최대+150원'(텀블러는 '한달리뷰쓰고 최대 +300원'), 옆 버튼은 '다시 담기'
 // page 모드의 등록 완료 화면에는 '다른 상품도 리뷰를 남겨 주세요'(이어폰 리뷰쓰기)가 나온다 (목록이 아닌데 리뷰쓰기 버튼이 있는 화면)
 
 export const MOBILE_ITEMS = [
@@ -44,13 +44,16 @@ ${style}</style></head><body>${body}</body></html>`;
 
 const POINTS = ['+150원', '+1,000원', '+1,150원'];
 
-/** mix: 실제 네이버페이 결제내역처럼 상품 하나 건너 '리뷰쓰고 최대+150원'(글자가 안쪽 칸 둘로 나뉨), 옆 버튼은 '다시 담기' */
+/**
+ * mix: 실제 네이버페이 결제내역처럼 상품 하나 건너 '리뷰쓰고 최대+150원'(글자가 안쪽 칸 둘로 나뉨), 옆 버튼은 '다시 담기'.
+ * 텀블러(m4)는 산 지 한 달이 지난 상품처럼 '한달리뷰쓰고 최대 +300원'.
+ */
 function listItem(it, state, mode, useMore, mix) {
   const reviewed = it.reviewed || state.reviewed.has(it.id);
   const idx = MOBILE_ITEMS.indexOf(it);
-  const label = mix && idx % 2 === 1
-    ? `<span class="act_text"><span class="act_main">리뷰쓰고 최대</span><em class="act_point">${POINTS[Math.floor(idx / 2) % POINTS.length]}</em></span>`
-    : '리뷰쓰기';
+  const label = !mix || idx % 2 === 0 ? '리뷰쓰기'
+    : it.id === 'm4' ? '<span class="act_text"><span class="act_main">한달리뷰쓰고 최대</span><em class="act_point">+300원</em></span>'
+      : `<span class="act_text"><span class="act_main">리뷰쓰고 최대</span><em class="act_point">${POINTS[Math.floor(idx / 2) % POINTS.length]}</em></span>`;
   let btn;
   if (reviewed) btn = '<button type="button" class="btn">리뷰보기</button>';
   else if (mode === 'page') btn = `<a class="btn review" href="/m/naver/review/write?item=${it.id}&amp;mode=page">${label}</a>`;

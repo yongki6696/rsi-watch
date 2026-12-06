@@ -61,6 +61,23 @@ test('한줄 요약: 별점과 같은 방향의 태그 두 개, 길면 별점 �
   assert.equal(buildDraft({ rating: 4, memo: '아주 길게 쓴 메모라서 한줄 요약으로 쓰기에는 너무 길어요 정말로', seed: 1 }).summary, '만족해요');
 });
 
+test('한달사용 리뷰: 한 달이 지난 지금의 느낌으로 시작하고, 처음 리뷰에는 한 달 이야기가 없다', () => {
+  for (let rating = 1; rating <= 5; rating++) {
+    for (let seed = 1; seed <= 40; seed++) {
+      const m = buildDraft({ rating, month: true, seed });
+      assert.match(m.text, /^(구매하고 )?한 달/, `${rating}점: ${m.text}`);
+      assert.ok(m.text.length >= 20, m.text);
+      assert.ok(!m.text.includes('잘 받았'), `한 달 뒤에 '잘 받았습니다'는 어색하다: ${m.text}`);
+      const d = buildDraft({ rating, seed });
+      assert.ok(!/한 달/.test(d.text), `${rating}점: ${d.text}`);
+    }
+  }
+  // 나머지(태그·메모·요약)는 처음 리뷰와 같다
+  const m = buildDraft({ rating: 5, tags: ['fast', 'tasty'], memo: '아이가 잘 먹어요', month: true, seed: 7 });
+  assert.match(m.text, /아이가 잘 먹어요\./);
+  assert.equal(m.summary, buildDraft({ rating: 5, tags: ['fast', 'tasty'], memo: '아이가 잘 먹어요', seed: 7 }).summary);
+});
+
 test('메모 다듬기와 태그 이름', () => {
   assert.equal(tidyMemo('  잘   쓰고 있어요 '), '잘 쓰고 있어요.');
   assert.equal(tidyMemo('좋아요!'), '좋아요!');

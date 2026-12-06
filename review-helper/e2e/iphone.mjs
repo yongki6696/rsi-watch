@@ -334,7 +334,7 @@ test('리뷰쓰기 버튼이 없는 화면에는 작은 ★만 띄우고, [진�
   assert.deepEqual(env.errors, []);
 });
 
-test('실제 결제내역처럼 버튼 글자가 "리뷰쓰고 최대+150원"인 상품도, "리뷰쓰기"와 섞여 있어도 빠짐없이 모아 올린다', T, async (t) => {
+test('실제 결제내역처럼 버튼 글자가 "리뷰쓰고 최대+150원"·"한달리뷰쓰고 최대 +300원"인 상품도 "리뷰쓰기"와 섞여 있어도 빠짐없이 올리고, 한달리뷰는 한 달 써 본 글로 쓴다', T, async (t) => {
   const env = await setup();
   t.after(env.close);
   const { page } = env;
@@ -344,11 +344,15 @@ test('실제 결제내역처럼 버튼 글자가 "리뷰쓰고 최대+150원"인
   assert.ok(!names.some((n) => /담기|리뷰쓰고/.test(n)), `버튼 글자를 상품 이름으로 읽지 않는다 (${names})`);
   await ui(page, '.sheet .links button:has-text("진단 복사")').click();
   await until(() => env.clip.length === 1, 5000, '진단 복사');
-  assert.match(env.clip[0], /리뷰쓰기 버튼: 3개 — .*\[리뷰쓰기\].*\[리뷰쓰기\].*\[리뷰쓰기\]/, '적립금 글자는 빼고 같은 종류(리뷰쓰기)로 본다');
+  assert.match(env.clip[0], /리뷰쓰기 버튼: 3개 — .*\[리뷰쓰기\].*\[리뷰쓰기\].*\[한달리뷰쓰기\]/, '적립금 글자는 빼고 종류(리뷰쓰기·한달리뷰쓰기)만 본다');
+  assert.match(await textOf(ui(page, '.row:has-text("텀블러") .meta')), /한달리뷰쓰기/, '한달 리뷰는 목록에 표시한다');
   await go.click();
   assert.match(await summary(page, 120000), /3개 중 3개/);
   assert.deepEqual(env.received(), [['m1', 5, 'page'], ['m2', 5, 'page'], ['m4', 4, 'page']]);
   assert.deepEqual(env.demo.state.received[1].answers, ['편해요'], '추가 질문도 별점에 맞춰 고른다');
+  const [r1, r2, r4] = env.demo.state.received.map((r) => r.content);
+  assert.match(r4, /^(구매하고 )?한 달/, `한달리뷰는 한 달 써 본 글로 쓴다 (${r4})`);
+  assert.ok(!/한 달/.test(r1) && !/한 달/.test(r2), `처음 리뷰에는 한 달 이야기를 쓰지 않는다 (${r1} / ${r2})`);
   assert.deepEqual(env.errors, []);
 });
 

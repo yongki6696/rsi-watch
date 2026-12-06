@@ -47,6 +47,15 @@ const OPENERS = {
   1: ['많이 아쉬운 구매였어요.', '기대와 달라서 실망했어요.'],
 };
 
+// 한달사용 리뷰: 처음 리뷰와 겹치지 않게, 한 달이 지난 지금의 느낌으로 시작한다 (이것도 어떤 상품에도 맞는 말만)
+const MONTH_OPENERS = {
+  5: ['구매하고 한 달이 지났는데 여전히 아주 만족해요.', '한 달이 지난 지금도 정말 마음에 들어요.', '한 달 지나서 봐도 구매하길 잘했어요.'],
+  4: ['한 달이 지났는데 대체로 만족해요.', '한 달 지나서 봐도 괜찮은 구매였어요.', '한 달이 지난 지금도 만족스러운 편이에요.'],
+  3: ['한 달이 지났는데 무난한 편이에요.', '한 달 지나서 보니 그럭저럭 괜찮아요.'],
+  2: ['한 달이 지나고 보니 조금 아쉬워요.', '한 달 지나서 보니 기대보다는 아쉬웠어요.'],
+  1: ['한 달이 지나고 보니 많이 아쉬워요.', '한 달 지나서 보니 기대와 달라서 실망했어요.'],
+};
+
 const CLOSERS = {
   5: ['만족합니다!', '잘 받았습니다. 감사합니다.', '좋은 상품 감사합니다.'],
   4: ['잘 받았습니다.', '만족합니다.', '좋은 상품 감사합니다.'],
@@ -66,10 +75,11 @@ export function tidyMemo(memo) {
 }
 
 /**
- * @param {{rating:number, tags?:string[], memo?:string, seed?:number}} input
+ * @param {{rating:number, tags?:string[], memo?:string, seed?:number, month?:boolean}} input
+ *   month: 한달사용 리뷰 (산 지 한 달 뒤에 쓰는 리뷰)
  * @returns {{text:string, summary:string}}
  */
-export function buildDraft({ rating, tags = [], memo = '', seed = 1 }) {
+export function buildDraft({ rating, tags = [], memo = '', seed = 1, month = false }) {
   const r = Math.min(5, Math.max(1, Math.round(Number(rating) || 0)));
   const rand = seededRandom(seed);
   const pick = (arr) => arr[Math.floor(rand() * arr.length) % arr.length];
@@ -81,7 +91,7 @@ export function buildDraft({ rating, tags = [], memo = '', seed = 1 }) {
 
   const goodLines = good.map((t) => pick(t.lines));
   const badLines = bad.map((t) => pick(t.lines));
-  const parts = [pick(OPENERS[r])];
+  const parts = [pick((month ? MONTH_OPENERS : OPENERS)[r])];
 
   if (r >= 3) {
     parts.push(...goodLines);
@@ -101,7 +111,7 @@ export function buildDraft({ rating, tags = [], memo = '', seed = 1 }) {
   if (memoLine) parts.push(memoLine);
 
   if (closingTags.length) parts.push(...closingTags.map((t) => pick(t.lines)));
-  else parts.push(pick(CLOSERS[r]));
+  else parts.push(pick(month ? CLOSERS[r].filter((c) => !c.startsWith('잘 받았')) : CLOSERS[r])); // 한 달 뒤에 '잘 받았습니다'는 어색하다
 
   let text = parts.join(' ');
   if (text.length < 20) text += ' 잘 받았습니다.';
