@@ -45,20 +45,16 @@ test('찾은 목록 반영: 새 항목 추가, 초안 유지, 안 보이면 gone
   r = s.applyScan('naver', [T('a')], 'https://example.com/list?page=2', { markGone: false });
   assert.equal(r.gone, 0);
   assert.equal(s.getItem(itemIdFor('naver', 'b')).status, 'pending');
-
-  // 다른 사이트 항목은 건드리지 않는다
-  s.applyScan('coupang', [], 'https://example.com/c');
-  assert.equal(s.getItem(idA).status, 'pending');
 });
 
 test('완료·건너뜀 항목은 목록에서 빠져도 그대로 둔다', () => {
   const s = new Store(tmpFile()).load();
-  s.applyScan('coupang', [T('x'), T('y')], '');
-  const x = itemIdFor('coupang', 'x');
-  const y = itemIdFor('coupang', 'y');
+  s.applyScan('naver', [T('x'), T('y')], '');
+  const x = itemIdFor('naver', 'x');
+  const y = itemIdFor('naver', 'y');
   s.updateItem(x, { status: 'done', postedAt: 1 });
   s.updateItem(y, { status: 'skipped' });
-  s.applyScan('coupang', [], '');
+  s.applyScan('naver', [], '');
   assert.equal(s.getItem(x).status, 'done');
   assert.equal(s.getItem(y).status, 'skipped');
 });
@@ -95,7 +91,7 @@ test('설정 검사와 접속 토큰', () => {
   assert.equal(s.settings.preview, 'uncertain');
   assert.equal(s.settings.scanMore, 10);
   assert.equal(s.settings.listUrls.naver, '');
-  assert.equal(s.settings.listUrls.coupang, 'https://example.com/x');
+  assert.equal('coupang' in s.settings.listUrls, false, '쿠팡 주소는 받지 않는다');
   assert.equal(s.settings.aiModel, 'claude-opus-5-5');
 
   s.addToken('tok-1');
@@ -107,4 +103,26 @@ test('설정 검사와 접속 토큰', () => {
   assert.match(pin, /^\d{6}$/);
   assert.ok(!s.hasToken('tok-1'), 'PIN을 바꾸면 토큰도 무효');
   assert.equal(typeof old, 'string');
+});
+
+test('예전 버전에서 쓰던 쿠팡 항목·설정·기록은 열 때 버린다', () => {
+  const f = tmpFile();
+  fs.writeFileSync(f, JSON.stringify({
+    settings: { autoSubmit: false, scanCoupang: true, listUrls: { naver: 'https://example.com/n', coupang: 'https://example.com/c' } },
+    items: {
+      'naver-aaa': { platform: 'naver', key: 'a', name: '네이버 상품', status: 'pending' },
+      'coupang-bbb': { platform: 'coupang', key: 'b', name: '쿠팡 상품', status: 'pending' },
+    },
+    history: [{ at: 1, platform: 'naver', name: '네이버 상품' }, { at: 2, platform: 'coupang', name: '쿠팡 상품' }],
+    learned: { naver: 'https://example.com/n', coupang: 'https://example.com/c' },
+    scans: { naver: { at: 1, count: 1 }, coupang: { at: 1, count: 0 } },
+  }));
+  const s = new Store(f).load();
+  assert.deepEqual(s.items().map((i) => i.name), ['네이버 상품']);
+  assert.equal(s.settings.autoSubmit, false, '네이버 설정은 그대로');
+  assert.equal('scanCoupang' in s.settings, false);
+  assert.deepEqual(s.settings.listUrls, { naver: 'https://example.com/n' });
+  assert.deepEqual(s.data.history.map((h) => h.platform), ['naver']);
+  assert.deepEqual(Object.keys(s.data.learned), ['naver']);
+  assert.deepEqual(Object.keys(s.data.scans), ['naver']);
 });

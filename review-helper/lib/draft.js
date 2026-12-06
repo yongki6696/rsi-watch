@@ -1,6 +1,6 @@
 // 사용자가 고른 별점·태그·메모로 리뷰 문장을 만든다 (인터넷 연결 없이 동작).
 // 원칙: 사용자가 고르거나 쓴 내용만 문장으로 옮긴다. 써 보지 않은 기능이나 경험은 지어내지 않는다.
-import { seededRandom, norm } from './util.js';
+import { seededRandom, norm } from './pure.js';
 
 export const TAGS = [
   // 좋았던 점

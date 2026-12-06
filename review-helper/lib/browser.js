@@ -389,19 +389,6 @@ export class BrowserManager {
     }
   }
 
-  /** 사이트 기록(쿠키·저장소)을 지운다: 막힌 상태를 풀고 새로 시작할 때. */
-  async clearSite({ cookieDomain = null, origins = [] } = {}) {
-    const ctx = await this.ensure();
-    if (cookieDomain) await ctx.clearCookies({ domain: cookieDomain }).catch(() => {});
-    if (origins.length && this.browser) {
-      try {
-        const s = await this.browser.newBrowserCDPSession();
-        for (const origin of origins) await s.send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' }).catch(() => {});
-        await s.detach().catch(() => {});
-      } catch { /* 무시 */ }
-    }
-  }
-
   /** 이 앱이 띄운 브라우저는 정상 종료(로그인 정보가 저장되도록)하고, 원래 떠 있던 브라우저는 연결만 끊는다. */
   async close() {
     this.closed = true;

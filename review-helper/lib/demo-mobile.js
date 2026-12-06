@@ -1,0 +1,154 @@
+// 아이폰 스크립트(Userscripts) 시험용 "가짜 네이버 모바일" 화면. 실제 네이버가 아니라 이 PC 안에서만 뜬다.
+// 실제 화면 구조는 모르므로, 리뷰 작성 화면이 뜨는 흔한 방식 네 가지를 흉내 낸다.
+//   /m/naver/history?mode=page   [리뷰쓰기] 링크 → 같은 탭에서 작성 화면 → 등록하면 완료 화면 (텀블러는 [더보기] 뒤에 숨어 있음)
+//   /m/naver/history?mode=popup  [리뷰쓰기] → 새 창(window.open) → 등록할지 묻고(confirm), 알림 뒤 창이 닫힘 (목록은 그대로)
+//   /m/naver/history?mode=modal  [리뷰쓰기] → 목록 위 창: 별점부터 고르면 별이 다시 그려지고 글칸이 나옴 → 등록하면 창이 닫히고 알림
+//   /m/naver/history?mode=frame  [리뷰쓰기] → 목록 위 창 안의 안쪽 창(iframe) 작성 화면, 별점은 라디오 버튼
+// 이어폰(m2)은 사이트가 묻는 필수 질문(착용감)이 있다. 빠진 칸은 알림창 대신 화면 안 빨간 글로 알려 준다.
+
+export const MOBILE_ITEMS = [
+  { id: 'm1', name: '[무료배송] 국내산 햇 꿀고구마 3kg 한입 사이즈', option: '중량: 3kg / 1개', price: '15,900원', date: '11.28.', color: '#c9773f', glyph: '고' },
+  { id: 'm2', name: '무선 블루투스 이어폰 노이즈캔슬링 화이트', option: '색상: 화이트 / 1개', price: '39,800원', date: '11.25.', color: '#7f97a8', glyph: '이', question: { q: '착용감은 어떤가요?', opts: ['편해요', '보통이에요', '불편해요'] } },
+  { id: 'm3', name: '극세사 겨울 차렵이불 퀸', option: '사이즈: 퀸 / 그레이', price: '45,000원', date: '11.10.', color: '#9a8cb6', glyph: '불', reviewed: true },
+  { id: 'm4', name: '스테인리스 텀블러 600ml 보온보냉', option: '색상: 블랙 / 1개', price: '12,800원', date: '10.30.', color: '#4f5d63', glyph: '텀', more: true },
+];
+
+const MODES = ['page', 'popup', 'modal', 'frame'];
+const LABELS = ['', '별로예요', '그저 그래요', '보통이에요', '좋아요', '최고예요'];
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const page = (title, body, style = '') => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>${esc(title)}</title>
+<style>body{font-family:-apple-system,system-ui,'Apple SD Gothic Neo',sans-serif;margin:0;background:#f2f3f5;color:#222;font-size:15px}
+.top{position:sticky;top:0;background:#fff;border-bottom:1px solid #e5e5e5;padding:12px 16px;font-weight:700;z-index:5}.top small{font-weight:400;color:#999;margin-left:6px}
+.btn{display:inline-block;font:inherit;font-size:14px;padding:8px 12px;border-radius:6px;border:1px solid #ddd;background:#fff;color:#333;text-decoration:none;cursor:pointer}
+.btn.review{border-color:#03c75a;color:#03a94d;font-weight:700}
+.err{color:#e52528;font-size:13px;margin:6px 0 0}.err[hidden]{display:none}
+.toast{position:fixed;left:50%;bottom:40px;transform:translateX(-50%);background:rgba(0,0,0,.8);color:#fff;padding:10px 16px;border-radius:8px;font-size:14px;z-index:20}
+${style}</style></head><body>${body}</body></html>`;
+
+function listItem(it, state, mode) {
+  const reviewed = it.reviewed || state.reviewed.has(it.id);
+  let btn;
+  if (reviewed) btn = '<button type="button" class="btn">리뷰보기</button>';
+  else if (mode === 'page') btn = `<a class="btn review" href="/m/naver/review/write?item=${it.id}&amp;mode=page">리뷰쓰기</a>`;
+  else btn = `<button type="button" class="btn review" data-item="${it.id}">리뷰쓰기</button>`;
+  const hidden = it.more && mode === 'page';
+  return `<li class="pay_item${hidden ? ' more' : ''}"${hidden ? ' hidden' : ''} data-id="${it.id}">
+    <div class="pay_date">${esc(it.date)} 결제 · <span class="state">구매확정</span></div>
+    <div class="goods"><img src="/img/${it.id}.svg" alt="" width="64" height="64"><div class="goods_info"><strong class="goods_name">${esc(it.name)}</strong><p class="goods_opt">${esc(it.option)}</p><p class="goods_price">${esc(it.price)}</p></div></div>
+    <div class="btns">${btn}<button type="button" class="btn">재구매</button></div></li>`;
+}
+
+const LIST_SCRIPT = {
+  page: '',
+  popup: `document.addEventListener('click',(e)=>{const b=e.target.closest('.btn.review');if(!b)return;window.open('/m/naver/review/write?item='+b.dataset.item+'&mode=popup','_blank');});`,
+  // 별점을 처음 고르면 창 전체를 다시 그린다 (별 요소가 새로 만들어진다). 그다음부터는 별 색만 바꾼다.
+  modal: `const names=${JSON.stringify(Object.fromEntries(MOBILE_ITEMS.map((i) => [i.id, i.name])))};const labels=${JSON.stringify(LABELS)};
+let cur=null,rating=0;const L=document.getElementById('layer');
+function starsHtml(){return [1,2,3,4,5].map(n=>'<button type="button" class="star'+(n<=rating?' on':'')+'" aria-label="'+n+'점">★</button>').join('');}
+function render(){if(!cur){L.hidden=true;L.innerHTML='';return;}L.hidden=false;
+ L.innerHTML='<div class="sheet"><div class="sheet_head"><b>리뷰 쓰기</b><button type="button" class="close">닫기</button></div><p class="gname">'+names[cur]+'</p>'
+ +'<p class="ask">상품은 만족하셨나요?</p><div class="stars">'+starsHtml()+'</div><p class="star_txt">'+(rating?labels[rating]:'별점을 선택해 주세요')+'</p>'
+ +(rating?'<textarea id="txt" placeholder="상품에 대한 솔직한 리뷰를 남겨 주세요."></textarea><p class="err" id="err" hidden></p><button type="button" class="submit">등록</button>':'')+'</div>';}
+function toast(t){const d=document.createElement('div');d.className='toast';d.textContent=t;document.body.appendChild(d);setTimeout(()=>d.remove(),2500);}
+document.addEventListener('click',async(e)=>{
+ const b=e.target.closest('.btn.review');if(b){cur=b.dataset.item;rating=0;render();return;}
+ if(e.target.closest('#layer .close')){cur=null;render();return;}
+ const s=e.target.closest('#layer .star');if(s){const n=[...L.querySelectorAll('.star')].indexOf(s)+1;const first=!rating;rating=n;if(first)render();else{L.querySelectorAll('.star').forEach((x,i)=>x.classList.toggle('on',i<n));L.querySelector('.star_txt').textContent=labels[n];}return;}
+ if(e.target.closest('#layer .submit')){const t=document.getElementById('txt').value.trim();const err=document.getElementById('err');
+  if(t.length<10){err.textContent='리뷰를 10자 이상 입력해 주세요.';err.hidden=false;return;}
+  await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({site:'mobile',mode:'modal',item:cur,rating,content:t,answers:[]})});
+  const li=document.querySelector('.pay_item[data-id="'+cur+'"] .btn.review');if(li){li.outerHTML='<button type="button" class="btn">리뷰보기</button>';}
+  cur=null;render();toast('리뷰가 등록되었습니다.');}
+});`,
+  frame: `const L=document.getElementById('layer');
+function toast(t){const d=document.createElement('div');d.className='toast';d.textContent=t;document.body.appendChild(d);setTimeout(()=>d.remove(),2500);}
+document.addEventListener('click',(e)=>{
+ const b=e.target.closest('.btn.review');if(b){L.hidden=false;L.innerHTML='<div class="sheet frame"><div class="sheet_head"><b>리뷰 쓰기</b><button type="button" class="close">닫기</button></div><iframe src="/m/naver/review/write?item='+b.dataset.item+'&mode=frame" title="리뷰 쓰기"></iframe></div>';return;}
+ if(e.target.closest('#layer .close')){L.hidden=true;L.innerHTML='';}
+});
+window.addEventListener('message',(e)=>{if(!e.data||e.data.type!=='review-done')return;
+ const li=document.querySelector('.pay_item[data-id="'+e.data.item+'"] .btn.review');if(li){li.outerHTML='<button type="button" class="btn">리뷰보기</button>';}
+ setTimeout(()=>{L.hidden=true;L.innerHTML='';toast('리뷰가 등록되었습니다.');},1200);});`,
+};
+
+function historyPage(state, mode) {
+  const rows = MOBILE_ITEMS.map((it) => listItem(it, state, mode)).join('');
+  const more = mode === 'page' ? '<button type="button" class="btn more_btn" onclick="document.querySelectorAll(\'.pay_item.more\').forEach(e=>e.hidden=false);this.remove()">더보기</button>' : '';
+  return page('결제내역 (체험용 가짜 페이지)', `<div class="top">결제내역<small>체험용 가짜 화면 · ${mode}</small></div>
+    <ul class="pay_list">${rows}</ul>${more}<div id="layer" class="layer" hidden></div>
+    <script>${LIST_SCRIPT[mode]}</script>`,
+  `.pay_list{list-style:none;margin:0;padding:8px}.pay_item{background:#fff;border-radius:12px;padding:14px;margin-bottom:8px}.pay_item[hidden]{display:none}.pay_date{font-size:13px;color:#888;margin-bottom:8px}.state{color:#03a94d;font-weight:700}
+  .goods{display:flex;gap:12px}.goods img{border-radius:8px;flex:none}.goods_info{min-width:0}.goods_name{display:block;font-size:15px}.goods_opt,.goods_price{margin:3px 0 0;font-size:13px;color:#777}
+  .btns{display:flex;gap:6px;margin-top:12px}.btns .btn{flex:1;text-align:center}.more_btn{display:block;width:calc(100% - 16px);margin:0 8px 16px}
+  .layer{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;z-index:10}.layer[hidden]{display:none}
+  .sheet{background:#fff;width:100%;border-radius:16px 16px 0 0;padding:16px;box-sizing:border-box;max-height:92vh;overflow:auto}.sheet_head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+  .sheet .close{border:0;background:none;color:#666;font:inherit}.gname{font-size:14px;color:#555}.ask{font-weight:700;text-align:center;margin:14px 0 6px}
+  .stars{display:flex;justify-content:center;gap:4px}.star{border:0;background:none;font-size:36px;color:#ddd;padding:0 2px}.star.on{color:#03c75a}.star_txt{text-align:center;color:#777;font-size:14px;margin:4px 0 10px}
+  #txt{width:100%;height:120px;box-sizing:border-box;border:1px solid #ddd;border-radius:8px;padding:10px;font:inherit}.submit{width:100%;margin-top:10px;padding:14px;border:0;border-radius:8px;background:#03c75a;color:#fff;font:inherit;font-weight:700}
+  .sheet.frame{height:88vh;display:flex;flex-direction:column}.sheet.frame iframe{flex:1;border:0;width:100%}`);
+}
+
+function writePage(item, mode) {
+  const radios = mode === 'frame';
+  const stars = radios
+    ? [1, 2, 3, 4, 5].map((n) => `<input type="radio" name="score" id="score${n}" value="${n}" class="score_input"><label for="score${n}" class="score_label">★<span class="blind">${n}점</span></label>`).join('')
+    : [1, 2, 3, 4, 5].map((n) => `<button type="button" class="star_btn" aria-label="별점 ${n}점">★</button>`).join('');
+  const q = item.question;
+  const question = q ? `<section class="qbox"><p class="q_title">${esc(q.q)} <em>(필수)</em></p><div class="q_opts">${q.opts.map((o, i) => `<label><input type="radio" name="q1" value="${i + 1}"> ${esc(o)}</label>`).join('')}</div><p class="err" id="qerr" hidden></p></section>` : '';
+  const after = {
+    page: "location.replace('/m/naver/review/done?mode=page');",
+    popup: "alert('리뷰가 등록되었습니다.');window.close();",
+    frame: "document.body.innerHTML='<p class=\"done\">리뷰가 등록되었습니다.</p>';parent.postMessage({type:'review-done',item},'*');",
+  }[mode];
+  return page('리뷰 쓰기 (체험용)', `${mode === 'frame' ? '' : '<div class="top">리뷰 쓰기<small>체험용 가짜 화면</small></div>'}<main class="write">
+    <div class="prod"><img src="/img/${item.id}.svg" width="52" height="52" alt=""><div><b>${esc(item.name)}</b><p>${esc(item.option)}</p></div></div>
+    <section class="star_box"><p class="ask">상품은 만족하셨나요?</p><div class="stars">${stars}</div><p class="star_txt">별점을 선택해 주세요</p><p class="err" id="serr" hidden></p></section>
+    ${question}
+    <section><textarea id="content" placeholder="다른 구매자에게 도움이 되도록 솔직한 리뷰를 남겨 주세요."></textarea><p class="guide">최소 10자 이상 작성해 주세요.</p><p class="err" id="terr" hidden></p></section>
+    <button type="button" class="submit">등록</button>
+  </main>
+  <script>
+  const item=${JSON.stringify(item.id)};const labels=${JSON.stringify(LABELS)};let rating=0;
+  ${radios
+    ? "document.querySelectorAll('.score_input').forEach(r=>r.addEventListener('change',()=>{rating=+r.value;document.querySelector('.star_txt').textContent=labels[rating];document.querySelectorAll('.score_label').forEach((l,i)=>l.classList.toggle('on',i<rating));}));"
+    : "const stars=[...document.querySelectorAll('.star_btn')];stars.forEach((b,i)=>b.addEventListener('click',()=>{rating=i+1;stars.forEach((s,j)=>s.classList.toggle('on',j<=i));document.querySelector('.star_txt').textContent=labels[rating];}));"}
+  document.querySelector('.submit').addEventListener('click',async()=>{
+    document.querySelectorAll('.err').forEach(e=>e.hidden=true);
+    const show=(id,t)=>{const e=document.getElementById(id);e.textContent=t;e.hidden=false;};
+    if(!rating)return show('serr','별점을 선택해 주세요.');
+    const qa=document.querySelector('.qbox');const picked=qa?qa.querySelector('input:checked'):null;
+    if(qa&&!picked)return show('qerr','필수 항목을 선택해 주세요.');
+    const content=document.getElementById('content').value;
+    if(content.trim().length<10)return show('terr','리뷰를 10자 이상 입력해 주세요.');
+    ${mode === 'popup' ? "if(!confirm('리뷰를 등록하시겠습니까?'))return;" : ''}
+    await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({site:'mobile',mode:${JSON.stringify(mode)},item,rating,content,answers:picked?[picked.parentElement.textContent.trim()]:[]})});
+    ${after}
+  });
+  </script>`,
+  `.write{background:#fff;padding:16px;min-height:100vh;box-sizing:border-box}.prod{display:flex;gap:10px;align-items:center}.prod img{border-radius:8px}.prod p{margin:2px 0;color:#777;font-size:13px}
+  .star_box{text-align:center;margin:16px 0}.ask{font-weight:700}.stars{display:flex;justify-content:center;gap:2px}.star_btn{border:0;background:none;font-size:36px;color:#ddd;padding:0 2px}.star_btn.on{color:#03c75a}
+  .score_input{position:absolute;opacity:0;width:1px;height:1px}.score_label{font-size:36px;color:#ddd;padding:0 2px;cursor:pointer}.score_label.on{color:#03c75a}.blind{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+  .star_txt{color:#777;font-size:14px}.qbox{border-top:1px solid #eee;padding:12px 0}.q_title{font-weight:700;margin:0 0 8px}.q_title em{color:#e52528;font-style:normal;font-size:12px}.q_opts{display:flex;gap:12px;flex-wrap:wrap}
+  #content{width:100%;height:160px;box-sizing:border-box;border:1px solid #ddd;border-radius:8px;padding:12px;font:inherit}.guide{font-size:12px;color:#999;margin:4px 0}
+  .submit{width:100%;margin-top:14px;padding:15px;border:0;border-radius:8px;background:#03c75a;color:#fff;font:inherit;font-weight:700}.done{padding:40px 16px;text-align:center;font-weight:700}`);
+}
+
+function donePage(mode) {
+  return page('리뷰 등록 완료 (체험용)', `<div class="top">리뷰 쓰기</div><main style="padding:40px 16px;text-align:center"><h2>리뷰가 등록되었습니다.</h2><p>소중한 리뷰 감사합니다.</p><a class="btn" href="/m/naver/history?mode=${esc(mode)}">결제내역으로</a></main>`);
+}
+
+/** /m/naver/... 요청을 처리했으면 true. */
+export function handleMobile(url, state, send) {
+  const p = url.pathname;
+  const mode = MODES.includes(url.searchParams.get('mode')) ? url.searchParams.get('mode') : 'page';
+  if (p === '/m/naver/history') { send(200, historyPage(state, mode)); return true; }
+  if (p === '/m/naver/review/write') {
+    const item = MOBILE_ITEMS.find((i) => i.id === url.searchParams.get('item'));
+    if (!item || mode === 'modal') return false;
+    send(200, writePage(item, mode));
+    return true;
+  }
+  if (p === '/m/naver/review/done') { send(200, donePage(mode)); return true; }
+  return false;
+}

@@ -165,7 +165,7 @@ test('이 PC에서 접속하는 경우와 요청 검사', async (t) => {
 });
 
 // 브라우저가 없는 경로를 줘서 작업은 바로 실패하게 하고(실제 사이트에 접속하지 않음), 고르는 규칙만 본다.
-test('한 번에 등록과 "쿠팡도 찾기" (브라우저 없이)', async (t) => {
+test('한 번에 등록과 네이버만 찾기 (브라우저 없이)', async (t) => {
   const app = await createApp({
     dataDir: tmpDir(),
     port: 0,
@@ -177,17 +177,17 @@ test('한 번에 등록과 "쿠팡도 찾기" (브라우저 없이)', async (t) 
   });
   t.after(() => app.close());
 
-  await t.test('[작성할 리뷰 찾기]는 기본으로 네이버만, 설정을 켜면 쿠팡도 찾는다', async () => {
-    assert.equal(app.store.settings.scanCoupang, false);
+  await t.test('[작성할 리뷰 찾기]는 네이버만 찾고, 쿠팡은 받지 않는다', async () => {
     const a = await raw(app, { method: 'POST', path: '/api/scan', ...J({ platform: 'all' }) });
     assert.equal(a.status, 202);
     assert.deepEqual(a.json.jobs.map((j) => j.platform), ['naver']);
-    const one = await raw(app, { method: 'POST', path: '/api/scan', ...J({ platform: 'coupang' }) });
-    assert.deepEqual(one.json.jobs.map((j) => j.platform), ['coupang'], '쿠팡만 콕 집어 찾는 건 된다');
-    await raw(app, { method: 'PUT', path: '/api/settings', ...J({ scanCoupang: true }) });
-    const b = await raw(app, { method: 'POST', path: '/api/scan', ...J({ platform: 'all' }) });
-    assert.deepEqual(b.json.jobs.map((j) => j.platform), ['naver', 'coupang']);
     await waitIdle(app);
+    const one = await raw(app, { method: 'POST', path: '/api/scan', ...J({ platform: 'coupang' }) });
+    assert.equal(one.status, 400, '쿠팡은 뺐다');
+    const login = await raw(app, { method: 'POST', path: '/api/login', ...J({ platform: 'coupang' }) });
+    assert.equal(login.status, 400);
+    assert.equal('scanCoupang' in app.store.settings, false);
+    assert.deepEqual(Object.keys(app.store.settings.listUrls), ['naver']);
   });
 
   await t.test('올릴 수 없는 상품은 빼고, 하나도 없으면 아무것도 바꾸지 않는다', async () => {

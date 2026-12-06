@@ -1,15 +1,16 @@
 {
   "name": "review-helper",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
-  "description": "네이버·쿠팡에서 산 상품의 리뷰를 쉽게 남기도록 도와주는 개인용 웹앱 (별점·느낌은 직접 고르고, 나머지는 자동)",
+  "description": "네이버에서 산 상품의 리뷰를 쉽게 남기도록 도와주는 개인용 도구 (별점은 직접 고르고, 나머지는 자동). PC 프로그램과 아이폰 사파리용 스크립트.",
   "type": "module",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "demo": "node server.js --demo",
     "test": "node --test",
-    "test:e2e": "node --test --test-concurrency=1 e2e/e2e.mjs"
+    "test:e2e": "node --test --test-concurrency=1 e2e/e2e.mjs e2e/iphone.mjs",
+    "build:iphone": "node iphone/build.mjs"
   },
   "engines": {
     "node": ">=18.17"

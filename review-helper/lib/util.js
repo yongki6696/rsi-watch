@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 
-export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+export { norm, seededRandom } from './pure.js';
 
-export const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** 에러 메시지 첫 줄만 (Playwright 에러는 아주 길다). */
 export const firstLine = (e) => String((e && e.message) || e || '').split('\n')[0].slice(0, 300);
@@ -23,18 +23,6 @@ export function randomToken(bytes = 24) {
 
 export function randomName(len = 16) {
   return crypto.randomBytes(len).toString('hex').slice(0, len);
-}
-
-/** 시드가 같으면 같은 순서를 내는 작은 난수 생성기 (mulberry32). */
-export function seededRandom(seed) {
-  let a = (Number(seed) >>> 0) || 1;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 export function stripHash(url) {

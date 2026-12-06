@@ -15,7 +15,6 @@
   --bad-soft: #fdecec;
   --star: #f5a524;
   --naver: #0a8f47;
-  --coupang: #c2410c;
   --radius: 14px;
   --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .08);
   color-scheme: light dark;
@@ -37,7 +36,6 @@
     --bad: #f87171;
     --bad-soft: #3b1717;
     --naver: #34d399;
-    --coupang: #fb923c;
     --shadow: none;
   }
 }
@@ -158,7 +156,6 @@ main { max-width: 760px; margin: 0 auto; padding: 14px 14px 80px; }
 .count { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 99px; background: var(--soft); font-size: 12px; text-align: center; }
 .list { display: flex; flex-direction: column; gap: 10px; }
 .empty { text-align: center; color: var(--muted); padding: 40px 12px; }
-.no-coupang .cp-only { display: none !important; }
 
 /* ---------- 한 번에 등록 ---------- */
 .batch-bar {
@@ -197,7 +194,6 @@ main { max-width: 760px; margin: 0 auto; padding: 14px 14px 80px; }
 .item-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
 .pf { font-weight: 700; }
 .pf-naver { color: var(--naver); }
-.pf-coupang { color: var(--coupang); }
 .kind { padding: 0 6px; border-radius: 6px; background: var(--primary-soft); color: var(--primary); font-weight: 600; }
 .item-name { font-weight: 600; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 2px 0; }
 .item-opt { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

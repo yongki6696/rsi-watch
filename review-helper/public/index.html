@@ -33,7 +33,6 @@
     <button type="button" id="btnScan" class="btn primary big">작성할 리뷰 찾기</button>
     <div class="hero-row">
       <button type="button" class="btn small" data-login="naver">네이버 로그인</button>
-      <button type="button" class="btn small cp-only" data-login="coupang">쿠팡 로그인</button>
       <button type="button" id="btnShow" class="btn small ghost">PC 브라우저 보기</button>
     </div>
     <p id="scanInfo" class="muted small"></p>
@@ -47,7 +46,6 @@
       <p>자동으로 목록을 못 찾으면, PC 브라우저 창에서 리뷰 쓰기 버튼이 보이는 화면(주문 목록이나 '작성 가능한 리뷰')을 직접 연 뒤 아래 버튼을 눌러 주세요. 그래도 안 되면 나온 안내(진단) 문구를 캡처해서 보내 주세요.</p>
       <div class="hero-row">
         <button type="button" class="btn small" data-current="naver">네이버: 지금 화면에서 찾기</button>
-        <button type="button" class="btn small cp-only" data-current="coupang">쿠팡: 지금 화면에서 찾기</button>
       </div>
     </details>
   </section>
@@ -113,10 +111,6 @@
         <h3>4. 리뷰 글 <span class="muted small">고쳐 써도 돼요</span></h3>
         <textarea id="edText" rows="6" maxlength="5000" placeholder="[글 만들기]를 누르거나 직접 써 주세요."></textarea>
         <div class="counter"><span id="edCount">0</span>자 <span class="muted">· 10자 이상</span></div>
-      </section>
-      <section class="field" id="edSummaryWrap">
-        <h3>한줄 요약 <span class="muted small">쿠팡에서 써요</span></h3>
-        <input id="edSummary" maxlength="30" placeholder="예) 신선하고 맛있어요">
       </section>
       <section class="field">
         <h3>5. 사진 <span class="muted small">선택 · 직접 찍은 사진만 <span id="edPhotoCount"></span></span></h3>
@@ -196,12 +190,6 @@
       </section>
       <section class="field">
         <label class="row">
-          <span class="grow"><b>쿠팡도 찾기</b><br><span class="muted small">켜면 [작성할 리뷰 찾기]에서 쿠팡도 같이 찾아요. 꺼 두면 네이버만 찾아요.</span></span>
-          <input type="checkbox" id="setCoupang" class="toggle">
-        </label>
-      </section>
-      <section class="field">
-        <label class="row">
           <span class="grow"><b>AI로 문장 다듬기</b><br><span class="muted small">고른 별점·느낌·한마디만 보내서 Claude가 문장을 자연스럽게 다듬어요. 미리 설정이 필요해요(설명서 참고). 안 되면 기본 문장으로 만들어요.</span></span>
           <input type="checkbox" id="setAI" class="toggle">
         </label>
@@ -219,7 +207,6 @@
       <details class="field">
         <summary><b>고급</b></summary>
         <label class="col"><span>네이버 목록 주소 <span class="muted small">비우면 자동으로 찾아요</span></span><input id="setUrlNaver" inputmode="url" spellcheck="false" placeholder="https://"></label>
-        <label class="col cp-only"><span>쿠팡 목록 주소 <span class="muted small">비우면 자동으로 찾아요</span></span><input id="setUrlCoupang" inputmode="url" spellcheck="false" placeholder="https://"></label>
         <label class="col"><span>브라우저 경로 <span class="muted small">비우면 크롬 → 엣지 순서로 찾아요</span></span><input id="setBrowser" spellcheck="false"></label>
         <label class="row"><span class="grow">목록에서 [더보기]를 누를 횟수</span><input id="setMore" type="number" min="0" max="10" class="tiny"></label>
       </details>
@@ -228,7 +215,7 @@
         <ul id="histList" class="hist"></ul>
         <button type="button" class="btn small ghost" id="btnHistClear">기록 지우기</button>
       </details>
-      <p class="muted small">네이버·쿠팡 이용약관은 자동화 프로그램(매크로) 사용을 금지하거나 제한할 수 있어요. 직접 산 상품만, 직접 느낀 대로 쓰고, 한꺼번에 너무 많이 올리지 마세요.</p>
+      <p class="muted small">네이버 이용약관은 자동화 프로그램(매크로) 사용을 금지하거나 제한할 수 있어요. 직접 산 상품만, 직접 느낀 대로 쓰고, 한꺼번에 너무 많이 올리지 마세요.</p>
       <p class="muted small" id="aboutLine"></p>
     </div>
     <footer class="sheet-foot">

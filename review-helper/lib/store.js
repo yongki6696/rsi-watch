@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { hash, norm } from './util.js';
 
-export const PLATFORMS = ['naver', 'coupang'];
+export const PLATFORMS = ['naver'];
 
 export const DEFAULT_SETTINGS = Object.freeze({
   autoSubmit: true, // 등록 버튼까지 누를지 (끄면 PC 화면에서 직접 누름)
@@ -12,9 +12,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   useAI: false, // AI(Claude)로 문장 다듬기
   aiModel: 'claude-opus-5-5',
   browserPath: '', // 비우면 크롬 → 엣지 순서로 찾음
-  listUrls: { naver: '', coupang: '' }, // 직접 정한 목록 주소 (비우면 자동)
+  listUrls: { naver: '' }, // 직접 정한 목록 주소 (비우면 자동)
   scanMore: 2, // 목록에서 "더보기"를 몇 번까지 누를지
-  scanCoupang: false, // [작성할 리뷰 찾기]에서 쿠팡도 찾을지 (기본은 네이버만)
 });
 
 const ITEM_STATUSES = new Set(['pending', 'posting', 'manual', 'done', 'skipped', 'gone', 'error']);
@@ -42,11 +41,10 @@ export function itemIdFor(platform, key) {
 function normalize(raw) {
   const d = raw && typeof raw === 'object' ? raw : {};
   const s = d.settings && typeof d.settings === 'object' ? d.settings : {};
-  const settings = {
-    ...DEFAULT_SETTINGS,
-    ...s,
-    listUrls: { ...DEFAULT_SETTINGS.listUrls, ...(s.listUrls || {}) },
-  };
+  // 아는 설정만 남긴다 (예전 버전에 있던 쿠팡 설정 같은 건 버린다).
+  const settings = { ...DEFAULT_SETTINGS };
+  for (const k of Object.keys(DEFAULT_SETTINGS)) if (k in s && k !== 'listUrls') settings[k] = s[k];
+  settings.listUrls = Object.fromEntries(PLATFORMS.map((p) => [p, String((s.listUrls || {})[p] || '')]));
   const items = {};
   for (const [id, it] of Object.entries(d.items || {})) {
     if (!it || !PLATFORMS.includes(it.platform)) continue;
@@ -74,9 +72,9 @@ function normalize(raw) {
     version: 1,
     settings,
     items,
-    history: Array.isArray(d.history) ? d.history.slice(-MAX_HISTORY) : [],
-    learned: { naver: '', coupang: '', ...(d.learned || {}) },
-    scans: { naver: null, coupang: null, ...(d.scans || {}) },
+    history: Array.isArray(d.history) ? d.history.filter((h) => h && PLATFORMS.includes(h.platform)).slice(-MAX_HISTORY) : [],
+    learned: Object.fromEntries(PLATFORMS.map((p) => [p, String((d.learned || {})[p] || '')])),
+    scans: Object.fromEntries(PLATFORMS.map((p) => [p, (d.scans || {})[p] || null])),
     secret: {
       pin: /^\d{6}$/.test(d.secret?.pin || '') ? d.secret.pin : '',
       tokens: Array.isArray(d.secret?.tokens) ? d.secret.tokens.slice(-20) : [],
@@ -132,7 +130,6 @@ export class Store {
     if ('autoSubmit' in patch) s.autoSubmit = Boolean(patch.autoSubmit);
     if ('preview' in patch && ['uncertain', 'always'].includes(patch.preview)) s.preview = patch.preview;
     if ('useAI' in patch) s.useAI = Boolean(patch.useAI);
-    if ('scanCoupang' in patch) s.scanCoupang = Boolean(patch.scanCoupang);
     if ('aiModel' in patch) {
       const m = norm(patch.aiModel);
       if (m && /^[a-z0-9][a-z0-9.\-]{2,60}$/.test(m)) s.aiModel = m;

@@ -37,7 +37,7 @@ const MIME = {
 // 상품 사진은 쇼핑몰 이미지 서버(https)에서 바로 불러온다 (Referrer-Policy로 이 화면 주소는 보내지 않음).
 const cspFor = (extraImg = '') => `default-src 'self'; img-src 'self' blob: data: https:${extraImg ? ` ${extraImg}` : ''}; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`;
 const TAG_IDS = new Set(TAGS.map((t) => t.id));
-const ITEM_ID_RE = /^(naver|coupang)-[a-z0-9]{1,13}$/;
+const ITEM_ID_RE = /^naver-[a-z0-9]{1,13}$/;
 const PHOTO_RE = /^[a-f0-9]{12}\.(jpg|png)$/;
 const SHOT_RE = /^[a-f0-9]{16}\.jpg$/;
 
@@ -160,7 +160,6 @@ export async function createApp(opts = {}) {
   }
   fs.mkdirSync(base, { recursive: true });
   const store = new Store(path.join(base, 'db.json')).load();
-  if (demo) store.updateSettings({ scanCoupang: true }); // 체험 모드는 두 쇼핑몰을 다 보여 준다
   cleanupPhotos();
 
   let demoSites = injectedDemo;
@@ -225,7 +224,7 @@ export async function createApp(opts = {}) {
   }
 
   const platformOf = (id) => {
-    if (!PLATFORMS.includes(id)) throw new HttpError(400, '네이버나 쿠팡 중에서 골라 주세요.');
+    if (!PLATFORMS.includes(id)) throw new HttpError(400, '네이버만 쓸 수 있어요.');
     return P[id];
   };
 
@@ -512,10 +511,7 @@ export async function createApp(opts = {}) {
     if (m === 'POST' && p === '/api/scan') {
       const body = await readJson(req);
       const mode = body.mode === 'current' ? 'current' : 'auto';
-      // 쿠팡은 설정에서 "쿠팡도 찾기"를 켰을 때만 같이 찾는다 (기본은 네이버만).
-      const list = body.platform === 'all'
-        ? PLATFORMS.filter((pid) => pid !== 'coupang' || store.settings.scanCoupang)
-        : [platformOf(body.platform).id];
+      const list = body.platform === 'all' ? PLATFORMS : [platformOf(body.platform).id];
       const started = list.map((pid) => jobs.view(startScan(pid, mode)));
       return send(res, 202, { jobs: started });
     }
@@ -525,14 +521,9 @@ export async function createApp(opts = {}) {
       const platform = platformOf(body.platform);
       if (jobs.hasActive()) throw new HttpError(409, '지금 다른 작업을 하는 중이에요. 작업이 끝난 뒤에 다시 눌러 주세요.');
       // 로그인은 사용자가 직접 하므로 자동 조작 연결 없이 연다 (openPlain·focusTab이 연결을 끊고 연다).
-      if (platform.resetOnLogin) {
-        await browser.clearSite(platform.resetOnLogin);
-        await browser.openPlain(platform.loginEntryUrl || platform.loginUrl);
-      } else {
-        // 목록을 찾다가 로그인 화면으로 넘어간 탭이 있으면, 새 탭을 또 열지 않고 그 탭을 보여 준다.
-        const open = (await browser.listTabs()).find((t) => platform.isLoginUrl(t.url));
-        if (!(open && await browser.focusTab(open.id))) await browser.openPlain(platform.loginEntryUrl || platform.loginUrl);
-      }
+      // 목록을 찾다가 로그인 화면으로 넘어간 탭이 있으면, 새 탭을 또 열지 않고 그 탭을 보여 준다.
+      const open = (await browser.listTabs()).find((t) => platform.isLoginUrl(t.url));
+      if (!(open && await browser.focusTab(open.id))) await browser.openPlain(platform.loginUrl);
       return send(res, 200, { ok: true, message: platform.loginHelp || '' });
     }
 
@@ -669,7 +660,8 @@ export async function createApp(opts = {}) {
         if (it.status === 'gone') throw new HttpError(409, '목록에서 이 상품의 리뷰 쓰기 버튼이 사라졌어요. [작성할 리뷰 찾기]를 다시 눌러 확인해 주세요.');
         const rating = Math.round(Number(body.rating));
         const text = String(body.text || '').trim().slice(0, 5000);
-        const summary = String(body.summary || '').trim().slice(0, 60);
+        // 한줄 요약 칸이 있는 작성 화면이면 넣는다: 따로 안 보냈으면 글을 만들 때 같이 만든 요약을 쓴다.
+        const summary = String(body.summary || it.draft.summary || '').trim().slice(0, 60);
         if (!(rating >= 1 && rating <= 5)) throw new HttpError(400, '별점을 골라 주세요.');
         if (text.length < 10) throw new HttpError(400, '리뷰 글을 10자 이상 써 주세요.');
         store.updateItem(it.id, { draft: { rating, text, summary }, error: '' });

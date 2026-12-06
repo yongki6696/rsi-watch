@@ -1,4 +1,4 @@
-// 네이버·쿠팡 페이지 "안에서" 실행되는 코드.
+// 네이버 페이지 "안에서" 실행되는 코드 (PC 프로그램과 아이폰 스크립트가 같이 쓴다).
 // Playwright가 이 함수 본문을 문자열로 페이지에 보내므로, 바깥 변수나 import를 쓰면 안 된다.
 // 사이트 구조는 예고 없이 바뀌므로 정해진 선택자 대신 "보이는 글자"와 "모양"으로 찾는다.
 //
@@ -6,10 +6,12 @@
 //   scanTargets()   목록 화면에서 "리뷰 쓰기" 버튼과 상품 정보 찾기
 //   markTarget()    클릭할 버튼에 data-rh-click 표시
 //   analyzeForm()   리뷰 작성 화면에서 별점·글칸·한줄요약·사진칸·질문·등록 버튼 찾고 data-rh-* 표시
+//   starsOnly()     글칸 없이 별점부터 고르는 작성 화면: 별점만 찾아 표시
 //   readStars()     지금 선택된 별점 읽기 (모르면 known:false)
 //   pageOutcome()   등록 뒤 성공/실패 신호 읽기
+//   outline()       원인 찾기용: '리뷰'·별점·글칸 근처 요소를 짧게 요약
 export function installAgent() {
-  const VERSION = 11;
+  const VERSION = 12;
   if (window.__rh && window.__rh.version === VERSION) return VERSION;
 
   const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -697,6 +699,8 @@ export function installAgent() {
     const questions = findQuestions(root, stars, textEl);
 
     const rootText = textOf(root);
+    // 리뷰 작성 화면다운지 (문의하기·댓글 글칸과 구분할 때 쓴다)
+    const reviewish = /(리뷰|후기|상품평|구매평)/.test(rootText + ' ' + document.title) && /(만족|별점|평점|어떠|어땠|평가|솔직)/.test(rootText);
     const minM = rootText.match(/(?:최소|적어도)\s*(\d{1,3})\s*자|(\d{1,3})\s*자\s*이상/);
     const maxM = rootText.match(/사진[^.\n]{0,30}?최대\s*(\d{1,2})\s*(?:장|개)|최대\s*(\d{1,2})\s*(?:장|개)[^.\n]{0,12}(?:사진|이미지|첨부)/);
     const tr = textEl.getBoundingClientRect();
@@ -717,7 +721,57 @@ export function installAgent() {
       maxPhotos: maxM ? +(maxM[1] || maxM[2]) : 0,
       previews: countPreviews(root),
       rootIsBody: root === document.body,
+      reviewish,
     };
+  }
+
+  /** 글칸 없이 별점부터 고르게 하는 작성 화면용: 리뷰 작성 문구가 있는 화면에서만 별점을 찾아 표시한다. */
+  function starsOnly() {
+    const body = textOf(document.body).slice(0, 20000);
+    if (!/(별점|평점|만족하셨|어떠셨|어땠나요|(리뷰|후기)\s*(쓰기|작성))/.test(body)) return { ok: false };
+    clearMarks(['data-rh-root']);
+    const stars = findStars(document.body, document.body);
+    markStars(stars);
+    return stars ? { ok: true, strategy: stars.strategy } : { ok: false };
+  }
+
+  /**
+   * 원인 찾기용 요약 (사용자가 복사해서 보내 준다): '리뷰'·별점 글자 근처 요소, 글칸, 별처럼 생긴 묶음.
+   * 개인정보가 섞이지 않도록 글자는 짧게 자르고, 숫자가 길게 이어지면 가린다.
+   */
+  function outline() {
+    const out = [];
+    const mask = (t) => norm(t).replace(/\d{4,}/g, '#').slice(0, 22);
+    const desc = (el) => {
+      if (!el || el.nodeType !== 1) return '?';
+      const cls = (clsOf(el).split(/\s+/).filter(Boolean).slice(0, 2).join('.') || '').slice(0, 28);
+      const role = el.getAttribute('role');
+      return el.tagName.toLowerCase() + (cls ? '.' + cls : '') + (role ? '[' + role + ']' : '') + (el.getAttribute('aria-label') ? '{' + mask(el.getAttribute('aria-label')) + '}' : '');
+    };
+    const seen = new Set();
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => (/(리뷰|후기|별점|평점|등록|만족)/.test(n.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP),
+    });
+    for (let n = walker.nextNode(); n && out.length < 24; n = walker.nextNode()) {
+      const el = n.parentElement;
+      if (!el || seen.has(el)) continue;
+      seen.add(el);
+      let click = el;
+      for (let i = 0; click && i < 4 && !isClickable(click); i++) click = click.parentElement;
+      out.push((isVisible(el) ? '' : '(숨김) ') + desc(el) + ' "' + mask(n.nodeValue) + '"' + (click && isClickable(click) ? ' ← ' + desc(click) : ''));
+    }
+    for (const el of document.querySelectorAll('textarea,[contenteditable="true"],input[type="radio"],input[type="file"]')) {
+      if (out.length >= 34) break;
+      out.push('입력칸 ' + desc(el) + (el.getAttribute('placeholder') ? ' "' + mask(el.getAttribute('placeholder')) + '"' : '') + (el.name ? ' name=' + mask(el.name) : '') + (isVisible(el) ? '' : ' (숨김)'));
+    }
+    for (const el of document.querySelectorAll('[class*="star" i],[class*="rating" i],[class*="score" i]')) {
+      if (out.length >= 40) break;
+      const kids = [...el.children];
+      if (kids.length >= 5 && kids.length <= 10) out.push('별 후보 ' + desc(el) + ' 자식 ' + kids.length + '개 ' + desc(kids[0]));
+    }
+    const frames = document.querySelectorAll('iframe').length;
+    if (frames) out.push('iframe ' + frames + '개');
+    return out;
   }
 
   // ------------------------------------------------------------------ 등록 결과
@@ -760,6 +814,8 @@ export function installAgent() {
     markMore,
     hasForm,
     analyzeForm,
+    starsOnly,
+    outline,
     starSigs,
     readStars,
     outcomeSnapshot,

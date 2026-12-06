@@ -44,7 +44,7 @@ export async function gotoPage(page, url, platform) {
   const status = resp ? resp.status() : 0;
   const title = await page.title().catch(() => '');
   if (status === 429 || /access denied|request blocked|비정상적인\s*접근|접근이\s*제한/i.test(title)) {
-    throw new AppError('blocked', platform.blockedHelp || `${platform.label}이(가) 자동 접속으로 보고 막았어요. 잠시 뒤에 다시 시도하거나, PC 브라우저 창에서 직접 목록을 연 뒤 [지금 화면에서 찾기]를 눌러 주세요.`);
+    throw new AppError('blocked', `${platform.label}이(가) 자동 접속으로 보고 막았어요. 잠시 뒤에 다시 시도하거나, PC 브라우저 창에서 직접 목록을 연 뒤 [지금 화면에서 찾기]를 눌러 주세요.`);
   }
   if (platform.isLoginUrl(page.url())) throw needLogin(platform);
   return status;

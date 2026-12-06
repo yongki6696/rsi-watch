@@ -165,7 +165,7 @@ function connect() {
     syncAsk();
   });
   on('browser', (b) => { S.data.browser = b; renderBrowser(); });
-  on('settings', (s) => { S.data.settings = s; applyPlatforms(); renderScanInfo(); renderList(); });
+  on('settings', (s) => { S.data.settings = s; renderScanInfo(); renderList(); });
   es.onopen = () => {
     $('#offline').hidden = true;
     if (S.resync) { S.resync = false; refresh(); }
@@ -188,20 +188,12 @@ async function refresh() {
 // ------------------------------------------------------------------ 그리기
 function renderAll() {
   $('#demoBadge').hidden = !S.data.demo;
-  applyPlatforms();
   renderBrowser();
   renderScanInfo();
   renderScanButton();
   renderJobs();
   renderList();
   syncAsk();
-}
-
-/** 쿠팡을 안 쓰면(설정 "쿠팡도 찾기" 꺼짐) 쿠팡 버튼을 숨긴다. */
-const coupangOn = () => Boolean(S.data.settings.scanCoupang);
-const shownPlatforms = () => S.data.platforms.filter((p) => p.id !== 'coupang' || coupangOn());
-function applyPlatforms() {
-  document.body.classList.toggle('no-coupang', !coupangOn());
 }
 
 function renderBrowser() {
@@ -213,7 +205,7 @@ function renderBrowser() {
 }
 
 function renderScanInfo() {
-  const parts = shownPlatforms().map((p) => {
+  const parts = S.data.platforms.map((p) => {
     const sc = S.data.scans && S.data.scans[p.id];
     return `${p.label} ${sc ? `${ago(sc.at)} 확인` : '아직 안 찾아봄'}`;
   });
@@ -305,9 +297,8 @@ function renderList() {
   empty.hidden = list.length > 0;
   if (!list.length) {
     const scanned = S.data.platforms.some((p) => S.data.scans && S.data.scans[p.id]);
-    const where = coupangOn() ? '네이버·쿠팡' : '네이버';
     empty.textContent = S.filter === 'todo'
-      ? (scanned ? '지금 작성할 리뷰가 없어요.' : `[작성할 리뷰 찾기]를 누르면 ${where}에서 리뷰를 쓸 수 있는 상품을 가져와요.`)
+      ? (scanned ? '지금 작성할 리뷰가 없어요.' : '[작성할 리뷰 찾기]를 누르면 네이버에서 리뷰를 쓸 수 있는 상품을 가져와요.')
       : S.filter === 'done' ? '아직 등록한 리뷰가 없어요.' : '건너뛴 상품이 없어요.';
   }
 }
@@ -509,8 +500,6 @@ function openEditor(id) {
   $('#edPlatform').textContent = [platformLabel(it.platform), it.kind && /한\s*달|재구매/.test(it.kind) ? it.kind : '', it.date].filter(Boolean).join(' · ');
   $('#edMemo').value = d.memo || '';
   $('#edText').value = d.text || '';
-  $('#edSummary').value = d.summary || '';
-  $('#edSummaryWrap').hidden = it.platform !== 'coupang';
   const ai = Boolean(S.data.settings.useAI);
   $('#edAiWrap').hidden = !ai;
   $('#edAi').checked = ai;
@@ -620,7 +609,6 @@ async function generate() {
     S.seed += 1;
     const r = await api('POST', `/api/items/${it.id}/draft`, { rating: S.edRating, tags: [...S.edTags], memo: $('#edMemo').value, useAI, seed: S.seed });
     $('#edText').value = r.text;
-    if (!$('#edSummaryWrap').hidden) $('#edSummary').value = r.summary;
     S.lastGen = r.text;
     updateCount();
     $('#edNotice').textContent = r.notice || '';
@@ -644,7 +632,7 @@ async function submitPost() {
   const b = $('#edPost');
   b.disabled = true;
   try {
-    await api('POST', `/api/items/${it.id}/post`, { rating: S.edRating, text, summary: $('#edSummaryWrap').hidden ? '' : $('#edSummary').value.trim() });
+    await api('POST', `/api/items/${it.id}/post`, { rating: S.edRating, text });
     await closeEditor();
     toast(S.data.local ? '등록을 시작했어요. 브라우저 창에서 진행돼요.' : '등록을 시작했어요. PC 브라우저에서 진행돼요.');
   } catch (e) {
@@ -800,12 +788,10 @@ function openSettings() {
   const s = S.data.settings;
   $('#setAuto').checked = s.autoSubmit;
   $('#setPreview').value = s.preview;
-  $('#setCoupang').checked = Boolean(s.scanCoupang);
   $('#setAI').checked = s.useAI;
   $('#setModel').value = s.aiModel;
   $('#setModelRow').hidden = !s.useAI;
   $('#setUrlNaver').value = s.listUrls.naver || '';
-  $('#setUrlCoupang').value = s.listUrls.coupang || '';
   $('#setBrowser').value = s.browserPath || '';
   $('#setMore').value = s.scanMore;
   const ph = S.data.phone;
@@ -825,7 +811,6 @@ async function saveSetting(patch) {
     const r = await api('PUT', '/api/settings', patch);
     S.data.settings = r.settings;
     $('#setModelRow').hidden = !r.settings.useAI;
-    applyPlatforms();
     renderScanInfo();
     renderList();
     toast('저장했어요.', 1500);
@@ -890,7 +875,6 @@ function bind() {
   }
   $('#edMemo').addEventListener('input', () => saveDraftSoon({ memo: $('#edMemo').value }));
   $('#edText').addEventListener('input', () => { updateCount(); saveDraftSoon({ text: $('#edText').value }); });
-  $('#edSummary').addEventListener('input', () => saveDraftSoon({ summary: $('#edSummary').value }));
   $('#edGen').addEventListener('click', generate);
   $('#edPost').addEventListener('click', submitPost);
   $('#edSkip').addEventListener('click', skipItem);
@@ -899,11 +883,9 @@ function bind() {
   // 설정
   $('#setAuto').addEventListener('change', (e) => saveSetting({ autoSubmit: e.target.checked }));
   $('#setPreview').addEventListener('change', (e) => saveSetting({ preview: e.target.value }));
-  $('#setCoupang').addEventListener('change', (e) => saveSetting({ scanCoupang: e.target.checked }));
   $('#setAI').addEventListener('change', (e) => saveSetting({ useAI: e.target.checked }));
   $('#setModel').addEventListener('change', (e) => saveSetting({ aiModel: e.target.value }));
   $('#setUrlNaver').addEventListener('change', (e) => saveSetting({ listUrls: { naver: e.target.value } }));
-  $('#setUrlCoupang').addEventListener('change', (e) => saveSetting({ listUrls: { coupang: e.target.value } }));
   $('#setBrowser').addEventListener('change', (e) => saveSetting({ browserPath: e.target.value }));
   $('#setMore').addEventListener('change', (e) => saveSetting({ scanMore: Number(e.target.value) }));
   $('#histWrap').addEventListener('toggle', () => { if ($('#histWrap').open) loadHistory(); });

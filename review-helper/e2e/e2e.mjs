@@ -1,5 +1,5 @@
-// 끝에서 끝까지 테스트: 이 PC 안에 "가짜 네이버·쿠팡"을 띄우고, 실제 서버 + 실제 브라우저(크롬)로 확인한다.
-// 실제 네이버·쿠팡에는 접속하지 않는다.
+// 끝에서 끝까지 테스트: 이 PC 안에 "가짜 네이버"를 띄우고, 실제 서버 + 실제 브라우저(크롬)로 확인한다.
+// 실제 네이버에는 접속하지 않는다.
 //   실행: npm run test:e2e
 //   크롬 경로를 직접 줄 때: RH_BROWSER_PATH=/path/to/chrome npm run test:e2e
 //   화면이 보이게 하려면: RH_BROWSER_ARGS=" " (기본은 창 없이 실행)
@@ -25,6 +25,8 @@ const SKIP = BROWSER ? false : '크롬이나 엣지를 찾지 못해서 건너�
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'rh-e2e-'));
 const T = { timeout: 180000, skip: SKIP };
+// 링크로 된 [리뷰 작성하기] → 같은 탭 작성 화면, 필수 설문, 한줄 요약이 있는 가짜 스토어 화면
+const STORE = (base) => demoPlatforms(base, { naverCandidates: [`${base}/naver/store/orders`] });
 
 async function setup({ requireLogin, platforms, appOpts = {} } = {}) {
   const demo = await startDemoSites({ requireLogin });
@@ -140,23 +142,23 @@ test('목록 찾기: 첫 후보 주소가 없으면 다음 후보로, 찾은 주
 });
 
 test('로그인이 필요하면 알려 주고, 로그인한 뒤에는 찾는다', T, async (t) => {
-  const env = await setup({ requireLogin: { coupang: true } });
+  const env = await setup({ requireLogin: { naver: true } });
   t.after(env.close);
-  const [job] = await scan(env.api, 'coupang');
+  const [job] = await scan(env.api, 'naver');
   assert.equal(job.state, 'failed');
-  assert.deepEqual(job.error, { code: 'need_login', platform: 'coupang' });
+  assert.deepEqual(job.error, { code: 'need_login', platform: 'naver' });
   assert.match(job.message, /로그인/);
 
-  const login = await env.api('POST', '/api/login', { platform: 'coupang' });
+  const login = await env.api('POST', '/api/login', { platform: 'naver' });
   assert.match(login.message, /로그인/, '화면에 띄울 안내 문구를 돌려준다');
   await sleep(500);
-  assert.equal((await tabs(env.app, '/coupang/login')).length, 1, '로그인 창이 새 탭으로 열려야');
+  assert.equal((await tabs(env.app, '/naver/login')).length, 1, '로그인 화면 탭은 하나만 (이미 열린 로그인 탭이 있으면 그걸 보여 준다)');
   assert.equal(env.app.browser.connected, false, '사용자가 로그인하는 동안에는 자동 조작 연결을 붙여 두지 않는다');
 
-  env.demo.setLoggedIn('coupang', true);
-  const [ok] = await scan(env.api, 'coupang');
+  env.demo.setLoggedIn('naver', true);
+  const [ok] = await scan(env.api, 'naver');
   assert.equal(ok.state, 'done', ok.message);
-  assert.equal((await env.api('GET', '/api/state')).items.length, 2);
+  assert.equal((await env.api('GET', '/api/state')).items.length, 3);
 });
 
 test('네이버: 새 창(팝업) 작성 화면에 별점·글·사진 2장을 넣고 등록한다', T, async (t) => {
@@ -199,12 +201,12 @@ test('네이버: 새 창(팝업) 작성 화면에 별점·글·사진 2장을 �
   assert.equal(st2.items.filter((i) => i.status === 'pending').length, 2);
 });
 
-test('쿠팡: 같은 탭 작성 화면, 필수 질문은 물어보고, 한줄 요약·사진은 한 장씩 올린다', T, async (t) => {
-  const env = await setup();
+test('스토어형 화면: 같은 탭 작성 화면, 필수 질문은 물어보고, 한줄 요약·사진은 한 장씩 올린다', T, async (t) => {
+  const env = await setup({ platforms: STORE });
   t.after(env.close);
-  await scan(env.api, 'coupang');
+  await scan(env.api, 'naver');
   const item = await itemNamed(env.api, /양배추/);
-  assert.ok(item.href, '쿠팡 리뷰 버튼은 링크라서 주소를 기억해야');
+  assert.ok(item.href, '링크로 된 리뷰 버튼은 주소를 기억해야');
   await env.api('POST', `/api/items/${item.id}/photos`, await makeJpeg(env.app, 'A'));
   await env.api('POST', `/api/items/${item.id}/photos`, await makeJpeg(env.app, 'B'));
   const d = await env.api('POST', `/api/items/${item.id}/draft`, { rating: 5, tags: ['fresh', 'value'], memo: '' });
@@ -225,7 +227,7 @@ test('쿠팡: 같은 탭 작성 화면, 필수 질문은 물어보고, 한줄 �
   assert.deepEqual(asked[0].options.map((o) => o.label), ['생각보다 맛있어요', '적당해요', '생각보다 별로예요']);
 
   const [got] = env.demo.state.received;
-  assert.equal(got.site, 'coupang');
+  assert.equal(got.site, 'store');
   assert.equal(got.rating, 5, '글자 없는 별(색만 바뀜)도 5점을 눌러야');
   assert.deepEqual(got.answers, ['적당해요']);
   assert.equal(got.summary, d.summary.slice(0, 30));
@@ -302,7 +304,7 @@ test('등록 전 확인에서 취소하면 올리지 않고, 자동 등록을 �
 });
 
 test('화면: 리뷰 쓰기 창에서 별점·느낌을 고르고 사진을 올려 등록한다', T, async (t) => {
-  const env = await setup();
+  const env = await setup({ platforms: STORE });
   t.after(env.close);
   const ui = await chromium.launch({ executablePath: BROWSER, args: ['--no-sandbox'] });
   t.after(() => ui.close());
@@ -311,10 +313,9 @@ test('화면: 리뷰 쓰기 창에서 별점·느낌을 고르고 사진을 올�
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-  await env.api('PUT', '/api/settings', { scanCoupang: true });
   await page.goto(env.app.url);
   await page.locator('#btnScan').click();
-  await page.waitForFunction(() => document.querySelectorAll('.item').length === 5, null, { timeout: 90000 });
+  await page.waitForFunction(() => document.querySelectorAll('.item').length === 2, null, { timeout: 90000 });
   await page.waitForFunction(() => !document.querySelector('#btnScan').disabled);
 
   const card = page.locator('.item', { hasText: '물티슈' });
@@ -330,7 +331,6 @@ test('화면: 리뷰 쓰기 창에서 별점·느낌을 고르고 사진을 올�
   await page.waitForFunction(() => document.querySelector('#edText').value.length > 20);
   const text = await page.locator('#edText').inputValue();
   assert.match(text, /두께가 적당해서 아이 손 닦기 좋아요\./);
-  assert.ok((await page.locator('#edSummary').inputValue()).length > 0, '쿠팡은 한줄 요약도 채워야');
 
   const photoPath = path.join(tmp(), 'my-photo.jpg');
   fs.writeFileSync(photoPath, await makeJpeg(env.app, 'MINE'));
@@ -359,7 +359,7 @@ test('화면: 리뷰 쓰기 창에서 별점·느낌을 고르고 사진을 올�
     const phone = await ui.newPage({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
     await phone.goto(env.app.url);
     await phone.locator('.item').first().waitFor();
-    await phone.locator('.item', { hasText: '고구마' }).locator('button', { hasText: '리뷰 쓰기' }).click();
+    await phone.locator('.item', { hasText: '양배추' }).locator('button', { hasText: '리뷰 쓰기' }).click();
     await phone.locator('#edStars [data-star="5"]').click();
     await phone.locator('#edGood .chip', { hasText: '맛있어요' }).click();
     await phone.locator('#edGood .chip', { hasText: '신선해요' }).click();
@@ -426,9 +426,9 @@ test('한 번에 등록: 별점만 골라 네이버 상품 여러 개를 차례�
 });
 
 test('한 번에 등록: 사이트가 묻는 필수 질문이 있으면 대신 답하지 않고 남겨 둔 채 다음 상품으로 넘어간다', T, async (t) => {
-  const env = await setup();
+  const env = await setup({ platforms: STORE });
   t.after(env.close);
-  await scan(env.api, 'coupang');
+  await scan(env.api, 'naver');
   const items = (await env.api('GET', '/api/state')).items;
   assert.equal(items.length, 2);
   const { jobs } = await env.api('POST', '/api/batch-post', { items: items.map((i) => ({ id: i.id, rating: 5 })) });
@@ -457,7 +457,7 @@ test('화면: 한 번에 등록 창에서 별점을 바꾸고 고른 상품만 �
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('dialog', (d) => d.accept().catch(() => {}));
   await page.goto(env.app.url);
-  assert.equal(await page.locator('[data-login="coupang"]').isVisible(), false, '쿠팡을 안 쓰면 쿠팡 버튼은 숨긴다');
+  assert.equal(await page.locator('[data-login="coupang"]').count(), 0, '쿠팡 버튼은 없다');
   assert.equal(await page.locator('[data-login="naver"]').isVisible(), true);
 
   await page.locator('#btnScan').click();
