@@ -1,0 +1,735 @@
+// 네이버·쿠팡 페이지 "안에서" 실행되는 코드.
+// Playwright가 이 함수 본문을 문자열로 페이지에 보내므로, 바깥 변수나 import를 쓰면 안 된다.
+// 사이트 구조는 예고 없이 바뀌므로 정해진 선택자 대신 "보이는 글자"와 "모양"으로 찾는다.
+//
+// 한 번 설치하면 window.__rh 에 함수들이 생긴다:
+//   scanTargets()   목록 화면에서 "리뷰 쓰기" 버튼과 상품 정보 찾기
+//   markTarget()    클릭할 버튼에 data-rh-click 표시
+//   analyzeForm()   리뷰 작성 화면에서 별점·글칸·한줄요약·사진칸·질문·등록 버튼 찾고 data-rh-* 표시
+//   readStars()     지금 선택된 별점 읽기 (모르면 known:false)
+//   pageOutcome()   등록 뒤 성공/실패 신호 읽기
+export function installAgent() {
+  const VERSION = 9;
+  if (window.__rh && window.__rh.version === VERSION) return VERSION;
+
+  const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  const clsOf = (el) => (el && el.getAttribute ? (el.getAttribute('class') || '') : '');
+  const isVisible = (el) => {
+    if (!el || el.nodeType !== 1 || !el.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const st = getComputedStyle(el);
+    if (st.visibility === 'hidden' || st.display === 'none') return false;
+    return true;
+  };
+  const textOf = (el) => {
+    if (!el) return '';
+    if (el.tagName === 'INPUT') return norm(el.value || el.getAttribute('aria-label') || '');
+    return norm(el.innerText != null ? el.innerText : el.textContent);
+  };
+  const attrBlob = (el) => {
+    if (!el || !el.getAttribute) return '';
+    return norm(['aria-label', 'title', 'alt', 'placeholder', 'name', 'id', 'class', 'data-testid'].map((a) => el.getAttribute(a) || '').join(' '));
+  };
+  const labelText = (el) => {
+    let t = '';
+    if (el.labels && el.labels.length) t = textOf(el.labels[0]);
+    if (!t && el.id) {
+      try { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l) t = textOf(l); } catch (e) { /* 무시 */ }
+    }
+    if (!t) { const l = el.closest('label'); if (l) t = textOf(l); }
+    const by = el.getAttribute && el.getAttribute('aria-labelledby');
+    if (!t && by) t = by.split(/\s+/).map((id) => textOf(document.getElementById(id))).join(' ');
+    return norm(t);
+  };
+  const CLICKABLE_SEL = 'a[href],a[onclick],a[role],button,[role="button"],[role="link"],[role="tab"],[role="radio"],input[type="button"],input[type="submit"],input[type="image"],label,[onclick],summary';
+  const isClickable = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.matches(CLICKABLE_SEL) || el.tagName === 'A') return true;
+    try { return getComputedStyle(el).cursor === 'pointer'; } catch (e) { return false; }
+  };
+  const docOrder = (a, b) => {
+    if (a === b) return 0;
+    return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1;
+  };
+  const absUrl = (u) => { try { return new URL(u, location.href).href; } catch (e) { return ''; } };
+  const clearMarks = (attrs) => { for (const a of attrs) for (const el of document.querySelectorAll('[' + a + ']')) el.removeAttribute(a); };
+  const commonAncestor = (els) => {
+    if (!els.length) return null;
+    let a = els[0];
+    while (a && !els.every((e) => a.contains(e))) a = a.parentElement;
+    return a;
+  };
+  const activeState = (e) => {
+    if (!e || !e.getAttribute) return null;
+    for (const a of ['aria-checked', 'aria-pressed', 'aria-selected']) {
+      const v = e.getAttribute(a);
+      if (v === 'true') return true;
+      if (v === 'false') return false;
+    }
+    if (e.matches && e.matches('input[type="radio"],input[type="checkbox"]')) return e.checked;
+    const c = clsOf(e) + ' ' + clsOf(e.firstElementChild);
+    if (/(^|[\s_-])(on|active|selected|checked|fill|filled|full|is-on|is-active|is-selected|is-checked)($|[\s_-])/i.test(c)) return true;
+    const ds = (e.getAttribute('data-state') || e.getAttribute('data-selected') || '').toLowerCase();
+    if (/^(on|active|checked|selected|true)$/.test(ds)) return true;
+    return null;
+  };
+
+  // ------------------------------------------------------------------ 목록 화면
+  const WRITE_RE = /(리뷰|후기|상품평|구매평)\s*(쓰기|작성|남기기|등록)/;
+  const WRITE_EXCLUDE_RE = /(보기|수정|삭제|완료|기간|만료|마감|불가|내역|관리|작성한|작성된|확인하기|목록|안내)/;
+  const MORE_RE = /^(주문\s*)?(더\s*보기|더\s*불러오기|이전\s*주문\s*더\s*보기|주문\s*내역\s*더\s*보기)$/;
+
+  function findWriteButtons() {
+    const found = new Set();
+    const consider = (start) => {
+      let cur = start;
+      for (let i = 0; cur && cur !== document.body && i < 6; i++, cur = cur.parentElement) {
+        const t = textOf(cur);
+        if (t.length > 40) return;
+        if (!WRITE_RE.test(t)) continue;
+        if (WRITE_EXCLUDE_RE.test(t)) return;
+        if (isClickable(cur) && isVisible(cur)) {
+          let best = cur;
+          let up = cur.parentElement;
+          for (let j = 0; up && j < 3; j++, up = up.parentElement) {
+            if (textOf(up).length > 40) break;
+            if (up.matches(CLICKABLE_SEL)) { best = up; break; }
+          }
+          found.add(best);
+          return;
+        }
+      }
+    };
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => (/(리뷰|후기|상품평|구매평)/.test(n.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP),
+    });
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) consider(n.parentElement);
+    for (const inp of document.querySelectorAll('input[type="button"],input[type="submit"],[aria-label]')) {
+      const v = inp.tagName === 'INPUT' ? norm(inp.value) : norm(inp.getAttribute('aria-label'));
+      if (v.length <= 40 && WRITE_RE.test(v) && !WRITE_EXCLUDE_RE.test(v) && isClickable(inp) && isVisible(inp)) found.add(inp);
+    }
+    const arr = [...found];
+    return arr.filter((el) => !arr.some((o) => o !== el && o.contains(el))).sort(docOrder);
+  }
+
+  const bigImages = (root) => [...root.querySelectorAll('img')].filter((i) => {
+    const r = i.getBoundingClientRect();
+    return r.width >= 36 && r.height >= 36;
+  });
+
+  function cardFor(btn, all) {
+    let card = btn;
+    let cur = btn.parentElement;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      let count = 0;
+      for (const b of all) if (cur.contains(b)) count++;
+      if (count > 1) break;
+      if (/^(HEADER|NAV|FOOTER|ASIDE)$/.test(cur.tagName)) break;
+      if (textOf(cur).length > 1500) break;
+      const imgsCard = bigImages(card).length;
+      if (imgsCard >= 1 && bigImages(cur).length > imgsCard) break;
+      card = cur;
+      cur = cur.parentElement;
+    }
+    return card;
+  }
+
+  const NOISE_LINE = /^(배송\s*완료|구매\s*확정|구매확정\s*완료|배송\s*중|배송\s*준비|상품\s*준비|결제\s*완료|주문\s*완료|주문\s*취소|취소|반품|교환|환불|도착|로켓|판매자|스토어|문의|장바구니|재구매|다시\s*구매|배송\s*조회|상세\s*보기|주문\s*상세|쿠폰|적립|포인트|최대\s*\d|더\s*보기|접기|선물|톡톡|고객센터|영수증|배송지|수령|일반\s*배송|무료\s*배송|오늘\s*출발|도착\s*보장|함께\s*구매|리뷰)/;
+  const PRICE_LINE = /^([\d,]+\s*원|\d+\s*개\s*[·|/]?\s*[\d,]*\s*원?|총\s|합계)/;
+  const DATE_LINE = /^(\d{2,4}[.\-/]\s?\d{1,2}[.\-/]\s?\d{1,2}|\d{1,2}[./]\d{1,2}\s*\(?[월화수목금토일]?\)?)/;
+  const DATE_ANY = /(20\d{2}|\d{2})\s?[.\-/]\s?\d{1,2}\s?[.\-/]\s?\d{1,2}|\d{1,2}\/\d{1,2}\s*\([월화수목금토일]\)|\d{1,2}\.\s?\d{1,2}\.?\s*\([월화수목금토일]\)/;
+  const OPTION_LINE = /옵션|^\[?(색상|사이즈|용량|수량|구성|중량|선택)\s*[:：]|[:：]\s*\S.*\/|\/\s*\d+\s*개$|^\d+\s*개$/;
+
+  function extractInfo(card, btn) {
+    const lines = String(card.innerText || '').split('\n').map(norm).filter(Boolean);
+    const btnText = textOf(btn);
+    const imgs = bigImages(card);
+    const alts = imgs.map((i) => norm(i.alt)).filter((a) => a.length >= 4 && !/로고|logo|아이콘|icon|배지|badge|^(상품\s*)?(이미지|사진|썸네일)$/i.test(a));
+    const nameLike = new Set();
+    for (const el of card.querySelectorAll('[class*="name" i],[class*="title" i],[class*="prod" i],[class*="goods" i],[class*="prd" i],a[href*="product" i],a[href*="/vp/" i],a[href*="smartstore" i],a[href*="catalog" i]')) {
+      if (el.contains(btn)) continue;
+      const t = textOf(el);
+      if (t.length >= 4 && t.length <= 200) nameLike.add(t);
+    }
+    let best = '';
+    let bestScore = -1e9;
+    for (const l of lines) {
+      if (l.length < 4 || l.length > 200) continue;
+      if (l === btnText || WRITE_RE.test(l) || NOISE_LINE.test(l) || PRICE_LINE.test(l) || DATE_LINE.test(l)) continue;
+      if (/^[\d\s,.:\-/()]+$/.test(l)) continue;
+      if (/주문\s*번호|주문일|결제일|배송비|수량\s*\d|님\s*$/.test(l)) continue;
+      let s = Math.min(l.length, 80) / 10;
+      if (nameLike.has(l)) s += 6;
+      if ([...nameLike].some((n) => n !== l && n.includes(l) && n.length - l.length < 10)) s += 2;
+      if (alts.some((a) => a === l || a.includes(l) || l.includes(a))) s += 5;
+      if (OPTION_LINE.test(l)) s -= 6;
+      if (/원$/.test(l)) s -= 4;
+      if (s > bestScore) { bestScore = s; best = l; }
+    }
+    if (!best && alts.length) best = alts[0];
+    let option = '';
+    for (const l of lines) {
+      if (l !== best && OPTION_LINE.test(l) && l.length <= 120 && !PRICE_LINE.test(l)) { option = l; break; }
+    }
+    const dm = lines.join(' ').match(DATE_ANY);
+    let orderNo = '';
+    let a = card;
+    for (let i = 0; a && i < 5 && !orderNo; i++, a = a.parentElement) {
+      const t = String(a.innerText || '');
+      if (t.length > 5000) break;
+      const m = t.match(/주문\s*번호\s*[:：]?\s*([0-9A-Za-z-]{6,})/);
+      if (m) orderNo = m[1];
+    }
+    const img = imgs[0];
+    const image = img ? absUrl(img.currentSrc || img.src || img.getAttribute('data-src') || '') : '';
+    let href = '';
+    const link = btn.closest('a[href]');
+    if (link) {
+      const h = (link.getAttribute('href') || '').trim();
+      if (h && !/^(#|javascript:)/i.test(h)) href = absUrl(h);
+    }
+    // 버튼 글자에서 "최대 150원" 같은 덧붙은 말은 빼고 종류만 남긴다 (예: '리뷰쓰기', '한달사용 리뷰쓰기').
+    const km = btnText.match(/(한\s*달\s*(사용\s*)?|재구매\s*|포토\s*|동영상\s*)?(리뷰|후기|상품평|구매평)\s*(쓰기|작성(\s*하기)?|남기기|등록(\s*하기)?)/);
+    return { name: best, option, date: dm ? norm(dm[0]) : '', orderNo, image, href, kind: km ? norm(km[0]) : btnText.slice(0, 20) };
+  }
+
+  function scanTargets() {
+    const btns = findWriteButtons();
+    const targets = [];
+    const last = [];
+    for (const btn of btns) {
+      const card = cardFor(btn, btns);
+      const info = extractInfo(card, btn);
+      const base = [info.name || info.image, info.option, info.kind, info.orderNo || info.date].join('|');
+      let key = base;
+      let n = 2;
+      while (last.some((x) => x.key === key)) key = base + '#' + n++;
+      last.push({ key, el: btn, name: info.name, kind: info.kind });
+      targets.push(Object.assign({ key }, info));
+    }
+    window.__rh._last = last;
+    const bodyText = textOf(document.body).slice(0, 30000);
+    const emptyHint = /(작성\s*(가능한|할\s*수\s*있는)|작성할|남길\s*수\s*있는|쓸\s*수\s*있는)\s*(리뷰|후기|상품평)[가이은는]?\s*(없|존재하지)/.test(bodyText)
+      || /(주문|구매)\s*(내역|목록)[이가은는]?\s*없/.test(bodyText);
+    const loginHint = !!document.querySelector('input[type="password"]');
+    return { targets, emptyHint, loginHint, hasMore: !!findMore(), url: location.href, title: document.title };
+  }
+
+  function markTarget(key, name, kind) {
+    clearMarks(['data-rh-click']);
+    scanTargets();
+    const list = window.__rh._last || [];
+    const hit = list.find((x) => x.key === key)
+      || (name ? list.find((x) => x.name === name && x.kind === kind) : null)
+      || (name ? list.find((x) => x.name === name) : null);
+    if (!hit) return false;
+    hit.el.setAttribute('data-rh-click', '1');
+    hit.el.scrollIntoView({ block: 'center' });
+    return true;
+  }
+
+  function findMore() {
+    for (const el of document.querySelectorAll('a,button,[role="button"]')) {
+      const t = textOf(el);
+      if (t.length <= 20 && MORE_RE.test(t) && isVisible(el)) return el;
+    }
+    return null;
+  }
+
+  function markMore() {
+    clearMarks(['data-rh-more']);
+    const el = findMore();
+    if (!el) return false;
+    el.setAttribute('data-rh-more', '1');
+    return true;
+  }
+
+  // ------------------------------------------------------------------ 작성 화면
+  const SUBMIT_PRIMARY = /^(리뷰\s*|후기\s*|상품평\s*)?(등록|등록\s*하기|작성\s*완료|작성\s*하기|올리기|제출(\s*하기)?)(\s*[(+].*)?$/;
+  const SUBMIT_SECONDARY = /^(완료|저장|저장\s*하기|확인)$/;
+  const CANCEL_RE = /(취소|닫기|임시\s*저장|이전|삭제|나가기|돌아가기)/;
+  const TEXT_HINT = /(리뷰|후기|상품평|내용|평가|솔직|의견|상세|느낌|경험|review|content|comment|opinion)/i;
+  const TEXT_BAD = /(문의|신고|배송\s*요청|메모|요청\s*사항|검색|search)/i;
+
+  function textAreas() {
+    const list = [...document.querySelectorAll('textarea,[contenteditable="true"],[contenteditable=""]')]
+      .filter((el) => isVisible(el) && !el.disabled && !el.readOnly);
+    return list.map((el) => {
+      const r = el.getBoundingClientRect();
+      const hint = attrBlob(el) + ' ' + labelText(el);
+      let score = r.width * r.height;
+      if (TEXT_HINT.test(hint)) score += 50000;
+      if (TEXT_BAD.test(hint)) score -= 80000;
+      if (r.width < 120 || r.height < 24) score -= 60000;
+      return { el, score };
+    }).sort((a, b) => b.score - a.score);
+  }
+
+  function hasForm() {
+    const t = textAreas();
+    return t.length > 0 && t[0].score > 0;
+  }
+
+  function submitCandidates(root) {
+    const out = [];
+    for (const el of root.querySelectorAll('button,a,[role="button"],input[type="submit"],input[type="button"]')) {
+      if (!isVisible(el)) continue;
+      const t = textOf(el);
+      if (!t || t.length > 25 || CANCEL_RE.test(t)) continue;
+      let p = 0;
+      if (SUBMIT_PRIMARY.test(t)) p = 3;
+      else if (/^(리뷰\s*)?등록/.test(t)) p = 2;
+      else if (SUBMIT_SECONDARY.test(t)) p = 1;
+      if (p) out.push({ el, p, t });
+    }
+    out.sort((a, b) => b.p - a.p || docOrder(b.el, a.el));
+    return out;
+  }
+
+  function findRoot(textEl) {
+    const form = textEl.closest('form');
+    if (form && submitCandidates(form).length) return form;
+    let cur = textEl.parentElement;
+    while (cur && cur !== document.documentElement) {
+      if (submitCandidates(cur).some((s) => s.p >= 2)) return cur;
+      cur = cur.parentElement;
+    }
+    return document.body;
+  }
+
+  // 별점: 여러 방법을 차례로 시도한다.
+  function starsFromRadios(root) {
+    const groups = new Map();
+    for (const r of root.querySelectorAll('input[type="radio"]')) {
+      const k = r.name || '__';
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(r);
+    }
+    for (const [name, list] of groups) {
+      const byVal = new Map();
+      for (const r of list) {
+        const m = norm(r.value).match(/^([1-5])(\.0+)?$/);
+        if (m && !byVal.has(+m[1])) byVal.set(+m[1], r);
+      }
+      if (byVal.size < 5) continue;
+      const ctx = name + ' ' + list.map((r) => attrBlob(r) + ' ' + attrBlob(r.parentElement) + ' ' + labelText(r)).join(' ');
+      let near = false;
+      for (let c = list[0].parentElement, i = 0; c && i < 3; i++, c = c.parentElement) {
+        if (/(별점|평점|만족|star|rating|score|grade|point)/i.test(attrBlob(c) + ' ' + textOf(c).slice(0, 60))) { near = true; break; }
+      }
+      if (!/(star|rating|score|grade|point|별|평점|만족)/i.test(ctx) && !near && list.length !== 5) continue;
+      const inputs = [1, 2, 3, 4, 5].map((n) => byVal.get(n));
+      const els = inputs.map((r) => {
+        if (isVisible(r)) return r;
+        const lab = (r.labels && r.labels[0]) || r.closest('label');
+        if (lab && isVisible(lab)) return lab;
+        return r.parentElement && isVisible(r.parentElement) ? r.parentElement : r;
+      });
+      return { strategy: 'radio', els, inputs };
+    }
+    return null;
+  }
+
+  function starsFromLabels(root) {
+    const hits = [];
+    const ATTRS = ['aria-label', 'title', 'alt', 'data-value', 'data-score', 'data-rating', 'data-star', 'data-rate', 'data-point', 'value'];
+    for (const el of root.querySelectorAll('*')) {
+      if (el.matches('textarea,input[type="text"],input[type="file"],option,select')) continue;
+      let n = 0;
+      for (const a of ATTRS) {
+        const v = el.getAttribute(a);
+        if (!v) continue;
+        let m = null;
+        if (a.indexOf('data-') === 0 || a === 'value') {
+          if (/^[1-5]$/.test(v.trim()) && /(star|rating|score|rate|point|별|평점)/i.test(a + ' ' + attrBlob(el) + ' ' + attrBlob(el.parentElement))) m = [v, v.trim()];
+        } else {
+          m = v.match(/(?:별점|평점|star|rating|score)\s*([1-5])\s*(?:점|개|stars?)?|([1-5])\s*(?:점|개|stars?)(?!\s*만점)/i);
+        }
+        if (m) { n = +(m[1] || m[2]); break; }
+      }
+      if (n && isVisible(el)) hits.push({ el, n });
+    }
+    for (const depth of [1, 2, 3]) {
+      const groups = new Map();
+      for (const h of hits) {
+        let p = h.el;
+        for (let i = 0; i < depth && p; i++) p = p.parentElement;
+        if (!p) continue;
+        if (!groups.has(p)) groups.set(p, new Map());
+        const g = groups.get(p);
+        if (!g.has(h.n)) g.set(h.n, h.el);
+      }
+      for (const g of groups.values()) {
+        if ([1, 2, 3, 4, 5].every((n) => g.has(n))) return { strategy: 'label', els: [1, 2, 3, 4, 5].map((n) => g.get(n)) };
+      }
+    }
+    return null;
+  }
+
+  function starsFromStructure(root, textEl) {
+    const conts = new Set();
+    for (const el of root.querySelectorAll('[class*="star" i],[class*="rating" i],[class*="score" i],[class*="grade" i],[id*="star" i],[id*="rating" i],[class*="rate" i]')) conts.add(el);
+    for (const el of root.querySelectorAll('h1,h2,h3,h4,h5,p,span,strong,legend,dt,label,div')) {
+      if (el.children.length > 1) continue;
+      if (/^(별점|평점|만족도|상품은\s*(어떠셨나요|만족하셨나요|어떠셨어요)\??|상품에\s*만족하셨나요\??)/.test(textOf(el))) {
+        if (el.parentElement) conts.add(el.parentElement);
+        if (el.parentElement && el.parentElement.parentElement) conts.add(el.parentElement.parentElement);
+      }
+    }
+    const cands = [];
+    for (const c of conts) {
+      const parents = [c, ...c.querySelectorAll('*')].slice(0, 300);
+      for (const p of parents) {
+        const kids = [...p.children].filter(isVisible);
+        if (kids.length !== 5 && kids.length !== 10) continue;
+        if (!kids.every((k) => k.tagName === kids[0].tagName)) continue;
+        if (!kids.every((k) => { const r = k.getBoundingClientRect(); return r.width <= 90 && r.height <= 90; })) continue;
+        if (kids.some((k) => textOf(k).length > 6)) continue;
+        if (kids.some((k) => k.matches('textarea,input[type="text"],input[type="file"]'))) continue;
+        cands.push({ p, els: kids.length === 10 ? kids.filter((_, i) => i % 2 === 1) : kids });
+      }
+    }
+    if (!cands.length) return null;
+    cands.sort((a, b) => {
+      const ab = docOrder(a.p, textEl) < 0 ? 0 : 1;
+      const bb = docOrder(b.p, textEl) < 0 ? 0 : 1;
+      return ab - bb || docOrder(b.p, a.p);
+    });
+    return { strategy: 'structure', els: cands[0].els };
+  }
+
+  const STAR_WORDS = [
+    [1, /^(별로예요|별로에요|매우\s*불만족|불만족|최악이에요)$/],
+    [2, /^(그냥\s*그래요|그저\s*그래요|조금\s*아쉬워요|아쉬워요)$/],
+    [3, /^(보통이에요|보통)$/],
+    [4, /^(좋아요|만족해요|만족)$/],
+    [5, /^(최고예요|최고에요|아주\s*좋아요|매우\s*만족)$/],
+  ];
+  function starsFromWords(root) {
+    const map = new Map();
+    for (const el of root.querySelectorAll('button,label,a,[role="radio"],[role="button"],li')) {
+      if (!isVisible(el)) continue;
+      const t = textOf(el);
+      for (const [n, re] of STAR_WORDS) if (re.test(t) && !map.has(n)) map.set(n, el);
+    }
+    if (map.size !== 5) return null;
+    const els = [1, 2, 3, 4, 5].map((n) => map.get(n));
+    const box = commonAncestor(els);
+    if (!box || textOf(box).length > 200) return null;
+    return { strategy: 'words', els };
+  }
+
+  function findStars(root, textEl) {
+    return starsFromRadios(root) || starsFromLabels(root) || starsFromStructure(root, textEl) || starsFromWords(root);
+  }
+
+  function markStars(stars) {
+    clearMarks(['data-rh-star', 'data-rh-star-input']);
+    if (!stars) return;
+    stars.els.forEach((el, i) => el.setAttribute('data-rh-star', String(i + 1)));
+    if (stars.inputs) stars.inputs.forEach((el, i) => el && el.setAttribute('data-rh-star-input', String(i + 1)));
+    window.__rh._starStrategy = stars.strategy;
+  }
+
+  function colorSig(el) {
+    const parts = [];
+    const add = (e) => {
+      if (!e) return;
+      const s = getComputedStyle(e);
+      parts.push(s.color, s.fill, s.backgroundColor, s.backgroundImage, s.opacity, s.stroke);
+    };
+    add(el);
+    add(el.querySelector('svg,path,i,span,img,em'));
+    const img = el.tagName === 'IMG' ? el : el.querySelector('img');
+    if (img) parts.push(img.currentSrc || img.src);
+    return parts.join('|');
+  }
+
+  function starEls() {
+    let els = [...document.querySelectorAll('[data-rh-star]')].sort((a, b) => +a.getAttribute('data-rh-star') - +b.getAttribute('data-rh-star'));
+    if (els.length !== 5 || els.some((e) => !e.isConnected)) {
+      const t = textAreas()[0];
+      const root = document.querySelector('[data-rh-root]') || (t ? findRoot(t.el) : document.body);
+      const s = findStars(root, t ? t.el : document.body);
+      markStars(s);
+      els = s ? s.els : [];
+    }
+    return els;
+  }
+
+  /** 누르기 전 별 모양(색)을 기억해 둔다: 5점처럼 모든 별이 같은 색이 되는 경우를 확인할 때 쓴다. */
+  function starSigs() {
+    const els = starEls();
+    return els.length === 5 ? els.map(colorSig) : null;
+  }
+
+  function readStars(before) {
+    const els = starEls();
+    if (els.length !== 5) return { known: false, reason: 'no-stars' };
+    const inputs = [...document.querySelectorAll('[data-rh-star-input]')].sort((a, b) => +a.getAttribute('data-rh-star-input') - +b.getAttribute('data-rh-star-input'));
+    if (inputs.length === 5) {
+      const idx = inputs.findIndex((r) => r.checked);
+      return { known: true, value: idx + 1, how: 'radio' };
+    }
+    const states = els.map(activeState);
+    if (states.some((s) => s !== null)) {
+      const flags = states.map((s) => s === true);
+      const count = flags.filter(Boolean).length;
+      const lastOn = flags.lastIndexOf(true) + 1;
+      if (count === lastOn) return { known: true, value: count, how: 'state' };
+      if (count === 1) return { known: true, value: flags.indexOf(true) + 1, how: 'state-single' };
+    }
+    const box = commonAncestor(els);
+    if (box) {
+      const v = box.getAttribute('aria-valuenow') || box.getAttribute('data-value') || box.getAttribute('data-rating') || box.getAttribute('data-score');
+      if (v && /^[0-5]$/.test(v.trim())) return { known: true, value: +v.trim(), how: 'container' };
+    }
+    const sigs = els.map(colorSig);
+    const changes = [];
+    for (let i = 1; i < 5; i++) if (sigs[i] !== sigs[i - 1]) changes.push(i);
+    if (changes.length === 1) return { known: true, value: changes[0], how: 'color' };
+    if (changes.length === 0) {
+      // 다섯 개가 다 같은 색: 누르기 전과 다섯 개 모두 달라졌으면 5점이 켜진 것
+      if (Array.isArray(before) && before.length === 5 && sigs.every((s, i) => s !== before[i])) return { known: true, value: 5, how: 'color-all' };
+      return { known: false, reason: 'all-same' };
+    }
+    return { known: false, reason: 'mixed' };
+  }
+
+  // 별점 말고 고르는 질문들 (예: "맛은 어떤가요?")
+  function questionTextFor(container, firstOpt) {
+    let best = '';
+    let bestScore = -1;
+    for (const el of container.querySelectorAll('legend,h1,h2,h3,h4,h5,h6,dt,strong,b,p,label,span,div,em')) {
+      if (el.contains(firstOpt) || el.querySelector('input,button,textarea,select')) continue;
+      if (docOrder(el, firstOpt) > 0) continue;
+      const t = textOf(el);
+      if (t.length < 2 || t.length > 80 || /^[\s*()]*(필수|선택)?[\s*()]*$/.test(t)) continue;
+      let s = 1;
+      if (/\?$/.test(t)) s += 2;
+      if (/(어떠|어떤|어때|만족|정도|느낌|평가)/.test(t)) s += 1;
+      if (t.length >= 4) s += 1;
+      if (s >= bestScore) { bestScore = s; best = t; }
+    }
+    if (best) return best.replace(/\s*\(?필수\)?\s*$/, '').replace(/\s*\*\s*$/, '');
+    let prev = container.previousElementSibling;
+    for (let i = 0; prev && i < 2; i++, prev = prev.previousElementSibling) {
+      const t = textOf(prev);
+      if (t.length >= 2 && t.length <= 80) return t;
+    }
+    return norm(container.getAttribute('aria-label') || '');
+  }
+
+  function findQuestions(root, stars, textEl) {
+    const starEls = stars ? stars.els : [];
+    const starInputs = stars && stars.inputs ? stars.inputs : [];
+    const starBox = starEls.length ? commonAncestor(starEls) : null;
+    const inStars = (el) => !!(starBox && starBox.contains(el)) || starInputs.includes(el);
+    const out = [];
+    const used = new Set();
+    // 같은 선택지를 두 번 질문으로 잡지 않도록: 이미 쓴 요소를 품거나 그 안에 있으면 쓴 것으로 본다.
+    const isUsed = (el) => { for (const u of used) if (u === el || u.contains(el) || el.contains(u)) return true; return false; };
+
+    const groups = new Map();
+    for (const r of root.querySelectorAll('input[type="radio"]')) {
+      if (inStars(r)) continue;
+      const k = r.name || ('__' + groups.size);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(r);
+    }
+    for (const list of groups.values()) {
+      if (list.length < 2 || list.length > 8) continue;
+      const box = commonAncestor(list);
+      const opts = list.map((r) => {
+        const lab = (r.labels && r.labels[0]) || r.closest('label');
+        const el = isVisible(r) ? r : (lab && isVisible(lab) ? lab : (r.parentElement || r));
+        used.add(el);
+        used.add(r);
+        if (lab) used.add(lab);
+        return { el, label: labelText(r) || norm(r.value) };
+      });
+      const container = (box && box.parentElement) || box || root;
+      out.push({
+        text: questionTextFor(container, list[0]) || '선택 항목',
+        required: list.some((r) => r.required) || /필수|\*/.test(textOf(container).slice(0, 120)),
+        options: opts,
+        selected: list.findIndex((r) => r.checked),
+      });
+    }
+
+    for (const g of root.querySelectorAll('[role="radiogroup"]')) {
+      if (inStars(g) || (starBox && g.contains(starBox))) continue;
+      const radios = [...g.querySelectorAll('[role="radio"]')].filter(isVisible);
+      if (radios.length < 2 || radios.length > 8 || radios.some(isUsed)) continue;
+      radios.forEach((r) => used.add(r));
+      const by = g.getAttribute('aria-labelledby');
+      const labelled = by ? by.split(/\s+/).map((id) => textOf(document.getElementById(id))).join(' ') : '';
+      out.push({
+        text: norm(g.getAttribute('aria-label')) || labelled || questionTextFor(g.parentElement || g, radios[0]) || '선택 항목',
+        required: g.getAttribute('aria-required') === 'true',
+        options: radios.map((r) => ({ el: r, label: textOf(r) || norm(r.getAttribute('aria-label')) })),
+        selected: radios.findIndex((r) => r.getAttribute('aria-checked') === 'true'),
+      });
+    }
+
+    const QUESTION_LIKE = /(\?|어떠|어떤|어때|만족|느낌|정도|맞나요|괜찮|평가)/;
+    for (const p of root.querySelectorAll('ul,ol,div,fieldset,span')) {
+      if (textEl && p.contains(textEl)) continue;
+      const kids = [...p.children].filter(isVisible);
+      if (kids.length < 2 || kids.length > 7) continue;
+      const btns = kids.map((k) => (k.matches('button,[role="button"],label,a') ? k : k.querySelector('button,[role="button"],label,a'))).filter(Boolean);
+      if (btns.length !== kids.length) continue;
+      if (btns.some((b) => isUsed(b) || inStars(b) || starEls.includes(b))) continue;
+      const labels = btns.map(textOf);
+      if (labels.some((l) => !l || l.length > 15)) continue;
+      if (labels.some((l) => SUBMIT_PRIMARY.test(l) || SUBMIT_SECONDARY.test(l) || CANCEL_RE.test(l) || /사진|첨부|파일|이미지|동영상/.test(l))) continue;
+      const q = questionTextFor(p.parentElement || p, btns[0]);
+      if (!q || !QUESTION_LIKE.test(q)) continue;
+      btns.forEach((b) => used.add(b));
+      out.push({ text: q, required: /필수|\*/.test(q), options: btns.map((b, j) => ({ el: b, label: labels[j] })), selected: btns.findIndex((b) => activeState(b) === true) });
+    }
+
+    clearMarks(['data-rh-opt']);
+    return out.slice(0, 8).map((q, i) => {
+      const options = q.options.map((o, j) => {
+        const id = 'q' + i + 'o' + j;
+        o.el.setAttribute('data-rh-opt', id);
+        return { id, label: o.label.slice(0, 40) };
+      });
+      return { id: 'q' + i, text: q.text.slice(0, 80), required: q.required, options, selected: q.selected >= 0 ? options[q.selected].id : null };
+    });
+  }
+
+  function countPreviews(root) {
+    let n = 0;
+    for (const img of root.querySelectorAll('img')) {
+      if (!isVisible(img) || img.closest('[data-rh-star]')) continue;
+      const src = img.currentSrc || img.src || '';
+      const around = clsOf(img) + ' ' + clsOf(img.parentElement) + ' ' + clsOf(img.parentElement && img.parentElement.parentElement);
+      if (/^(blob:|data:image)/.test(src) || /(thumb|preview|photo|upload|attach)/i.test(around)) n++;
+    }
+    for (const el of root.querySelectorAll('[style*="background-image"]')) {
+      if (/url\((['"]?)(blob:|data:image)/.test(el.getAttribute('style') || '')) n++;
+    }
+    return n;
+  }
+
+  function analyzeForm() {
+    clearMarks(['data-rh', 'data-rh-root']);
+    const ta = textAreas();
+    if (!ta.length || ta[0].score <= 0) return { ok: false };
+    const textEl = ta[0].el;
+    textEl.setAttribute('data-rh', 'text');
+    const root = findRoot(textEl);
+    root.setAttribute('data-rh-root', '1');
+
+    const subs = submitCandidates(root);
+    if (subs.length) subs[0].el.setAttribute('data-rh', 'submit');
+
+    let summary = null;
+    for (const inp of root.querySelectorAll('input[type="text"],input:not([type]),input[type="search"]')) {
+      if (!isVisible(inp) || inp.disabled || inp.readOnly) continue;
+      const hint = attrBlob(inp) + ' ' + labelText(inp) + ' ' + textOf(inp.parentElement && inp.parentElement.previousElementSibling);
+      if (/(한\s*줄|요약|제목|headline|summary|title|한마디)/i.test(hint)) {
+        inp.setAttribute('data-rh', 'summary');
+        summary = { max: inp.maxLength > 0 ? inp.maxLength : 0 };
+        break;
+      }
+    }
+
+    let file = null;
+    let photoButton = false;
+    const fileInputs = [...root.querySelectorAll('input[type="file"]')];
+    const allFiles = fileInputs.length ? fileInputs : [...document.querySelectorAll('input[type="file"]')];
+    const imgFile = allFiles.find((f) => !f.disabled && (!f.accept || /image|jpe?g|png|\*/i.test(f.accept)));
+    if (imgFile) {
+      imgFile.setAttribute('data-rh', 'file');
+      file = { multiple: !!imgFile.multiple, accept: imgFile.accept || '' };
+    } else {
+      for (const el of root.querySelectorAll('button,a,[role="button"],label')) {
+        const t = textOf(el);
+        if (t.length <= 20 && /(사진|이미지|포토|카메라|첨부)/.test(t) && isVisible(el)) {
+          el.setAttribute('data-rh', 'photo-btn');
+          photoButton = true;
+          break;
+        }
+      }
+    }
+
+    const stars = findStars(root, textEl);
+    markStars(stars);
+    const questions = findQuestions(root, stars, textEl);
+
+    const rootText = textOf(root);
+    const minM = rootText.match(/(?:최소|적어도)\s*(\d{1,3})\s*자|(\d{1,3})\s*자\s*이상/);
+    const maxM = rootText.match(/사진[^.\n]{0,30}?최대\s*(\d{1,2})\s*(?:장|개)|최대\s*(\d{1,2})\s*(?:장|개)[^.\n]{0,12}(?:사진|이미지|첨부)/);
+    const tr = textEl.getBoundingClientRect();
+    return {
+      ok: true,
+      url: location.href,
+      inFrame: window.top !== window,
+      textKind: textEl.tagName === 'TEXTAREA' ? 'textarea' : 'editable',
+      textSize: [Math.round(tr.width), Math.round(tr.height)],
+      submit: subs.length ? subs[0].t : '',
+      submitDisabled: subs.length ? !!(subs[0].el.disabled || subs[0].el.getAttribute('aria-disabled') === 'true') : false,
+      summary,
+      file,
+      photoButton,
+      stars: stars ? { strategy: stars.strategy, count: stars.els.length } : null,
+      questions,
+      minChars: minM ? +(minM[1] || minM[2]) : 0,
+      maxPhotos: maxM ? +(maxM[1] || maxM[2]) : 0,
+      previews: countPreviews(root),
+      rootIsBody: root === document.body,
+    };
+  }
+
+  // ------------------------------------------------------------------ 등록 결과
+  const SUCCESS_RE = /((리뷰|후기|상품평)[이가을를]?\s*(정상적으로\s*)?(등록|작성)\s*(되었|됐|완료|했)|등록\s*(이\s*)?완료|작성\s*(이\s*)?완료|등록되었습니다|소중한\s*(리뷰|후기)\s*감사)/g;
+  const ERROR_RE = /(선택해\s*주세요|입력해\s*주세요|필수\s*(항목|입력|선택)|최소\s*\d+\s*자|\d+\s*자\s*이상\s*(입력|작성)|등록할\s*수\s*없|실패|오류가|다시\s*시도|잠시\s*후|금지어|부적절)/;
+
+  function visibleErrorTexts() {
+    const out = new Set();
+    const root = document.querySelector('[data-rh-root]') || document.body;
+    for (const el of root.querySelectorAll('p,span,div,em,strong,li,small')) {
+      if (el.children.length > 2) continue;
+      const t = textOf(el);
+      if (t.length < 4 || t.length > 80) continue;
+      if (ERROR_RE.test(t) && isVisible(el)) out.add(t);
+    }
+    return [...out].slice(0, 10);
+  }
+
+  function outcomeSnapshot() {
+    const body = textOf(document.body).slice(0, 30000);
+    return { success: [...new Set(body.match(SUCCESS_RE) || [])], errors: visibleErrorTexts(), url: location.href };
+  }
+
+  function pageOutcome(baseline) {
+    const b = baseline || { success: [], errors: [] };
+    const now = outcomeSnapshot();
+    const textEl = document.querySelector('[data-rh="text"]');
+    return {
+      newSuccess: now.success.filter((s) => !(b.success || []).includes(s)),
+      newErrors: now.errors.filter((s) => !(b.errors || []).includes(s)),
+      formGone: !textEl || !isVisible(textEl),
+      url: location.href,
+    };
+  }
+
+  window.__rh = {
+    version: VERSION,
+    scanTargets,
+    markTarget,
+    markMore,
+    hasForm,
+    analyzeForm,
+    starSigs,
+    readStars,
+    outcomeSnapshot,
+    pageOutcome,
+    _last: [],
+  };
+  return VERSION;
+}

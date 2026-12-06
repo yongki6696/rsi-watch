@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2f6fed">
+<meta name="referrer" content="no-referrer">
+<title>리뷰 도우미</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <img src="icon.svg" alt="" width="28" height="28">
+    <span>리뷰 도우미</span>
+    <span id="demoBadge" class="badge" hidden>체험 모드</span>
+  </div>
+  <div class="top-actions">
+    <span id="browserState" class="browser-state"></span>
+    <button type="button" id="btnSettings" class="icon-btn" aria-label="설정" title="설정">
+      <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.4 7.4 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.4 7.4 0 0 0-1.7 1l-2.4-1-2 3.4L6.6 11a7.6 7.6 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.4 7.4 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.4 7.4 0 0 0 1.7-1l2.4 1 2-3.4zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
+    </button>
+  </div>
+</header>
+<div id="offline" class="offline" hidden>서버와 연결이 끊겼어요. 다시 연결하는 중…</div>
+
+<main id="main" hidden>
+  <section class="card hero">
+    <button type="button" id="btnScan" class="btn primary big">작성할 리뷰 찾기</button>
+    <div class="hero-row">
+      <button type="button" class="btn small" data-login="naver">네이버 로그인</button>
+      <button type="button" class="btn small" data-login="coupang">쿠팡 로그인</button>
+      <button type="button" id="btnShow" class="btn small ghost">PC 브라우저 보기</button>
+    </div>
+    <p id="scanInfo" class="muted small"></p>
+    <details class="help">
+      <summary>처음이세요? / 목록을 못 찾을 때</summary>
+      <ol>
+        <li>[네이버 로그인]·[쿠팡 로그인]을 누르면 PC에 브라우저 창이 떠요. 그 창에서 직접 로그인해 주세요. (이 프로그램은 아이디·비밀번호를 받지 않아요.)</li>
+        <li>[작성할 리뷰 찾기]를 누르면 구매확정된 상품 중 리뷰를 쓸 수 있는 것들을 가져와요.</li>
+        <li>상품마다 [리뷰 쓰기]를 눌러 별점과 느낌을 고르면 글을 만들어 주고, 등록까지 대신 해요.</li>
+      </ol>
+      <p>자동으로 목록을 못 찾으면, PC 브라우저 창에서 리뷰 쓰기 버튼이 보이는 화면(주문 목록이나 '작성 가능한 리뷰')을 직접 연 뒤 아래 버튼을 눌러 주세요.</p>
+      <div class="hero-row">
+        <button type="button" class="btn small" data-current="naver">네이버: 지금 화면에서 찾기</button>
+        <button type="button" class="btn small" data-current="coupang">쿠팡: 지금 화면에서 찾기</button>
+      </div>
+    </details>
+  </section>
+
+  <section id="jobs" class="jobs" aria-live="polite" hidden></section>
+
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" data-filter="todo" aria-selected="true">작성할 리뷰 <span class="count" id="cntTodo">0</span></button>
+    <button type="button" role="tab" data-filter="done" aria-selected="false">완료 <span class="count" id="cntDone">0</span></button>
+    <button type="button" role="tab" data-filter="other" aria-selected="false">건너뜀 <span class="count" id="cntOther">0</span></button>
+  </nav>
+  <section id="list" class="list"></section>
+  <p id="empty" class="empty" hidden></p>
+</main>
+
+<p id="fatal" class="fatal" hidden></p>
+
+<!-- 리뷰 쓰기 -->
+<dialog id="editor" class="sheet" aria-labelledby="edName">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <div id="edThumb" class="thumb-wrap"></div>
+      <div class="grow">
+        <div class="muted small" id="edPlatform"></div>
+        <h2 id="edName"></h2>
+        <div class="muted small" id="edOption"></div>
+      </div>
+      <button type="button" class="icon-btn" data-close aria-label="닫기">✕</button>
+    </header>
+    <div class="sheet-body">
+      <section class="field">
+        <h3>1. 별점</h3>
+        <div class="stars" id="edStars" role="radiogroup" aria-label="별점">
+          <button type="button" role="radio" data-star="1" aria-label="1점">★</button>
+          <button type="button" role="radio" data-star="2" aria-label="2점">★</button>
+          <button type="button" role="radio" data-star="3" aria-label="3점">★</button>
+          <button type="button" role="radio" data-star="4" aria-label="4점">★</button>
+          <button type="button" role="radio" data-star="5" aria-label="5점">★</button>
+        </div>
+        <div class="star-label" id="edStarLabel">별점을 골라 주세요</div>
+      </section>
+      <section class="field">
+        <h3>2. 어땠나요? <span class="muted small">여러 개 골라도 돼요</span></h3>
+        <div class="chip-title">좋았던 점</div>
+        <div class="chips" id="edGood"></div>
+        <div class="chip-title">아쉬운 점</div>
+        <div class="chips bad" id="edBad"></div>
+      </section>
+      <section class="field">
+        <h3>3. 한마디 <span class="muted small">선택</span></h3>
+        <textarea id="edMemo" rows="2" maxlength="300" placeholder="직접 느낀 점을 짧게 적어 주세요. 예) 아이가 잘 먹어요, 생각보다 커요"></textarea>
+      </section>
+      <div class="gen-row">
+        <button type="button" class="btn" id="edGen">글 만들기</button>
+        <label class="check" id="edAiWrap" hidden><input type="checkbox" id="edAi"> AI로 자연스럽게</label>
+      </div>
+      <p class="notice" id="edNotice" hidden></p>
+      <section class="field">
+        <h3>4. 리뷰 글 <span class="muted small">고쳐 써도 돼요</span></h3>
+        <textarea id="edText" rows="6" maxlength="5000" placeholder="[글 만들기]를 누르거나 직접 써 주세요."></textarea>
+        <div class="counter"><span id="edCount">0</span>자 <span class="muted">· 10자 이상</span></div>
+      </section>
+      <section class="field" id="edSummaryWrap">
+        <h3>한줄 요약 <span class="muted small">쿠팡에서 써요</span></h3>
+        <input id="edSummary" maxlength="30" placeholder="예) 신선하고 맛있어요">
+      </section>
+      <section class="field">
+        <h3>5. 사진 <span class="muted small">선택 · 직접 찍은 사진만 <span id="edPhotoCount"></span></span></h3>
+        <div class="photos" id="edPhotos"></div>
+        <label class="btn small" id="edAddPhoto">사진 추가<input type="file" id="edFile" accept="image/*" multiple hidden></label>
+        <p class="muted small">사진 속 위치 정보 같은 숨은 정보는 지우고 올려요. 판매 페이지 사진이나 다른 사람 사진은 올리지 마세요.</p>
+      </section>
+    </div>
+    <footer class="sheet-foot">
+      <button type="button" class="btn ghost" id="edSkip">건너뛰기</button>
+      <span class="grow"></span>
+      <button type="button" class="btn primary" id="edPost">등록하기</button>
+    </footer>
+  </div>
+</dialog>
+
+<!-- 작업 중 확인 (추가 질문 / 등록 전 확인 / 직접 마무리) -->
+<dialog id="ask" class="sheet" aria-labelledby="askTitle">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <div class="grow">
+        <div class="muted small" id="askItem"></div>
+        <h2 id="askTitle"></h2>
+      </div>
+      <button type="button" class="icon-btn" data-close aria-label="나중에">✕</button>
+    </header>
+    <div class="sheet-body" id="askBody"></div>
+    <footer class="sheet-foot" id="askFoot"></footer>
+  </div>
+</dialog>
+
+<!-- 설정 -->
+<dialog id="settings" class="sheet" aria-labelledby="setTitle">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 class="grow" id="setTitle">설정</h2>
+      <button type="button" class="icon-btn" data-close aria-label="닫기">✕</button>
+    </header>
+    <div class="sheet-body">
+      <section class="field">
+        <label class="row">
+          <span class="grow"><b>자동 등록</b><br><span class="muted small">끄면 내용만 채우고, 등록 버튼은 PC 브라우저에서 직접 눌러요.</span></span>
+          <input type="checkbox" id="setAuto" class="toggle">
+        </label>
+        <label class="row">
+          <span class="grow"><b>등록 전 확인</b><br><span class="muted small">'확실하지 않을 때만'이면 별점이 제대로 눌렸는지 모를 때 등에만 화면을 보여 드려요.</span></span>
+          <select id="setPreview">
+            <option value="uncertain">확실하지 않을 때만</option>
+            <option value="always">항상</option>
+          </select>
+        </label>
+      </section>
+      <section class="field">
+        <label class="row">
+          <span class="grow"><b>AI로 문장 다듬기</b><br><span class="muted small">고른 별점·느낌·한마디만 보내서 Claude가 문장을 자연스럽게 다듬어요. 미리 설정이 필요해요(설명서 참고). 안 되면 기본 문장으로 만들어요.</span></span>
+          <input type="checkbox" id="setAI" class="toggle">
+        </label>
+        <label class="row" id="setModelRow">
+          <span class="grow">AI 모델</span>
+          <input id="setModel" class="short" spellcheck="false" autocomplete="off">
+        </label>
+      </section>
+      <section class="field" id="setPhone" hidden>
+        <h3>휴대폰에서 쓰기</h3>
+        <p class="muted small">PC와 같은 와이파이에 연결된 휴대폰에서 아래 주소를 열고 PIN을 넣으면, 휴대폰으로 별점을 고르고 휴대폰 사진을 바로 올릴 수 있어요.</p>
+        <ul id="phoneUrls" class="urls"></ul>
+        <div class="row"><span class="grow">PIN <b id="phonePin" class="pin"></b></span><button type="button" class="btn small ghost" id="btnPinReset">PIN 바꾸기</button></div>
+      </section>
+      <details class="field">
+        <summary><b>고급</b></summary>
+        <label class="col"><span>네이버 목록 주소 <span class="muted small">비우면 자동으로 찾아요</span></span><input id="setUrlNaver" inputmode="url" spellcheck="false" placeholder="https://"></label>
+        <label class="col"><span>쿠팡 목록 주소 <span class="muted small">비우면 자동으로 찾아요</span></span><input id="setUrlCoupang" inputmode="url" spellcheck="false" placeholder="https://"></label>
+        <label class="col"><span>브라우저 경로 <span class="muted small">비우면 크롬 → 엣지 순서로 찾아요</span></span><input id="setBrowser" spellcheck="false"></label>
+        <label class="row"><span class="grow">목록에서 [더보기]를 누를 횟수</span><input id="setMore" type="number" min="0" max="10" class="tiny"></label>
+      </details>
+      <details class="field" id="histWrap">
+        <summary><b>기록</b> <span class="muted small" id="histCount"></span></summary>
+        <ul id="histList" class="hist"></ul>
+        <button type="button" class="btn small ghost" id="btnHistClear">기록 지우기</button>
+      </details>
+      <p class="muted small">네이버·쿠팡 이용약관은 자동화 프로그램(매크로) 사용을 금지하거나 제한할 수 있어요. 직접 산 상품만, 직접 느낀 대로 쓰고, 한꺼번에 너무 많이 올리지 마세요.</p>
+      <p class="muted small" id="aboutLine"></p>
+    </div>
+    <footer class="sheet-foot">
+      <span class="grow"></span>
+      <button type="button" class="btn primary" data-close>닫기</button>
+    </footer>
+  </div>
+</dialog>
+
+<!-- 휴대폰 등 다른 기기에서 처음 열 때 -->
+<div id="pinGate" class="pin-gate" hidden>
+  <form id="pinForm" class="card pin-card">
+    <img src="icon.svg" width="56" height="56" alt="">
+    <h2>리뷰 도우미</h2>
+    <p>PC에 나온 6자리 PIN을 넣어 주세요.<br><span class="muted small">PC의 검은 창이나, PC 화면의 설정 → '휴대폰에서 쓰기'에 있어요.</span></p>
+    <input id="pinInput" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" aria-label="PIN">
+    <button type="submit" class="btn primary big">확인</button>
+    <p id="pinErr" class="err" hidden></p>
+  </form>
+</div>
+
+<div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

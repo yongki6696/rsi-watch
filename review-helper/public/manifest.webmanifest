@@ -1,0 +1,13 @@
+{
+  "name": "리뷰 도우미",
+  "short_name": "리뷰 도우미",
+  "description": "네이버·쿠팡에서 산 상품의 리뷰를 쉽게 남기도록 돕는 개인용 도구",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f5f7",
+  "theme_color": "#2f6fed",
+  "lang": "ko",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
