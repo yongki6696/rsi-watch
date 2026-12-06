@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, devices } from 'playwright-core';
 import { startDemoSites } from '../lib/demo-sites.js';
+import { MOBILE_ITEMS } from '../lib/demo-mobile.js';
 import { findBrowser } from '../lib/browser.js';
 import { buildUserscript } from '../iphone/build.mjs';
 
@@ -24,6 +25,8 @@ const SKIP = BROWSER ? false : '크롬이나 엣지를 찾지 못해서 건너�
 const T = { timeout: 150000, skip: SKIP };
 const SHOTS = Boolean(process.env.RH_SHOTS);
 const SCRIPT = buildUserscript();
+/** 긴 목록(list=pages·spapages)의 리뷰 쓸 상품을 페이지 순서로 (이름 앞 12자) */
+const MOBILE_ORDER = MOBILE_ITEMS.filter((i) => !i.reviewed).map((i) => i.name.slice(0, 12));
 const { defaultBrowserType, ...IPHONE } = devices['iPhone 13']; // eslint-disable-line no-unused-vars
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -399,10 +402,34 @@ test('페이지 번호가 있는 목록(화면만 바뀜): 3페이지에서 눌�
   await until(async () => (await current()) === '3', 5000, '3페이지');
   const go = await pickAndGo(page, [['고구마', 4], ['바나나', 5], ['원두커피', 4]], { expectRows: 6 });
   assert.equal(await current(), '1', '1페이지부터 모으고, 다 모으면 1페이지로 돌아온다');
+  const names = await ui(page, '.row .nm').allInnerTexts();
+  assert.deepEqual(names.map((n) => n.slice(0, 12)), MOBILE_ORDER, '목록은 페이지 순서 (누른 3페이지 상품이 앞에 오지 않는다)');
   await go.click();
   assert.match(await summary(page, 150000), /3개 중 3개/);
-  assert.deepEqual(env.received(), [['m1', 4, 'page'], ['m5', 5, 'page'], ['m7', 4, 'page']]);
+  assert.deepEqual(env.received(), [['m1', 4, 'page'], ['m5', 5, 'page'], ['m7', 4, 'page']], '올리는 차례도 페이지 순서');
   assert.ok(!env.queue().items.some((i) => i.retried), '페이지 번호를 눌러 처음에 찾았다');
+  assert.deepEqual(env.errors, []);
+});
+
+test('페이지 번호가 늦게 뜨는 목록: 번호가 뜨기 전에 눌러도, 3페이지면 1페이지부터 겹치지 않게 모은다', T, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&list=spapages&start=3&latepager=1`);
+  const pill = ui(page, '[data-act="list"]');
+  await pill.waitFor({ timeout: 15000 });
+  assert.equal(await page.locator('.paging button').count(), 0, '페이지 번호가 아직 없을 때 누른다');
+  await pill.click();
+  await ui(page, '.sheet').waitFor();
+  await collected(page);
+  const names = await ui(page, '.row .nm').allInnerTexts();
+  assert.deepEqual(names.map((n) => n.slice(0, 12)), MOBILE_ORDER, '3페이지 상품이 두 번 들어가지 않고, 1페이지부터 차례로');
+  assert.match(await textOf(ui(page, '.row:has-text("바나나") .meta')), /3페이지/, '처음에 못 읽은 페이지 번호도 채운다');
+  assert.equal(await page.locator('.paging [aria-current="page"]').innerText(), '1');
+  await ui(page, '.row:has-text("바나나") [data-star="5"]').click();
+  await ui(page, '[data-act="go"]').click();
+  assert.match(await summary(page, 90000), /1개 중 1개/);
+  assert.deepEqual(env.received(), [['m5', 5, 'page']]);
   assert.deepEqual(env.errors, []);
 });
 

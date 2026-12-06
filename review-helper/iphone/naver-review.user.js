@@ -2253,18 +2253,22 @@ const pagerNow = () => { try { return agent().findPager(); } catch (e) { return 
 
 const targetSig = (scan) => scan.targets.map((t) => t.key).join('\n');
 
-/** 지금 화면의 리뷰쓰기 상품을 모은 목록에 더한다. 더한 개수를 돌려준다. */
+/** 지금 화면의 리뷰쓰기 상품을 모은 목록에 더한다 (페이지 순서대로 놓는다). 더한 개수를 돌려준다. */
 function addFound(job, scan, pageNo) {
   const url = here();
   let added = 0;
   for (const t of scan.targets) {
-    if (job.items.some((x) => x.pk === t.key && x.pageUrl === url && (x.pageNo || 0) === pageNo)) continue;
+    // 이미 모은 상품. 페이지 번호가 늦게 떠서 처음에 못 읽었으면(0) 같은 상품으로 보고 번호를 채운다
+    const old = job.items.find((x) => x.pk === t.key && x.pageUrl === url && (!x.pageNo || !pageNo || x.pageNo === pageNo));
+    if (old) { if (!old.pageNo && pageNo) old.pageNo = pageNo; continue; }
     if (job.items.length >= COLLECT_MAX_ITEMS) break;
     let key = t.key;
     for (let n = 2; job.items.some((x) => x.key === key); n++) key = `${t.key}@${n}`; // 다른 페이지의 같은 key와 겹치지 않게
     job.items.push({ key, pk: t.key, name: t.name, option: t.option, date: t.date, kind: t.kind, image: t.image, pageUrl: url, pageNo });
     added++;
   }
+  // 3페이지에서 눌러 1페이지부터 모으면 3페이지 상품이 먼저 들어 있다. 목록도 올리는 차례도 페이지 순서로 (같은 페이지 안은 그대로)
+  job.items.sort((a, b) => (a.pageNo || 0) - (b.pageNo || 0));
   return added;
 }
 
@@ -2328,11 +2332,25 @@ async function closeList() {
 }
 
 /**
+ * 누른 순간에는 페이지 번호가 아직 안 떠서(늦게 그리거나 내려야 그리는 화면) 몰랐을 때, 처음 페이지에 있는 동안 다시 본다.
+ * 2페이지 이상이면 1페이지부터 모으게 바꾸고 true를 돌려준다 (한 번만). 1페이지면 다 모은 뒤 돌아올 페이지로 적어 둔다.
+ */
+function lateStart(job) {
+  if (job.phase !== 'load' || job.startPage || job.pages !== 1 || job.wait) return false;
+  const pg = pagerNow();
+  if (!pg || !pg.cur) return false;
+  if (pg.cur > 1 && !job.firstTries && !job.late) { job.phase = 'first'; job.late = true; return true; }
+  job.startPage = pg.cur;
+  return false;
+}
+
+/**
  * 모으기 한 바퀴: 이 페이지를 [더보기]·끝까지 내리기로 다 불러오며 상품을 모으고, 다 보면 다음 페이지로 간다.
  * 다 모으면 처음 페이지로 돌아온다. 다시 볼 때까지 기다릴 ms를 돌려준다.
  */
 async function driveCollect(job, scan) {
   if (!listSettled(scan)) return 600;
+  lateStart(job);
   if (job.phase === 'first') {
     const pg = pagerNow();
     if (pg && pg.cur > 1 && (job.firstTries || 0) < 12) {
@@ -2374,6 +2392,7 @@ async function driveCollect(job, scan) {
         if (state.more.grew > grew && !added) job.noNew += 1; // 목록은 늘었는데 리뷰 쓸 상품은 없다
       }
       if (more === 'loading') { await saveJob(job); return 700; }
+      if (lateStart(job)) { await saveJob(job); return 300; } // 끝까지 내리고 보니 페이지 번호가 떴고, 1페이지가 아니다
       // 이 페이지는 다 봤다: 다음 페이지가 있으면 간다
       job.emptyPages = job.pageAdded ? 0 : (job.emptyPages || 0) + 1;
       const next = pagerNow();

@@ -10,6 +10,7 @@
 //   scroll    일곱 상품, 끝까지 내리면 더 나온다 (처음 4개)
 //   pages     일곱 상품, 페이지 번호(1 2 3 4 다음) · 주소의 p=로 페이지가 바뀐다 (한 페이지 2개)
 //   spapages  일곱 상품, 페이지 번호 · 주소는 그대로이고 화면만 다시 그린다
+//             start=3 처음부터 3페이지를 보여 준다 · latepager=1 페이지 번호는 화면을 내려야 그린다 (늦게 뜨는 페이지 번호)
 // 그 밖에: slow=1 목록을 1.8초 늦게 그린다 · flaky=m4 두 번째로 목록을 그릴 때만 그 상품이 빠진다 (다시 해 보기 시험)
 // page 모드의 등록 완료 화면에는 '다른 상품도 리뷰를 남겨 주세요'(이어폰 리뷰쓰기)가 나온다 (목록이 아닌데 리뷰쓰기 버튼이 있는 화면)
 
@@ -118,15 +119,18 @@ more();io.observe(sen);`,
     };
   }
   if (list === 'spapages') {
+    const start = Math.max(1, Number(url.searchParams.get('start')) || 1);
+    const late = url.searchParams.get('latepager') === '1';
     return {
       html: '<ul class="pay_list" id="plist"></ul><div class="paging" id="paging" role="navigation" aria-label="페이지"></div>',
-      script: `const ROWS=${JSON.stringify(rows)};const SIZE=${PAGE_SIZE};const PAGES=Math.ceil(ROWS.length/SIZE);let cur=1;const ul=document.getElementById('plist'),pg=document.getElementById('paging');
-function render(){ul.innerHTML=ROWS.slice((cur-1)*SIZE,cur*SIZE).join('');let h=cur>1?'<button type="button" class="pg_prev">이전</button>':'';
+      script: `const ROWS=${JSON.stringify(rows)};const SIZE=${PAGE_SIZE};const PAGES=Math.ceil(ROWS.length/SIZE);let cur=Math.min(PAGES,${start});const ul=document.getElementById('plist'),pg=document.getElementById('paging');
+function rows(){ul.innerHTML=ROWS.slice((cur-1)*SIZE,cur*SIZE).join('');}
+function pager(){let h=cur>1?'<button type="button" class="pg_prev">이전</button>':'';
 for(let n=1;n<=PAGES;n++)h+='<button type="button" class="pg_num" data-p="'+n+'"'+(n===cur?' aria-current="page"':'')+'>'+n+'</button>';
 if(cur<PAGES)h+='<button type="button" class="pg_next">다음</button>';pg.innerHTML=h;}
 pg.addEventListener('click',(e)=>{const b=e.target.closest('button');if(!b)return;const n=b.classList.contains('pg_next')?cur+1:b.classList.contains('pg_prev')?cur-1:+b.dataset.p;
-if(!n||n<1||n>PAGES||n===cur)return;cur=n;setTimeout(()=>{render();window.scrollTo(0,0);},400);});
-render();`,
+if(!n||n<1||n>PAGES||n===cur)return;cur=n;setTimeout(()=>{rows();pager();window.scrollTo(0,0);},400);});
+rows();${late ? "window.addEventListener('scroll',pager,{once:true});" : 'pager();'}`,
     };
   }
   const more = useMore ? '<button type="button" class="btn more_btn" onclick="document.querySelectorAll(\'.pay_item.more\').forEach(e=>e.hidden=false);this.remove()">더보기</button>' : '';
