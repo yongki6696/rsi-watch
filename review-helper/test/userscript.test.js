@@ -62,3 +62,13 @@ test('아이폰 스크립트: 쇼핑과 상관없는 네이버 화면(첫 화면
     assert.equal(loadOn(h).__rhUserscript, PKG.version, h);
   }
 });
+
+test('아이폰 스크립트: 묶은 파일들끼리 맨 위 이름이 겹치지 않는다 (겹치면 뒤의 것이 앞의 것을 덮어 엉뚱하게 돈다)', () => {
+  const names = [];
+  for (const line of SRC.split('\n')) {
+    const m = line.match(/^(?:const|let|var)\s+([A-Za-z_$][\w$]*)/) || line.match(/^(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/);
+    if (m) names.push(m[1]);
+  }
+  assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), []);
+  for (const n of ['norm', 'chooseAnswer', 'buildDraft', 'installAgent', 'driveQueue', 'driveCollect']) assert.ok(names.includes(n), n);
+});

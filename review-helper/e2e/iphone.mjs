@@ -96,12 +96,18 @@ async function shot(page, name) {
   await page.screenshot({ path: path.join(ROOT, 'docs', `iphone-${name}.png`) });
 }
 
-/** 목록 화면에서 [★ 리뷰 쓸 상품 N개] → 상품마다 별점 고르기 → [N개 올리기] */
+/** 목록 창이 [더보기]·끝까지 내리기·다음 페이지까지 다 모을 때까지 기다린다 (제목이 '찾는 중…'에서 'N개'로 바뀜) */
+async function collected(page, ms = 90000) {
+  await until(async () => /^리뷰 쓸 상품 \d+개$/.test((await textOf(ui(page, '[data-head]'))).trim()), ms, '리뷰 쓸 상품 다 모으기');
+}
+
+/** 목록 화면에서 [★ 리뷰 쓸 상품 N개] → 다 모을 때까지 기다림 → 상품마다 별점 고르기 → [N개 올리기] */
 async function pickAndGo(page, picks, { expectRows } = {}) {
   const pill = ui(page, '[data-act="list"]');
   await pill.waitFor({ timeout: 15000 });
   await pill.click();
   await ui(page, '.sheet').waitFor();
+  await collected(page);
   if (expectRows !== undefined) assert.equal(await ui(page, '.row').count(), expectRows);
   for (const [name, n] of picks) await ui(page, `.row:has-text("${name}") [data-star="${n}"]`).click();
   const go = ui(page, '[data-act="go"]');
@@ -115,7 +121,7 @@ async function summary(page, ms = 90000) {
   return el.innerText();
 }
 
-test('같은 탭 작성 화면: 별점만 고르면 [더보기] 뒤 상품까지 차례로 올리고, 끝나면 요약을 보여 준다', T, async (t) => {
+test('같은 탭 작성 화면: [더보기] 뒤 상품까지 저절로 모으고, 별점만 고르면 차례로 올린 뒤 요약을 보여 준다', T, async (t) => {
   const env = await setup();
   t.after(env.close);
   const { page } = env;
@@ -126,9 +132,9 @@ test('같은 탭 작성 화면: 별점만 고르면 [더보기] 뒤 상품까지
   await shot(page, 'list');
   await pill.click();
   await ui(page, '.sheet').waitFor();
-  assert.equal(await ui(page, '.row').count(), 2);
-  await ui(page, '.links button:has-text("더 불러오기")').click();
-  await until(async () => (await ui(page, '.row').count()) === 3, 10000, '[더 불러오기] 뒤 3개');
+  await collected(page);
+  assert.equal(await textOf(ui(page, '[data-head]')), '리뷰 쓸 상품 3개', '[더보기]를 스스로 눌러 텀블러까지 모은다');
+  assert.equal(await ui(page, '.row').count(), 3);
   await ui(page, '.row:has-text("고구마") [data-star="5"]').click();
   await ui(page, '.row:has-text("텀블러") [data-star="4"]').click();
   await shot(page, 'pick');
@@ -143,7 +149,7 @@ test('같은 탭 작성 화면: 별점만 고르면 [더보기] 뒤 상품까지
   const q = env.queue();
   assert.equal(q.active, false);
   assert.deepEqual(q.items.map((i) => i.status), ['done', 'done']);
-  assert.match(page.url(), /\/m\/naver\/history\?mode=page$/, '끝나면 목록 화면');
+  assert.match(page.url(), /\/m\/naver\/history\?mode=page$/, '끝나면 목록 화면 (등록 완료 화면의 "다른 상품 리뷰쓰기"를 목록으로 착각하지 않는다)');
   assert.deepEqual(env.errors, []);
 });
 
@@ -230,8 +236,8 @@ test('안쪽 창(iframe) 작성 화면: 라디오 버튼으로 된 별점도 누
   assert.deepEqual(env.errors, []);
 });
 
-test('사이트가 묻는 필수 질문은 대신 고르지 않고, 사용자가 고른 뒤 [등록]을 누르면 올린다', T, async (t) => {
-  const env = await setup();
+test('추가 질문 자동 선택을 끄면, 필수 질문은 사용자가 고른 뒤 [등록]을 누르면 올린다', T, async (t) => {
+  const env = await setup({ settings: { countdown: 0, autoSubmit: true, autoAnswer: false } });
   t.after(env.close);
   const { page } = env;
   await page.goto(`${env.demo.url}/m/naver/history?mode=page`);
@@ -322,5 +328,128 @@ test('리뷰쓰기 버튼이 없는 화면에는 작은 ★만 띄우고, [진�
   await page.goto(`${env.demo.url}/naver/login`);
   await sleep(1500);
   assert.equal(await ui(page, '.pill').count(), 0, '로그인 화면에서는 아무것도 띄우지 않는다');
+  assert.deepEqual(env.errors, []);
+});
+
+test('목록을 늦게 그리는 화면: 돌아올 때마다 목록이 다 뜰 때까지 기다려 빠뜨리지 않고, 추가 질문은 별점에 맞춰 고른다', T, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&slow=1`);
+  const go = await pickAndGo(page, [['고구마', 5], ['이어폰', 3], ['텀블러', 4]], { expectRows: 3 });
+  await go.click();
+  assert.match(await summary(page, 120000), /3개 중 3개/);
+  assert.deepEqual(env.received(), [['m1', 5, 'page'], ['m2', 3, 'page'], ['m4', 4, 'page']]);
+  assert.deepEqual(env.demo.state.received[1].answers, ['보통이에요'], '별점 3점이면 착용감은 "보통이에요"');
+  assert.deepEqual(env.queue().items.map((i) => [i.status, Boolean(i.retried)]), [['done', false], ['done', false], ['done', false]], '다시 해 보기 없이 처음에 다 찾았다');
+  assert.deepEqual(env.errors, []);
+});
+
+test('끝까지 내리면 더 나오는 목록: 내려 가며 모두 모으고, 별점이 낮아 답을 고를 수 없는 질문은 사용자에게 맡긴다', T, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&list=scroll`);
+  const pill = ui(page, '[data-act="list"]');
+  await pill.waitFor({ timeout: 15000 });
+  assert.match(await pill.innerText(), /리뷰 쓸 상품 3개/, '처음에는 화면에 나온 것만 센다');
+  const go = await pickAndGo(page, [['고구마', 5], ['맨투맨', 2]], { expectRows: 6 });
+  await go.click();
+
+  await until(async () => /사이즈/.test(await textOf(ui(page, '.bar'))), 90000, '사이즈 질문 안내');
+  assert.match(await textOf(ui(page, '.bar')), /고를 수 없는 질문/);
+  assert.equal(env.demo.state.received.length, 1);
+  assert.equal(await page.locator('input[name="q1"]:checked').count(), 0, '별점 2점이면 무엇이 아쉬웠는지 모르니 대신 고르지 않는다');
+  await page.getByRole('radio', { name: '작아요', exact: true }).check();
+  await ui(page, '.bar .acts button.primary').click();
+  assert.match(await summary(page, 60000), /2개 중 2개/);
+  assert.deepEqual(env.received(), [['m1', 5, 'page'], ['m6', 2, 'page']]);
+  assert.deepEqual(env.demo.state.received[1].answers, ['작아요']);
+  assert.ok(!env.queue().items.some((i) => i.retried), '내려서 처음에 찾았다');
+  assert.deepEqual(env.errors, []);
+});
+
+test('페이지 번호가 있는 목록(주소가 바뀜): 다음 페이지까지 모으고, 상품마다 그 페이지로 가서 올린다', T, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  const start = `${env.demo.url}/m/naver/history?mode=page&list=pages`;
+  await page.goto(start);
+  const go = await pickAndGo(page, [['이어폰', 5], ['텀블러', 4], ['맨투맨', 5], ['원두커피', 3]], { expectRows: 6 });
+  assert.equal(page.url(), start, '다 모으면 처음 페이지로 돌아온다');
+  assert.match(await textOf(ui(page, '.row:has-text("원두커피") .meta')), /4페이지/);
+  await shot(page, 'pages');
+  await go.click();
+  assert.match(await summary(page, 150000), /4개 중 4개/);
+  assert.deepEqual(env.received(), [['m2', 5, 'page'], ['m4', 4, 'page'], ['m6', 5, 'page'], ['m7', 3, 'page']]);
+  const answers = Object.fromEntries(env.demo.state.received.map((r) => [r.item, r.answers]));
+  assert.deepEqual(answers.m2, ['편해요'], '별점 5점이면 가장 좋은 답');
+  assert.deepEqual(answers.m6, ['잘 맞아요'], '사이즈는 "잘 맞아요"가 가장 좋은 답 (가운데에 있어도)');
+  assert.ok(!env.queue().items.some((i) => i.retried), '페이지를 찾아가서 처음에 찾았다');
+  assert.deepEqual(env.errors, []);
+});
+
+test('페이지 번호가 있는 목록(화면만 바뀜): 3페이지에서 눌러도 1페이지부터 모으고, 페이지 번호를 눌러 가며 올린다', T, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&list=spapages`);
+  const current = () => page.locator('.paging [aria-current="page"]').innerText().catch(() => '');
+  await page.locator('.paging button[data-p="3"]').click(); // 3페이지를 보다가 누르는 경우
+  await until(async () => (await current()) === '3', 5000, '3페이지');
+  const go = await pickAndGo(page, [['고구마', 4], ['바나나', 5], ['원두커피', 4]], { expectRows: 6 });
+  assert.equal(await current(), '1', '1페이지부터 모으고, 다 모으면 1페이지로 돌아온다');
+  await go.click();
+  assert.match(await summary(page, 150000), /3개 중 3개/);
+  assert.deepEqual(env.received(), [['m1', 4, 'page'], ['m5', 5, 'page'], ['m7', 4, 'page']]);
+  assert.ok(!env.queue().items.some((i) => i.retried), '페이지 번호를 눌러 처음에 찾았다');
+  assert.deepEqual(env.errors, []);
+});
+
+test('목록에서 잠깐 안 보인 상품은 끝에 목록을 새로 불러와 한 번 더 찾아서 올린다', T, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&flaky=m4`);
+  const go = await pickAndGo(page, [['고구마', 5], ['텀블러', 4]], { expectRows: 3 });
+  await go.click();
+  assert.match(await summary(page, 120000), /2개 중 2개/);
+  assert.deepEqual(env.received(), [['m1', 5, 'page'], ['m4', 4, 'page']]);
+  const q = env.queue();
+  assert.deepEqual(q.items.map((i) => [i.status, Boolean(i.retried)]), [['done', false], ['done', true]], '텀블러는 다시 해 보기로 올렸다');
+  assert.deepEqual(env.errors, []);
+});
+
+test('작성 화면을 직접 열어도, 별점을 누르면 추가 질문까지 별점에 맞춰 답하고 올린다', T, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/review/write?item=m6&mode=page`);
+  const four = ui(page, '.bar [data-rate="4"]');
+  await four.waitFor({ timeout: 15000 });
+  await four.click();
+  await until(() => env.demo.state.received.length === 1, 20000, '등록');
+  const [r] = env.demo.state.received;
+  assert.deepEqual([r.item, r.rating, r.answers], ['m6', 4, ['잘 맞아요']]);
+  assert.deepEqual(env.errors, []);
+});
+
+test('끝내 못 찾은 상품은 이유와 함께 요약에 남기고, [못 올린 N개 다시 하기]로 다시 해 볼 수 있다', T, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page`);
+  const go = await pickAndGo(page, [['고구마', 5], ['이어폰', 4]], { expectRows: 3 });
+  await go.click();
+  env.demo.state.reviewed.add('m2'); // 그사이 다른 곳에서 이어폰 리뷰를 써 버림 → 목록에서 리뷰쓰기 버튼이 없어진다
+  assert.match(await summary(page, 120000), /2개 중 1개/);
+  assert.match(await textOf(ui(page, '.row:has-text("이어폰") .st')), /못 올림 · 목록에서 이 상품을 찾지 못했어요/);
+  assert.equal(env.queue().items[1].retried, true, '끝나기 전에 한 번은 저절로 다시 찾아본다');
+  const retry = ui(page, '[data-act="retry"]');
+  assert.equal(await retry.innerText(), '못 올린 1개 다시 하기');
+  await retry.click();
+  await until(async () => (await ui(page, '[data-summary]').count()) === 0, 10000, '요약 창이 닫힘');
+  assert.match(await summary(page, 90000), /2개 중 1개/);
+  assert.deepEqual(env.received(), [['m1', 5, 'page']]);
   assert.deepEqual(env.errors, []);
 });

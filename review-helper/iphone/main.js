@@ -1,30 +1,42 @@
-/* global GM, norm, buildDraft, RATING_LABELS, installAgent */
+/* global GM, norm, buildDraft, RATING_LABELS, installAgent, chooseAnswer */
 // 아이폰 사파리(Userscripts 앱)에서 네이버 화면 위에 도는 리뷰 도우미.
-// build.mjs가 이 파일을 lib/pure.js·lib/draft.js·lib/agent.js와 하나로 묶어 naver-review.user.js를 만든다.
-// (그래서 여기서는 norm, buildDraft, RATING_LABELS, installAgent를 그냥 쓴다)
+// build.mjs가 이 파일을 lib/pure.js·lib/answers.js·lib/draft.js·lib/agent.js와 하나로 묶어 naver-review.user.js를 만든다.
+// (그래서 여기서는 norm, buildDraft, RATING_LABELS, installAgent, chooseAnswer를 그냥 쓴다)
 //
 // 하는 일
 //  - 리뷰쓰기 버튼이 있는 화면(네이버페이 결제내역 등): 아래에 [★ 리뷰 쓸 상품 N개]를 띄운다.
-//    누르면 상품마다 별점을 고르고 [N개 올리기] → 상품마다 리뷰쓰기를 열고, 고른 별점을 누르고,
-//    별점에 맞는 글을 넣고, 잠깐 기다렸다가 등록하고, 목록으로 돌아와 다음 상품을 한다.
+//    누르면 [더보기]·끝까지 내리기·다음 페이지까지 따라가며 리뷰 쓸 상품을 모두 모으고, 상품마다 별점을 고르게 한다.
+//    [N개 올리기] → 상품마다 (그 상품이 있는 페이지에서) 리뷰쓰기를 열고, 고른 별점을 누르고,
+//    별점에 맞는 글을 넣고, 추가 질문에 답하고, 잠깐 기다렸다가 등록하고, 목록으로 돌아와 다음 상품을 한다.
 //    작성 화면이 같은 탭이든, 새 창이든, 화면 위 창(안쪽 창 포함)이든 따라간다.
 //    여러 화면을 오가므로 진행 상황은 GM 저장소(+같은 탭이면 sessionStorage)에 둔다.
+//    목록으로 돌아오면 목록이 다 그려질 때까지 기다렸다가 다음 상품을 찾고, 못 올린 상품은 끝에 한 번 더 해 본다.
 //  - 리뷰 작성 화면을 직접 열었을 때: 위에 별점 막대를 띄운다. 별점을 누르면 글을 넣고 등록한다.
 // 원칙
 //  - 별점은 사용자가 고른 것만 쓴다. 글은 별점에 맞는 무난한 문장만 쓰고, 써 보지 않은 경험은 지어내지 않는다.
-//  - 사이트가 묻는 필수 질문(사이즈·맛 등)은 대신 답하지 않는다.
+//  - 사이트가 묻는 추가 질문(사이즈·맛 등)은 고른 별점에 맞춰 답한다 (4~5점: 가장 좋은 답, 3점 이하: '보통').
+//    좋고 나쁨을 알 수 없는 질문은 사용자가 직접 고른다. 설정에서 끌 수 있다.
 //  - 별점이 제대로 눌렸는지 확인할 수 없으면 등록하지 않고 사용자에게 확인을 맡긴다.
 
 const RH_VERSION = '__RH_VERSION__';
 const IS_TOP = window.top === window;
-const KEYS = { queue: 'rh.queue', history: 'rh.history', settings: 'rh.settings' };
+const KEYS = { queue: 'rh.queue', history: 'rh.history', settings: 'rh.settings', collect: 'rh.collect' };
 const OPEN_WAIT = 12000; // 리뷰쓰기를 누른 뒤 작성 화면을 기다리는 시간 (넘으면 직접 눌러 달라고 한다: 새 창이 막혔을 때)
 const OPEN_GIVEUP = 30000; // 목록이 아닌 화면에서 끝내 작성 화면이 안 뜨면 그 상품은 건너뛴다
 const FILL_GIVEUP = 180000; // 작성 화면에서 이만큼 끝나지 않으면 그 상품은 실패로 친다
 const SENT_WAIT = 20000; // 등록 버튼을 누른 뒤 결과를 기다리는 시간
+const LIST_QUIET = 1500; // 리뷰쓰기 버튼 목록이 이만큼 그대로면 목록이 다 그려진 것으로 본다
+const LIST_EMPTY_WAIT = 6000; // 버튼이 하나도 안 보이면 목록을 불러오는 중일 수 있어서 더 기다린다
+const LOAD_WAIT = 3500; // [더보기]·끝까지 내리기 뒤에 목록이 늘어나기를 기다리는 시간
+const MAX_MORE = 40; // 한 화면에서 [더보기]·내리기를 하는 최대 횟수
+const COLLECT_NO_NEW = 6; // 새 상품 없이 이만큼 더 불러오면 그만 모은다 (오래된 주문만 나오는 것)
+const COLLECT_MAX_PAGES = 10;
+const COLLECT_EMPTY_PAGES = 3; // 리뷰 쓸 상품이 없는 페이지가 이만큼 이어지면 그만 넘긴다
+const COLLECT_MAX_ITEMS = 300;
+const JOB_FRESH = 30 * 60e3; // 모아 둔 목록을 다시 쓰는 시간
 const PAY_HISTORY = 'https://pay.naver.com/history';
 const PAD_LINES = ['잘 받았습니다.', '감사합니다.', '참고가 되면 좋겠어요.'];
-const DEFAULTS = { countdown: 3, autoSubmit: true };
+const DEFAULTS = { countdown: 3, autoSubmit: true, autoAnswer: true };
 const SHOP_HOST = /(^|\.)(pay|shopping|smartstore|brand|order|shopsquare)\.naver\.com$|(^|\.)(m\.)?(pay|shopping)\.naver\.com$/i;
 // 쇼핑과 상관없는 네이버 화면(첫 화면·검색·뉴스·블로그·카페·지도 등)에서는 아무것도 하지 않는다 (느려지지 않게).
 const SKIP_HOST = /^(www\.|m\.)?naver\.com$|^(m\.)?(search|news|n\.news|blog|cafe|comic|map|mail|calendar|papago|dict|sports|entertain|kin|tv|chzzk|weather|finance|stock|land|memo|contact|post|vibe|series|nid)\.naver\.com$/i;
@@ -33,6 +45,8 @@ const PAGE_LOADED_AT = Date.now();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const now = () => Date.now();
 const stripHash = (u) => String(u || '').split('#')[0];
+const here = () => stripHash(location.href);
+const pathOf = (u) => { try { const x = new URL(u, location.href); return x.origin + x.pathname; } catch (e) { return ''; } };
 const squash = (s) => norm(s).toLowerCase().replace(/[\s[\](){}<>.,·•\-_/|:;'"!?~+*&%#@^=]/g, '');
 const short = (s, n = 18) => { const t = norm(s); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
 
@@ -67,12 +81,21 @@ function gmSet(key, val) {
 function ssGet(key) { try { const v = sessionStorage.getItem('rh:' + key); return v ? JSON.parse(v) : null; } catch (e) { return null; } }
 function ssSet(key, val) { try { sessionStorage.setItem('rh:' + key, JSON.stringify(val)); } catch (e) { /* 무시 */ } }
 
-/** 진행 목록: GM 저장소와 이 탭의 sessionStorage 중 더 새것. (같은 탭에서 바로 화면이 넘어가면 GM 저장이 늦을 수 있어서 둘 다 둔다) */
+/** 여러 화면이 같이 보는 기록(진행 목록·모은 목록): GM 저장소와 이 탭의 sessionStorage 중 더 새것. (같은 탭에서 바로 화면이 넘어가면 GM 저장이 늦을 수 있어서 둘 다 둔다) */
+async function loadShared(key) {
+  const a = await gmGet(key);
+  const b = ssGet(key);
+  if (b && (!a || (b.id === a.id ? (b.rev || 0) > (a.rev || 0) : (b.createdAt || 0) > (a.createdAt || 0)))) return b;
+  return a;
+}
+function saveShared(key, v) {
+  v.rev = (v.rev || 0) + 1;
+  ssSet(key, v);
+  return gmSet(key, v);
+}
+
 async function loadQueue() {
-  const a = await gmGet(KEYS.queue);
-  const b = ssGet(KEYS.queue);
-  let q = a;
-  if (b && (!a || (b.id === a.id ? (b.rev || 0) > (a.rev || 0) : (b.createdAt || 0) > (a.createdAt || 0)))) q = b;
+  const q = await loadShared(KEYS.queue);
   state.queue = q && Array.isArray(q.items) ? q : null;
   return state.queue;
 }
@@ -80,11 +103,26 @@ async function loadQueue() {
 async function queueNow() {
   try { return await loadQueue(); } catch (e) { return state.queue; }
 }
-function saveQueue(q) {
-  q.rev = (q.rev || 0) + 1;
-  state.queue = q;
-  ssSet(KEYS.queue, q);
-  return gmSet(KEYS.queue, q);
+function saveQueue(q) { state.queue = q; return saveShared(KEYS.queue, q); }
+
+async function loadJob() {
+  try {
+    const j = await loadShared(KEYS.collect);
+    state.job = j && Array.isArray(j.items) ? j : null;
+  } catch (e) { /* 저장소가 늦으면 이 창이 아는 것을 쓴다 */ }
+  return state.job;
+}
+function saveJob(j) {
+  j.at = now();
+  if (state.picksFor === j.id) j.picks = Object.fromEntries(state.picks); // 고른 별점도 같이 (페이지가 바뀌어도 남게)
+  state.job = j;
+  return saveShared(KEYS.collect, j);
+}
+/** 모은 목록에 저장해 둔 별점을 이 화면으로 가져온다 (다른 페이지를 돌고 온 뒤) */
+function restorePicks(job) {
+  if (!job || state.picksFor === job.id) return;
+  state.picks = new Map(Object.entries(job.picks || {}).map(([k, v]) => [k, Number(v)]));
+  state.picksFor = job.id;
 }
 
 let settings = { ...DEFAULTS };
@@ -104,8 +142,10 @@ async function addHistory(entry) {
 // ------------------------------------------------------------------ 상태
 const state = {
   queue: null,
+  job: null, // 리뷰 쓸 상품 모으기 (여러 페이지)
   busy: false, // 작성 화면에서 채우기·등록하는 중
   picks: new Map(), // 목록 창에서 고른 별점 (상품 key → 1~5)
+  picksFor: 0, // picks가 어느 모은 목록(job.id)의 것인지
   barHidden: false, // 사용자가 별점 막대를 닫음 (이 화면에서만)
   scan: null,
   scanAt: 0,
@@ -116,6 +156,10 @@ const state = {
   preTexts: null, // 리뷰쓰기를 누르기 전에 있던 글칸들
   summaryFor: 0,
   settling: false, // 등록·건너뛰기 직후, 다음으로 넘어가기 전 잠깐
+  listSig: '', // 목록이 다 그려졌는지 볼 때: 마지막으로 본 리뷰쓰기 버튼 목록과 그때 시각
+  listSigAt: 0,
+  more: null, // 이 화면에서 목록을 더 불러온 기록
+  sheetSig: '',
 };
 
 function agent() { installAgent(); return window.__rh; }
@@ -309,6 +353,49 @@ function reanalyze(prev) {
   return prev;
 }
 
+// ------------------------------------------------------------------ 추가 질문 (사이즈·맛 등)
+const optSig = (el) => (el ? [el.className, el.getAttribute('aria-checked'), el.getAttribute('aria-pressed'), el.getAttribute('aria-selected'),
+  el.getAttribute('data-state'), el.checked, el.firstElementChild ? el.firstElementChild.className : ''].join('|') : '');
+
+/**
+ * 고른 별점에 맞춰 추가 질문에 답한다 (lib/answers.js의 chooseAnswer). 고른 답 목록을 돌려준다.
+ * 좋고 나쁨을 알 수 없는 질문은 건드리지 않는다.
+ * @param {boolean} includeOptional 꼭 답하라는 표시가 없는 질문도 답한다 (등록 버튼이 안 눌리거나, 골라 달라는 오류가 났을 때)
+ */
+async function answerQuestions(rating, { includeOptional = false } = {}) {
+  const picked = [];
+  let info = reanalyze(null);
+  if (!info) return picked;
+  const todo = (info.questions || []).filter((q) => !q.selected && (q.required || includeOptional));
+  for (const q0 of todo) {
+    const labels = q0.options.map((o) => o.label);
+    const idx = chooseAnswer(labels, rating, q0.text);
+    if (idx < 0) continue;
+    const label = labels[idx];
+    for (const how of [0, 1, 2]) {
+      const q = (info.questions || []).find((x) => x.text === q0.text) || q0;
+      const opt = q.options.find((o) => o.label === label) || q.options[idx];
+      const el = opt ? document.querySelector(`[data-rh-opt="${opt.id}"]`) : null;
+      if (!el) break;
+      const before = optSig(el);
+      press(el, how);
+      await sleep(300);
+      info = reanalyze(info);
+      const after = (info.questions || []).find((x) => x.text === q0.text);
+      if (after && after.selected) {
+        const got = (after.options.find((o) => o.id === after.selected) || {}).label || label;
+        picked.push({ question: q0.text, label: got, unsure: got !== label });
+        break;
+      }
+      // 모양이 바뀌었거나 화면이 다시 그려졌는데 골라졌는지 읽을 수 없으면 더 누르지 않는다 (또 누르면 풀릴 수 있다)
+      if (!el.isConnected || optSig(el) !== before) { picked.push({ question: q0.text, label, unsure: true }); break; }
+    }
+  }
+  return picked;
+}
+
+const pickedNote = (picked) => (picked.length ? ` 질문에는 ${picked.map((p) => `"${p.label}"`).join(', ')}를 골랐어요.` : '');
+
 // ------------------------------------------------------------------ 작성 화면에서 하는 일
 /**
  * @param {number} rating 사용자가 고른 별점
@@ -349,10 +436,22 @@ async function runForm(rating, task, form) {
     if (problems.length) {
       return ask(task, rating, title, `자동으로 못 한 부분이 있어요: ${problems.join(', ')}. 화면에서 직접 고친 뒤 [등록]을 눌러 주세요.`);
     }
-    const req = (info.questions || []).filter((q) => q.required && !q.selected);
+    let picked = [];
+    if (settings.autoAnswer && (info.questions || []).some((q) => q.required && !q.selected)) {
+      UI.bar({ title, msg: '질문에 답하는 중…' });
+      picked = await answerQuestions(rating);
+      info = reanalyze(info);
+    }
+    if (settings.autoAnswer && info.submitDisabled && (info.questions || []).some((q) => !q.selected)) {
+      // 꼭 답하라는 표시는 없지만, 답해야 등록 버튼이 눌리는 화면
+      picked = picked.concat(await answerQuestions(rating, { includeOptional: true }));
+      info = reanalyze(info);
+    }
+    const req = (info.questions || []).filter((q) => q.required && !q.selected && !picked.some((p) => p.unsure && p.question === q.text));
     if (req.length) {
       scrollToQuestion(req[0]);
-      return ask(task, rating, title, `"${req[0].text}"는 직접 골라 주세요. 고른 뒤 [등록]을 누르면 올려요.`, { needAnswers: true });
+      const why = settings.autoAnswer ? '별점에 맞는 답을 고를 수 없는 질문이에요. ' : '';
+      return ask(task, rating, title, `${why}"${req[0].text}"는 직접 골라 주세요. 고른 뒤 [등록]을 누르면 올려요.`, { needAnswers: true });
     }
     if (!info.submit) {
       return ask(task, rating, title, '등록 버튼을 찾지 못했어요. 화면의 등록 버튼을 직접 눌러 주세요.', { submit: false });
@@ -364,9 +463,9 @@ async function runForm(rating, task, form) {
       return ask(task, rating, title, '등록 버튼이 아직 눌리지 않아요. 빠진 칸이 있는지 확인하고 [등록]을 눌러 주세요.');
     }
     if (!settings.autoSubmit) {
-      return ask(task, rating, title, '다 채웠어요. 확인하고 [등록]을 눌러 주세요. (설정에서 "자동 등록"을 켜면 바로 올려요)');
+      return ask(task, rating, title, `다 채웠어요.${pickedNote(picked)} 확인하고 [등록]을 눌러 주세요. (설정에서 "자동 등록"을 켜면 바로 올려요)`);
     }
-    const go = await countdown(title, settings.countdown);
+    const go = await countdown(title, settings.countdown, pickedNote(picked));
     if (!go) return ask(task, rating, title, '등록을 멈췄어요. 글을 고친 뒤 [등록]을 누르거나, 이 상품은 [건너뛰기] 하세요.');
     return await submit(task, rating, title);
   } catch (e) {
@@ -383,7 +482,7 @@ function scrollToQuestion(q) {
 }
 
 /** n초 기다렸다가 등록. [지금 등록]·[취소]를 누를 수 있다. */
-function countdown(title, secs) {
+function countdown(title, secs, note = '') {
   if (!secs || secs <= 0) return Promise.resolve(true);
   return new Promise((resolve) => {
     let left = secs;
@@ -391,7 +490,7 @@ function countdown(title, secs) {
     const done = (v) => { clearInterval(timer); resolve(v); };
     const draw = () => UI.bar({
       title,
-      msg: `별점과 글을 넣었어요. ${left}초 뒤에 등록해요.`,
+      msg: `별점과 글을 넣었어요.${note} ${left}초 뒤에 등록해요.`,
       actions: [{ label: '지금 등록', primary: true, onTap: () => done(true) }, { label: '취소', onTap: () => done(false) }],
     });
     draw();
@@ -405,15 +504,17 @@ function ask(task, rating, title, msg, { submit: canSubmit = true, needAnswers =
   startPassiveWatch(task, rating, title);
   const release = () => { state.waiting = false; stopWatch(); };
   const actions = [];
+  let nudged = false;
   if (canSubmit) {
     actions.push({
       label: '등록',
       primary: true,
       onTap: async () => {
         const info = reanalyze(null);
-        if (needAnswers && info) {
+        if (needAnswers && info && !nudged) {
           const req = (info.questions || []).filter((q) => q.required && !q.selected);
-          if (req.length) { scrollToQuestion(req[0]); UI.toast(`"${req[0].text}"를 먼저 골라 주세요.`); return; }
+          // 골랐는데도 못 읽는 화면일 수 있으니, 한 번 더 누르면 그대로 올린다
+          if (req.length) { nudged = true; scrollToQuestion(req[0]); UI.toast(`"${req[0].text}"를 먼저 골라 주세요. 골랐다면 [등록]을 한 번 더 눌러 주세요.`, 3500); return; }
         }
         if (!info || !info.submit) { UI.toast('등록 버튼을 찾지 못했어요. 화면의 등록 버튼을 직접 눌러 주세요.'); return; }
         release();
@@ -477,7 +578,7 @@ function closeFormWindow() {
 
 async function cancelForm(task, title) {
   if (task) {
-    if (IS_TOP && !window.opener && state.queue && stripHash(location.href) === stripHash(state.queue.listUrl)) closeFormWindow();
+    if (IS_TOP && !window.opener && state.queue && atList(state.queue)) closeFormWindow();
     await finishTask(task, 'skip', { note: '건너뜀' });
     UI.bar({ title, msg: '이 상품은 건너뛰었어요.' });
     afterSuccess(task, { skipped: true });
@@ -491,14 +592,15 @@ async function submit(task, rating, title) {
   state.busy = true;
   try {
     const a = agent();
-    const baseline = a.outcomeSnapshot();
+    let baseline = a.outcomeSnapshot();
     if (task) await updateTask(task, { status: 'sent', at: now() });
     UI.bar({ title, msg: '등록하는 중… (네이버가 등록할지 물으면 [확인]을 눌러 주세요)' });
-    const btn = document.querySelector('[data-rh="submit"]');
+    let btn = document.querySelector('[data-rh="submit"]');
     if (!btn) { ask(task, rating, title, '등록 버튼을 찾지 못했어요. 화면의 등록 버튼을 직접 눌러 주세요.', { submit: false }); return; }
     press(btn, 0);
-    const end = now() + SENT_WAIT;
+    let end = now() + SENT_WAIT;
     let goneAt = 0;
+    let fixed = false;
     while (now() < end) {
       await sleep(400);
       let o = null;
@@ -514,6 +616,21 @@ async function submit(task, rating, title) {
       }
       if (closed) { if (!goneAt) goneAt = now(); } else goneAt = 0;
       if (o.newErrors.length) {
+        // "필수 항목을 선택해 주세요" 같은 오류: 별점에 맞춰 남은 질문에 답하고 한 번 더 등록해 본다
+        if (!fixed && settings.autoAnswer && rating && /선택|골라/.test(o.newErrors.join(' '))) {
+          fixed = true;
+          const picked = await answerQuestions(rating, { includeOptional: true });
+          reanalyze(null);
+          btn = document.querySelector('[data-rh="submit"]');
+          if (picked.length && btn) {
+            baseline = a.outcomeSnapshot();
+            UI.bar({ title, msg: `${pickedNote(picked).trim()} 다시 등록하는 중…` });
+            press(btn, 0);
+            end = now() + SENT_WAIT;
+            goneAt = 0;
+            continue;
+          }
+        }
         if (task) await updateTask(task, { status: 'fill', at: now() });
         ask(task, rating, title, `등록되지 않았어요: "${o.newErrors[0]}". 고친 뒤 [등록]을 눌러 주세요.`);
         return;
@@ -544,16 +661,125 @@ function afterSuccess(task, { skipped = false } = {}) {
       return;
     }
     UI.clearBar();
-    if (q && stripHash(location.href) !== stripHash(q.listUrl)) goList(q);
+    if (q && !atList(q)) goList(q);
     else schedule(300);
   }, 1100);
 }
 
-function goList(q) {
-  if (!q || !q.listUrl || now() - state.lastNav < 4000) return;
-  if (window.opener) return; // 새 창은 목록으로 가지 않고 닫는다
+// ------------------------------------------------------------------ 목록 (페이지·더 불러오기)
+/**
+ * 목록 화면인지: 처음 연 목록과 같은 주소(쿼리만 다른 다른 페이지 포함), 상품을 모은 페이지 주소,
+ * 또는 목록으로 가다가 다른 주소로 넘겨진 곳. (등록 완료 화면에 '다른 상품 리뷰쓰기'가 있어도 목록으로 치지 않는다)
+ */
+function atList(q) {
+  const h = here();
+  return h === q.listUrl || q.items.some((it) => it.pageUrl === h) || pathOf(h) === pathOf(q.listUrl) || (q.alias || []).includes(h);
+}
+
+/** 목록으로 가던 중이면: 도착한 곳이 목록 주소가 아니어도 리뷰쓰기 버튼이 있으면 목록으로 친다 (주소가 넘겨진 경우) */
+async function arrived(q, scan) {
+  const g = q.going;
+  if (!g || PAGE_LOADED_AT < g.at) return; // 아직 떠나기 전 화면
+  if (atList(q) || now() - g.at > 30000) { q.going = null; await saveQueue(q); return; }
+  if (scan.targets.length) {
+    q.alias = [...(q.alias || []), here()].slice(-5);
+    q.going = null;
+    await saveQueue(q);
+  }
+}
+
+/** 다음에 할 상품이 있는 페이지 주소 (없으면 처음 연 목록) */
+function listUrlFor(q) {
+  const next = q.items.find((it) => it.status === 'todo');
+  return (next && next.pageUrl) || q.listUrl;
+}
+
+/** 목록으로 가기 (같은 주소면 새로 고침). 간 경우에만 true. */
+function goList(q, url) {
+  const to = url || (q && listUrlFor(q));
+  if (!q || !to || now() - state.lastNav < 4000) return false;
+  if (window.opener) return false; // 새 창은 목록으로 가지 않고 닫는다
   state.lastNav = now();
-  location.href = q.listUrl;
+  q.going = { from: here(), at: now() };
+  saveQueue(q); // 기다리지 않는다: 같은 탭이라 sessionStorage에는 바로 남는다
+  if (stripHash(to) === here()) location.reload();
+  else location.href = to;
+  return true;
+}
+
+/**
+ * 목록이 다 그려졌는지: 화면이 뜬 지 2.5초가 지났고, 리뷰쓰기 버튼 목록이 1.5초(버튼이 하나도 없으면 6초) 동안 그대로이면
+ * 다 그려진 것으로 본다. (목록으로 돌아오자마자, 아직 안 그려진 상품을 '없다'고 치지 않으려고)
+ */
+function listSettled(scan) {
+  const sig = `${here()}|${scan.targets.map((t) => t.key).join('\n')}|${scan.hasMore ? 1 : 0}`;
+  if (sig !== state.listSig) { state.listSig = sig; state.listSigAt = now(); }
+  return now() - PAGE_LOADED_AT >= 2500 && now() - state.listSigAt >= (scan.targets.length ? LIST_QUIET : LIST_EMPTY_WAIT);
+}
+
+/**
+ * 목록을 더 불러온다: [더보기]가 있으면 누르고, 없으면 끝까지 내린다 (내리면 더 나오는 목록).
+ * @returns {'loading'|'none'} loading: 불러오는 중이니 다음 바퀴에 다시 본다 · none: 더 나올 것이 없다
+ */
+function loadMore(scan) {
+  if (!state.more || state.more.url !== here()) state.more = { url: here(), n: 0, idle: 0, grew: 0, sig: '', until: 0, paged: Boolean(pagerNow()) };
+  const m = state.more;
+  const a = agent();
+  const sig = `${scan.targets.length}|${a.listSize()}`;
+  if (m.until) {
+    if (sig === m.sig && now() < m.until) return 'loading'; // 늘어나기를 기다린다
+    if (sig === m.sig) m.idle += 1;
+    else { m.idle = 0; m.grew += 1; }
+    m.until = 0;
+  }
+  // 페이지 번호가 있는 목록은 내려도 잘 안 늘어나니 한 번만 더 본다
+  if (m.idle >= (m.paged ? 1 : 2) || m.n >= MAX_MORE) return 'none';
+  if (a.markMore()) press(document.querySelector('[data-rh-more="1"]'), 0);
+  else if (a.scrollEnd() === 'none') { m.idle = 9; return 'none'; } // [더보기]도 없고 내릴 곳도 없다
+  m.n += 1;
+  m.sig = sig;
+  m.until = now() + LOAD_WAIT;
+  return 'loading';
+}
+
+/**
+ * 지금 화면에서 진행 목록의 상품 찾기: 모을 때의 key → (같은 목록의 같은 페이지면) 이름·종류가 하나뿐인 것.
+ * 다른 화면(등록 완료 화면의 '다른 상품 리뷰쓰기' 등)이나 다른 페이지에서는 key가 같을 때만 쓴다 (이름이 같은 다른 주문을 누르지 않게).
+ */
+function findOnPage(it, scan) {
+  const pk = it.pk || it.key;
+  const hit = scan.targets.find((x) => x.key === pk);
+  if (hit || !it.name) return hit || null;
+  if (it.pageUrl && it.pageUrl !== here() && pathOf(it.pageUrl) !== pathOf(here())) return null;
+  if (it.pageNo) { const pg = pagerNow(); if (pg && pg.cur && pg.cur !== it.pageNo) return null; }
+  const same = scan.targets.filter((x) => x.name === it.name && x.kind === it.kind);
+  if (same.length === 1) return same[0];
+  const byName = scan.targets.filter((x) => x.name === it.name);
+  return byName.length === 1 ? byName[0] : null;
+}
+
+/** 상품이 다른 페이지에 있으면 그 페이지로 간다. 'moving' 가는 중 · 'here' 이 페이지에서 찾으면 된다 */
+function movePageFor(q, it) {
+  if (it.pageUrl && it.pageUrl !== here() && (it.navTries || 0) < 3 && !window.opener) {
+    if (goList(q, it.pageUrl)) { it.navTries = (it.navTries || 0) + 1; saveQueue(q); }
+    return 'moving';
+  }
+  if (it.pageNo) {
+    const a = agent();
+    const pg = a.findPager();
+    if (pg && pg.cur && pg.cur !== it.pageNo && (it.pageTries || 0) < 15) {
+      const sel = a.markPage(it.pageNo) ? `[data-rh-page="${it.pageNo}"]` : it.pageNo > pg.cur ? '[data-rh-pnext="1"]' : '[data-rh-pprev="1"]';
+      const el = document.querySelector(sel);
+      if (el) {
+        it.pageTries = (it.pageTries || 0) + 1;
+        saveQueue(q);
+        press(el, 0);
+        state.listSigAt = now();
+        return 'moving';
+      }
+    }
+  }
+  return 'here';
 }
 
 // ------------------------------------------------------------------ 진행 목록
@@ -570,6 +796,14 @@ async function updateTask(task, patch) {
 async function finishTask(task, status, { rating, note = '', unsure = false } = {}) {
   if (status === 'done') await addHistory({ name: task ? task.name : short(document.title, 40), rating: task ? task.rating : rating, unsure });
   if (task) await updateTask(task, { status, note, unsure, at: now() });
+}
+
+/** 못 올린 것으로 친다. retry: 끝에 한 번 더 해 볼 만한 이유 (목록에서 못 찾음 등) */
+function failItem(it, note, retry = false) {
+  it.status = 'fail';
+  it.note = note;
+  it.retry = retry;
+  it.at = now();
 }
 
 /** 작성 화면이 뜨면: 진행 목록에서 방금 연 상품을 찾는다 (없으면 상품 이름으로 맞춰 본다). */
@@ -590,23 +824,21 @@ async function claimTask(q) {
   }
   if (!hit) return null;
   q.cur = q.items.indexOf(hit);
+  q.going = null;
   hit.status = 'fill';
   hit.at = now();
-  hit.where = window.opener ? 'popup' : !IS_TOP ? 'frame' : stripHash(location.href) === stripHash(q.listUrl) ? 'modal' : 'page';
+  hit.where = window.opener ? 'popup' : !IS_TOP ? 'frame' : here() === q.listUrl || atList(q) ? 'modal' : 'page';
   if (hit.where === 'popup') q.popup = true;
   ssSet('claimed', hit.key);
   await saveQueue(q);
   return hit;
 }
 
-function onListPage(q, scan) {
-  return stripHash(location.href) === stripHash(q.listUrl) || scan.targets.length > 0;
-}
-
 /** 목록에서 상품의 리뷰쓰기 버튼을 누른다. 사용자가 누른 순간(첫 상품)에 부르면 새 창도 막히지 않는다. */
-function openItem(q, it) {
+function openItem(q, it, hit) {
   const a = agent();
-  if (!a.markTarget(it.key, it.name, it.kind)) return false;
+  const t = hit || findOnPage(it, scanList(true));
+  if (!t || !a.markTarget(t.key, t.name, t.kind)) return false;
   const el = document.querySelector('[data-rh-click="1"]');
   if (!el) return false;
   rememberBefore();
@@ -614,20 +846,21 @@ function openItem(q, it) {
   it.at = now();
   q.cur = q.items.indexOf(it);
   q.needTap = false;
+  q.going = null; // 여기서부터의 화면 이동은 목록으로 가는 것이 아니다
   saveQueue(q); // 기다리지 않는다: 지금 눌러야 새 창이 막히지 않는다 (같은 탭이면 sessionStorage에 먼저 들어가 있다)
   press(el, 0);
   return true;
 }
 
 async function driveQueue(q, scan) {
+  await arrived(q, scan);
   const cur = q.items[q.cur];
   const t = now();
   if (cur && cur.status === 'open') {
     if (t - (cur.at || 0) < OPEN_WAIT) return UI.progress(q);
-    if (!onListPage(q, scan)) {
+    if (!atList(q)) {
       if (t - (cur.at || 0) > OPEN_GIVEUP) {
-        cur.status = 'fail';
-        cur.note = '작성 화면을 찾지 못했어요';
+        failItem(cur, '작성 화면을 찾지 못했어요', true);
         await saveQueue(q);
         goList(q);
       }
@@ -638,10 +871,12 @@ async function driveQueue(q, scan) {
   }
   if (cur && cur.status === 'fill') {
     // 이 탭(같은 탭 이동·목록 위 창)에서 쓰던 작성 화면이 안 보이면: 사용자가 닫았거나 뒤로 간 것이다.
-    const here = cur.where === 'page' || cur.where === 'modal';
-    if (t - (cur.at || 0) > FILL_GIVEUP || (here && onListPage(q, scan) && t - (cur.at || 0) > 5000)) {
-      cur.status = 'fail';
-      cur.note = here ? '작성 화면이 닫혔어요' : '작성 화면에서 끝나지 않았어요';
+    const inTab = cur.where === 'page' || cur.where === 'modal';
+    if (t - (cur.at || 0) > FILL_GIVEUP) {
+      failItem(cur, '작성 화면에서 끝나지 않았어요');
+      await saveQueue(q);
+    } else if (inTab && atList(q) && t - (cur.at || 0) > 5000) {
+      failItem(cur, '작성 화면이 닫혔어요'); // 사용자가 닫았을 수 있으니 저절로 다시 하지는 않는다
       await saveQueue(q);
     } else {
       return UI.progress(q);
@@ -652,7 +887,7 @@ async function driveQueue(q, scan) {
     // 넘어간 화면에 '등록되었습니다' 같은 글이 있으면 완료, 없으면 등록된 것으로 보고 목록에서 한 번 더 확인한다.
     // (목록 화면의 글은 믿지 않는다: 이미 쓴 상품의 '작성 완료' 표시일 수 있다)
     let sure = false;
-    if (!onListPage(q, scan)) { try { sure = agent().outcomeSnapshot().success.length > 0; } catch (e) { sure = false; } }
+    if (!atList(q)) { try { sure = agent().outcomeSnapshot().success.length > 0; } catch (e) { sure = false; } }
     if (!sure && t - (cur.at || 0) < 2500) return UI.progress(q);
     cur.status = 'done';
     cur.unsure = !sure;
@@ -660,7 +895,8 @@ async function driveQueue(q, scan) {
     await saveQueue(q);
     await addHistory({ name: cur.name, rating: cur.rating, unsure: !sure });
   }
-  if (!onListPage(q, scan)) {
+  if (!atList(q)) {
+    // 등록 완료 화면 등: 목록으로 돌아가서 다음 상품을 찾는다
     goList(q);
     return UI.progress(q);
   }
@@ -669,37 +905,48 @@ async function driveQueue(q, scan) {
   const unsure = q.items.filter((it) => it.status === 'done' && it.unsure && !it.checked);
   if (unsure.length) {
     const stale = unsure.some((it) => (it.at || 0) > PAGE_LOADED_AT && !it.reloaded);
-    if (stale && stripHash(location.href) === stripHash(q.listUrl)) {
+    if (stale) {
       for (const it of unsure) it.reloaded = true;
       await saveQueue(q);
       location.reload();
       return UI.progress(q);
     }
+    if (!listSettled(scan)) return UI.progress(q);
     for (const it of unsure) {
-      it.checked = true;
-      if (scan.targets.some((x) => x.key === it.key)) { it.status = 'fail'; it.note = '등록이 안 된 것 같아요 (목록에 리뷰쓰기 버튼이 그대로 있어요)'; }
+      it.checked = true; // 다른 페이지의 상품은 확인하지 않고 둔다
+      if ((!it.pageUrl || it.pageUrl === here()) && findOnPage(it, scan)) failItem(it, '등록이 안 된 것 같아요 (목록에 리뷰쓰기 버튼이 그대로 있어요)', true);
     }
     await saveQueue(q);
   }
   const next = q.items.find((it) => it.status === 'todo');
   if (!next) {
-    for (const it of q.items) if (!['done', 'fail', 'skip'].includes(it.status)) { it.status = 'fail'; it.note = it.note || '끝까지 확인하지 못했어요'; }
+    // 못 올린 상품 중 다시 해 볼 만한 것은 목록을 새로 불러와 한 번 더 해 본다
+    const again = q.items.filter((it) => it.status === 'fail' && it.retry && !it.retried);
+    if (again.length) {
+      for (const it of again) Object.assign(it, { status: 'todo', retried: true, firstNote: it.note, note: '', navTries: 0, pageTries: 0 });
+      q.retrying = true;
+      q.needTap = false;
+      q.cur = q.items.indexOf(again[0]);
+      await saveQueue(q);
+      state.more = null;
+      goList(q);
+      return UI.progress(q);
+    }
+    for (const it of q.items) if (!['done', 'fail', 'skip'].includes(it.status)) failItem(it, it.note || '끝까지 확인하지 못했어요');
     q.active = false;
     q.finishedAt = now();
     await saveQueue(q);
+    try { window.scrollTo(0, 0); } catch (e) { /* 무시 */ }
     return UI.summary(q);
   }
-  const onPage = scan.targets.some((x) => x.key === next.key) || (next.name && scan.targets.some((x) => x.name === next.name));
-  if (!onPage) {
-    // [더보기] 뒤에 있을 수 있다: 몇 번 눌러 보고, 그래도 없으면 못 올린 것으로 친다.
-    if ((next.moreTries || 0) < 3 && agent().markMore()) {
-      next.moreTries = (next.moreTries || 0) + 1;
-      await saveQueue(q);
-      press(document.querySelector('[data-rh-more="1"]'), 0);
-      return UI.progress(q);
-    }
-    next.status = 'fail';
-    next.note = '목록에서 이 상품이 안 보여요 (이미 썼거나 기간이 지났을 수 있어요)';
+  const hit = findOnPage(next, scan);
+  if (!hit) {
+    // 목록이 아직 다 안 그려졌으면 기다린다 (돌아오자마자 '없다'고 치지 않는다)
+    if (!listSettled(scan)) return UI.progress(q);
+    if (movePageFor(q, next) === 'moving') return UI.progress(q);
+    // [더보기]·끝까지 내리기로 더 불러와 본다
+    if (loadMore(scan) === 'loading') return UI.progress(q);
+    failItem(next, '목록에서 이 상품을 찾지 못했어요 (이미 썼거나 기간이 지났을 수 있어요)', true);
     await saveQueue(q);
     schedule(300);
     return UI.progress(q);
@@ -710,29 +957,34 @@ async function driveQueue(q, scan) {
     if (q.cur !== idx || !q.needTap) { q.cur = idx; q.needTap = true; await saveQueue(q); }
     return UI.progress(q);
   }
-  if (!openItem(q, next)) {
-    next.status = 'fail';
-    next.note = '목록에서 이 상품이 안 보여요 (이미 썼거나 기간이 지났을 수 있어요)';
+  if (!openItem(q, next, hit)) {
+    failItem(next, '리뷰쓰기 버튼을 누르지 못했어요', true);
     await saveQueue(q);
     schedule(300);
   }
   return UI.progress(q);
 }
 
-/** [N개 올리기]: 사용자가 누른 그 순간에 첫 상품을 연다. */
+/** [N개 올리기]: 사용자가 누른 그 순간에 첫 상품을 연다 (지금 화면에 있으면). */
 function startQueue(targets) {
   const items = targets
     .filter((t) => state.picks.get(t.key) > 0)
-    .map((t) => ({ key: t.key, name: t.name || '', kind: t.kind || '', image: t.image || '', rating: state.picks.get(t.key), status: 'todo', note: '', at: 0 }));
+    .map((t) => ({
+      key: t.key, pk: t.pk || t.key, name: t.name || '', kind: t.kind || '', image: t.image || '',
+      pageUrl: t.pageUrl || '', pageNo: t.pageNo || 0,
+      rating: state.picks.get(t.key), status: 'todo', note: '', at: 0,
+    }));
   if (!items.length) { UI.toast('별점을 먼저 골라 주세요.'); return; }
-  const q = { id: now(), createdAt: now(), active: true, listUrl: stripHash(location.href), items, cur: 0, rev: 0 };
+  const job = state.job;
+  const listUrl = job && !job.used ? job.startUrl : here();
+  const q = { id: now(), createdAt: now(), active: true, listUrl, items, cur: 0, rev: 0 };
   state.picks.clear();
+  if (job && !job.used) { job.used = true; job.sheet = false; saveJob(job); }
   UI.closeSheet();
-  if (!openItem(q, items[0])) {
-    items[0].status = 'fail';
-    items[0].note = '목록에서 이 상품이 안 보여요';
-    saveQueue(q).then(() => schedule(200));
-  }
+  state.sheetSig = '';
+  const first = items[0];
+  const hit = findOnPage(first, scanList(true));
+  if (!hit || !openItem(q, first, hit)) saveQueue(q).then(() => schedule(200)); // 다른 페이지에 있으면 찾아간다
   UI.progress(q);
   schedule(1500); // 작성 화면이 새 창에 뜨면 이 화면은 그대로라서, 스스로 다시 보러 와야 한다
 }
@@ -747,6 +999,186 @@ async function stopQueue() {
   UI.summary(q);
 }
 
+/** 요약 창의 [못 올린 N개 다시 하기] */
+async function restartFailed(id) {
+  const q = await queueNow();
+  if (!q || q.id !== id) return;
+  const items = q.items.filter((it) => it.status === 'fail');
+  if (!items.length) return;
+  for (const it of items) Object.assign(it, { status: 'todo', note: '', retried: true, navTries: 0, pageTries: 0, unsure: false, checked: false });
+  Object.assign(q, { active: true, finishedAt: 0, dismissed: false, needTap: false, cur: q.items.indexOf(items[0]) });
+  UI.closeSheet();
+  state.summaryFor = 0;
+  state.more = null;
+  const hit = findOnPage(items[0], scanList(true));
+  if (!hit || !openItem(q, items[0], hit)) await saveQueue(q);
+  UI.progress(q);
+  schedule(1500);
+}
+
+// ------------------------------------------------------------------ 리뷰 쓸 상품 모으기 ([더보기]·내리기·다음 페이지)
+const pagerNow = () => { try { return agent().findPager(); } catch (e) { return null; } };
+
+const targetSig = (scan) => scan.targets.map((t) => t.key).join('\n');
+
+/** 지금 화면의 리뷰쓰기 상품을 모은 목록에 더한다. 더한 개수를 돌려준다. */
+function addFound(job, scan, pageNo) {
+  const url = here();
+  let added = 0;
+  for (const t of scan.targets) {
+    if (job.items.some((x) => x.pk === t.key && x.pageUrl === url && (x.pageNo || 0) === pageNo)) continue;
+    if (job.items.length >= COLLECT_MAX_ITEMS) break;
+    let key = t.key;
+    for (let n = 2; job.items.some((x) => x.key === key); n++) key = `${t.key}@${n}`; // 다른 페이지의 같은 key와 겹치지 않게
+    job.items.push({ key, pk: t.key, name: t.name, option: t.option, date: t.date, kind: t.kind, image: t.image, pageUrl: url, pageNo });
+    added++;
+  }
+  return added;
+}
+
+/** 모으는 중인 목록이 이 화면 것인지 (처음 연 목록과 같은 주소, 모은 페이지, 또는 방금 [다음]을 눌러 넘어온 화면) */
+function jobHere(job) {
+  const h = here();
+  return pathOf(h) === pathOf(job.startUrl) || job.items.some((x) => x.pageUrl === h) || Boolean(job.wait && now() - job.wait.at < 20000);
+}
+
+/** [★ 리뷰 쓸 상품]을 누르면: 이 목록에서 모아 둔 것이 있으면 그대로 보여 주고, 없으면 모으기 시작 */
+async function openList() {
+  const scan = scanList(true);
+  let job = await loadJob();
+  const reuse = job && !job.used && !job.closedEarly && now() - (job.at || 0) < JOB_FRESH && pathOf(job.startUrl) === pathOf(here()) && job.phase !== 'back';
+  if (!reuse) {
+    const pg = pagerNow();
+    // 2페이지 이상에서 눌렀으면 1페이지부터 모은다 (phase 'first')
+    job = { id: now(), createdAt: now(), startUrl: here(), startPage: pg && pg.cur ? pg.cur : 0, phase: pg && pg.cur > 1 ? 'first' : 'load', items: [], pages: 1, emptyPages: 0, pageAdded: 0, noNew: 0, picks: {}, sheet: true };
+    job.pageAdded = addFound(job, scan, job.startPage);
+    state.more = null;
+  } else {
+    job.sheet = true;
+    addFound(job, scan, (pagerNow() || {}).cur || 0);
+  }
+  restorePicks(job);
+  await saveJob(job);
+  state.sheetSig = '';
+  UI.listSheet();
+  schedule(300);
+}
+
+let picksTimer = null;
+function savePicks() {
+  clearTimeout(picksTimer);
+  picksTimer = setTimeout(() => {
+    const job = state.job;
+    if (job && !job.used && state.picksFor === job.id) saveJob(job); // saveJob이 고른 별점을 같이 저장한다
+  }, 300);
+}
+
+/** [그만 찾기] */
+async function stopCollect() {
+  const job = state.job;
+  if (!job || job.used) return;
+  if (job.phase === 'load' || job.phase === 'first') job.phase = 'back';
+  await saveJob(job);
+  schedule(100);
+}
+
+/** 목록 창을 닫으면 모으기도 그 자리에서 멈춘다 (다음에 누르면 처음부터 다시 모은다) */
+async function closeList() {
+  UI.closeSheet();
+  state.sheetSig = '';
+  const job = state.job;
+  if (job && !job.used) {
+    job.sheet = false;
+    if (job.phase !== 'done') { job.phase = 'done'; job.closedEarly = true; job.wait = null; }
+    await saveJob(job);
+  }
+  schedule(300);
+}
+
+/**
+ * 모으기 한 바퀴: 이 페이지를 [더보기]·끝까지 내리기로 다 불러오며 상품을 모으고, 다 보면 다음 페이지로 간다.
+ * 다 모으면 처음 페이지로 돌아온다. 다시 볼 때까지 기다릴 ms를 돌려준다.
+ */
+async function driveCollect(job, scan) {
+  if (!listSettled(scan)) return 600;
+  if (job.phase === 'first') {
+    const pg = pagerNow();
+    if (pg && pg.cur > 1 && (job.firstTries || 0) < 12) {
+      const el = document.querySelector(agent().markPage(1) ? '[data-rh-page="1"]' : '[data-rh-pprev="1"]');
+      if (el) {
+        job.firstTries = (job.firstTries || 0) + 1;
+        await saveJob(job);
+        press(el, 0);
+        state.listSigAt = now();
+        return 1200;
+      }
+    }
+    // 1페이지(또는 더 갈 수 없는 곳)에 왔다: 여기서부터 모으고, 다 모으면 여기로 돌아온다
+    Object.assign(job, { phase: 'load', startUrl: here(), startPage: pg && pg.cur ? pg.cur : 0, wait: null, pageAdded: 0, noNew: 0 });
+    state.more = null;
+  }
+  if (job.phase === 'load') {
+    const pg = pagerNow();
+    const pageNo = pg && pg.cur ? pg.cur : 0;
+    const added = addFound(job, scan, pageNo);
+    if (job.wait) {
+      if (here() === job.wait.url && pageNo === job.wait.pageNo && targetSig(scan) === job.wait.sig) {
+        // [다음]을 눌렀는데 아직 그대로다
+        if (now() - job.wait.at < 6000) return 600;
+        job.wait = null;
+        job.phase = 'back'; // 다음 페이지가 안 열린다
+      } else {
+        job.wait = null;
+        job.pageAdded = 0;
+        job.noNew = 0;
+      }
+    }
+    if (added) { job.pageAdded = (job.pageAdded || 0) + added; job.noNew = 0; }
+    if (job.phase === 'load') {
+      let more = 'none';
+      if (job.noNew < COLLECT_NO_NEW && job.items.length < COLLECT_MAX_ITEMS) {
+        const grew = state.more && state.more.url === here() ? state.more.grew : 0;
+        more = loadMore(scan);
+        if (state.more.grew > grew && !added) job.noNew += 1; // 목록은 늘었는데 리뷰 쓸 상품은 없다
+      }
+      if (more === 'loading') { await saveJob(job); return 700; }
+      // 이 페이지는 다 봤다: 다음 페이지가 있으면 간다
+      job.emptyPages = job.pageAdded ? 0 : (job.emptyPages || 0) + 1;
+      const next = pagerNow();
+      if (next && next.hasNext && job.pages < COLLECT_MAX_PAGES && job.emptyPages < COLLECT_EMPTY_PAGES && job.items.length < COLLECT_MAX_ITEMS) {
+        job.pages += 1;
+        job.wait = { url: here(), pageNo: next.cur || 0, sig: targetSig(scan), at: now() };
+        job.pageAdded = 0;
+        await saveJob(job);
+        state.more = null;
+        state.listSigAt = now();
+        press(document.querySelector('[data-rh-pnext="1"]'), 0);
+        return 1200;
+      }
+      job.phase = 'back';
+    }
+  }
+  if (job.phase === 'back') {
+    // 처음 페이지로 돌아간다 (첫 상품을 바로 열 수 있게)
+    if (here() !== job.startUrl) {
+      if (now() - state.lastNav > 4000) { state.lastNav = now(); await saveJob(job); location.href = job.startUrl; }
+      return 1500;
+    }
+    const pg = job.startPage ? pagerNow() : null;
+    if (pg && pg.cur && pg.cur !== job.startPage && (job.backTries || 0) < 12) {
+      job.backTries = (job.backTries || 0) + 1;
+      await saveJob(job);
+      const sel = agent().markPage(job.startPage) ? `[data-rh-page="${job.startPage}"]` : '[data-rh-pprev="1"]';
+      const el = document.querySelector(sel);
+      if (el) { press(el, 0); state.listSigAt = now(); return 1200; }
+    }
+    job.phase = 'done';
+    await saveJob(job);
+    try { window.scrollTo(0, 0); } catch (e) { /* 무시 */ }
+  }
+  return 0;
+}
+
 // ------------------------------------------------------------------ 진단
 function diagText() {
   const a = agent();
@@ -755,6 +1187,7 @@ function diagText() {
   lines.push(`화면: ${where} "${short(document.title, 20)}" (${IS_TOP ? '맨 위 창' : '안쪽 창'})`);
   const m = navigator.userAgent.match(/OS (\d+[_\d]*)/);
   lines.push(`기기: ${/iPhone|iPad/.test(navigator.userAgent) ? 'iOS' : '기타'} ${m ? m[1].replace(/_/g, '.') : ''} · 저장소 ${hasGM() ? 'GM' : 'localStorage'}`);
+  lines.push(`설정: 자동 등록 ${settings.autoSubmit ? '켬' : '끔'}, 기다리기 ${settings.countdown}초, 추가 질문 ${settings.autoAnswer ? '자동' : '직접'}`);
   let scan;
   try { scan = a.scanTargets(); } catch (e) { scan = null; }
   if (scan) {
@@ -762,21 +1195,28 @@ function diagText() {
     const WHY = { ok: '찾음', noclick: '버튼 아님', hidden: '안 보임', exclude: '다른 버튼', long: '긴 글', other: '다른 글' };
     const d = scan.diag || { total: 0, samples: [] };
     lines.push(`'리뷰' 글자 ${d.total}곳${d.samples.length ? ': ' + d.samples.map((s) => `${s.t}[${WHY[s.why] || s.why}]`).join(', ') : ''}`);
+    let pg = null;
+    try { pg = a.findPager(); } catch (e) { pg = null; }
+    const mo = state.more && state.more.url === here() ? state.more : null;
+    lines.push(`목록: [더보기] ${scan.hasMore ? '있음' : '없음'} · 페이지 번호 ${pg ? `${pg.nums.join(' ') || '-'} (지금 ${pg.cur || '?'}, 다음 ${pg.hasNext ? '있음' : '없음'})` : '없음'} · 더 불러오기 ${mo ? `${mo.n}번 (늘어남 ${mo.grew}번)` : '안 함'}`);
   }
   let f = null;
   try { f = document.querySelector('textarea,[contenteditable="true"]') ? a.analyzeForm() : null; } catch (e) { f = null; }
   if (f && f.ok) {
-    const qs = (f.questions || []).map((q) => `${short(q.text, 12)}${q.required ? '(필수)' : ''}`).join(', ');
+    const qs = (f.questions || []).map((q) => `${short(q.text, 12)}${q.required ? '(필수)' : ''}[${q.options.map((o) => short(o.label, 6)).join('/')}]`).join(', ');
     lines.push(`작성 화면: 글칸 ${f.textKind} ${f.textSize.join('x')}, 별점 ${f.stars ? `${f.stars.strategy}` : '못 찾음'}, 질문 ${f.questions.length}개${qs ? ` (${qs})` : ''}, 등록 "${f.submit}"${f.submitDisabled ? '(눌리지 않음)' : ''}, 최소 ${f.minChars}자, 리뷰화면 ${f.reviewish ? '예' : '아니오'}`);
   } else {
     let s = null;
     try { s = a.starsOnly(); } catch (e) { s = null; }
     lines.push(`작성 화면: 없음${s && s.ok ? ` (별점만 있음: ${s.strategy})` : ''}`);
   }
+  const job = state.job;
+  if (job) lines.push(`모으기: ${{ first: '1페이지로 가는 중', load: '모으는 중', back: '돌아가는 중', done: '끝남' }[job.phase] || job.phase}${job.used ? '(올리기 시작함)' : ''} · ${job.items.length}개 · ${job.pages}페이지`);
   const q = state.queue;
   if (q) {
     const cnt = (st) => q.items.filter((it) => it.status === st).length;
-    lines.push(`진행: ${q.active ? '하는 중' : '끝남'} · ${q.items.length}개 중 완료 ${cnt('done')}, 실패 ${cnt('fail')}, 남음 ${cnt('todo')} · 지금 ${q.cur + 1}번째 ${q.items[q.cur] ? q.items[q.cur].status : ''}`);
+    lines.push(`진행: ${q.active ? '하는 중' : '끝남'}${q.retrying ? '(다시 시도)' : ''} · ${q.items.length}개 중 완료 ${cnt('done')}, 실패 ${cnt('fail')}, 남음 ${cnt('todo')} · 지금 ${q.cur + 1}번째 ${q.items[q.cur] ? q.items[q.cur].status : ''}`);
+    for (const it of q.items.filter((x) => x.status === 'fail').slice(0, 6)) lines.push(`  못 올림: ${short(it.name, 14)} — ${it.note}${it.firstNote && it.firstNote !== it.note ? ` (처음: ${it.firstNote})` : ''}`);
   }
   try { lines.push('--- 화면 요약 ---', ...a.outline()); } catch (e) { /* 무시 */ }
   return lines.join('\n').replace(/\d{6,}/g, '#');
@@ -820,6 +1260,8 @@ button{font:inherit;cursor:pointer;border:0}
 .sheet{width:100%;max-height:86vh;overflow:auto;background:#fff;color:#1f2328;border-radius:16px 16px 0 0;padding:14px 14px calc(14px + env(safe-area-inset-bottom));font-size:14px;-webkit-overflow-scrolling:touch}
 .sheet h2{font-size:18px;margin:2px 0 4px}
 .sheet .muted{color:#6b7280;font-size:13px}
+.sheet .finding{color:#2f6feb;font-size:13px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.linkish{background:none;color:#2f6feb;font-size:13px;padding:2px 0;text-decoration:underline}
 .row{display:flex;gap:10px;padding:10px 0;border-bottom:1px solid #eef0f3;align-items:flex-start}
 .row img,.row .ph{width:56px;height:56px;border-radius:8px;object-fit:cover;flex:none;background:#e5e7eb}
 .row .ph{display:flex;align-items:center;justify-content:center;color:#6b7280;font-weight:700}
@@ -848,6 +1290,7 @@ const UI = (() => {
   let parts = {};
   let pillKey = '';
   let barKey = '';
+  let sheetKind = '';
 
   function h(tag, attrs = {}, ...kids) {
     const el = document.createElement(tag);
@@ -916,21 +1359,22 @@ const UI = (() => {
     setTimeout(() => { if (el.isConnected) el.remove(); }, ms);
   }
 
-  function openSheet(kids) {
+  function openSheet(kids, { kind = '', onClose = null } = {}) {
     mount();
     const sheet = h('div', { class: 'sheet', role: 'dialog' }, kids);
-    const wrap = h('div', { class: 'wrap', onclick: (e) => { if (e.target === wrap) closeSheet(); } }, sheet);
+    const wrap = h('div', { class: 'wrap', onclick: (e) => { if (e.target === wrap) (onClose || closeSheet)(); } }, sheet);
     parts.sheet.replaceChildren(wrap);
+    sheetKind = kind;
     return sheet;
   }
-  function closeSheet() { if (parts.sheet) parts.sheet.replaceChildren(); }
+  function closeSheet() { if (parts.sheet) parts.sheet.replaceChildren(); sheetKind = ''; }
   const sheetOpen = () => Boolean(parts.sheet && parts.sheet.firstChild);
 
   function thumb(t) {
     return t.image ? h('img', { src: t.image, alt: '', referrerpolicy: 'no-referrer' }) : h('div', { class: 'ph' }, (norm(t.name)[0] || '?'));
   }
 
-  function pickRow(t, onChange) {
+  function pickRow(t, onChange, pageNo) {
     const lab = h('span', { class: 'lab' });
     const btns = [1, 2, 3, 4, 5].map((n) => h('button', { 'data-star': n, 'aria-label': `별점 ${n}점` }, '★'));
     const draw = () => {
@@ -943,35 +1387,62 @@ const UI = (() => {
       state.picks.set(t.key, state.picks.get(t.key) === n ? 0 : n); // 같은 별을 또 누르면 빼기
       draw();
       onChange();
+      savePicks();
     }));
     draw();
-    const meta = [t.option, t.date, /한\s*달|재구매/.test(t.kind) ? t.kind : ''].filter(Boolean).join(' · ');
+    const meta = [t.option, t.date, /한\s*달|재구매/.test(t.kind) ? t.kind : '', pageNo ? `${pageNo}페이지` : ''].filter(Boolean).join(' · ');
     return h('div', { class: 'row', 'data-key': t.key }, thumb(t), h('div', { class: 'info' }, h('div', { class: 'nm' }, t.name || '(상품 이름을 못 읽었어요)'), meta ? h('div', { class: 'meta' }, meta) : null, h('div', { class: 'pick' }, btns, lab)));
   }
 
+  /** 상품이 여러 페이지에서 모였으면 상품마다 몇 번째 페이지인지 (한 페이지면 비어 있다) */
+  function pageNumbers(items) {
+    const order = [];
+    for (const t of items) { const k = `${t.pageUrl}#${t.pageNo || 0}`; if (!order.includes(k)) order.push(k); }
+    const out = new Map();
+    if (order.length < 2) return out;
+    for (const t of items) out.set(t.key, t.pageNo || order.indexOf(`${t.pageUrl}#${t.pageNo || 0}`) + 1);
+    return out;
+  }
+
   function listSheet() {
-    const scan = scanList(true);
-    const targets = scan.targets;
+    const job = state.job;
+    const items = job && !job.used ? job.items : scanList(true).targets.map((t) => ({ ...t, pk: t.key, pageUrl: here(), pageNo: 0 }));
+    const finding = Boolean(job && !job.used && job.phase !== 'done');
+    state.sheetSig = `${items.length}|${finding}|${job ? job.pages : 0}`;
+    const pages = pageNumbers(items);
     const go = h('button', { class: 'primary', 'data-act': 'go' });
     const update = () => {
-      const n = targets.filter((t) => state.picks.get(t.key) > 0).length;
+      const n = items.filter((t) => state.picks.get(t.key) > 0).length;
       go.textContent = n ? `${n}개 올리기` : '별점을 골라 주세요';
       go.disabled = !n;
     };
-    const rows = targets.map((t) => pickRow(t, update));
-    go.addEventListener('click', () => startQueue(targets));
-    const all5 = h('button', { 'data-act': 'all5', onclick: () => { for (const t of targets) state.picks.set(t.key, 5); listSheet(); } }, '모두 ★5');
+    const rows = items.map((t) => pickRow(t, update, pages.get(t.key)));
+    go.addEventListener('click', () => startQueue(items));
+    const all5 = h('button', { 'data-act': 'all5', onclick: () => { for (const t of items) state.picks.set(t.key, 5); savePicks(); listSheet(); } }, '모두 ★5');
     update();
-    openSheet([
-      h('h2', {}, `리뷰 쓸 상품 ${targets.length}개`),
-      h('div', { class: 'muted' }, '상품마다 별점을 고르고 [올리기]를 누르면, 별점에 맞는 글을 써서 하나씩 올려요. 안 올릴 상품은 별을 비워 두세요.'),
+    const prev = parts.sheet && parts.sheet.querySelector('.sheet');
+    const keepTop = sheetKind === 'list' && prev ? prev.scrollTop : 0;
+    const sheet = openSheet([
+      h('h2', { 'data-head': '1' }, finding ? `리뷰 쓸 상품 찾는 중… ${items.length}개` : `리뷰 쓸 상품 ${items.length}개`),
+      finding
+        ? h('div', { class: 'finding', 'data-finding': '1' }, `[더보기]·다음 페이지까지 찾고 있어요${job.pages > 1 ? ` (${job.pages}페이지째)` : ''}. 찾는 동안 별점을 골라도 돼요.`,
+          h('button', { class: 'linkish', 'data-act': 'stop-find', onclick: stopCollect }, '그만 찾기'))
+        : h('div', { class: 'muted' }, `상품마다 별점을 고르고 [올리기]를 누르면, 별점에 맞는 글을 써서 하나씩 올려요. 안 올릴 상품은 별을 비워 두세요.${pages.size ? ` (${new Set(pages.values()).size}페이지에서 모았어요)` : ''}`),
       ...rows,
-      scan.hasMore ? h('div', { class: 'links' }, h('button', { onclick: async () => { agent().markMore(); const el = document.querySelector('[data-rh-more="1"]'); if (el) press(el, 0); await sleep(1500); listSheet(); } }, '더 불러오기')) : null,
       h('div', { class: 'foot' }, h('div', { class: 'acts' }, all5, go), h('div', { class: 'links' },
         h('button', { onclick: () => settingsSheet(listSheet) }, '설정'),
         h('button', { onclick: copyDiag }, '진단 복사'),
-        h('button', { onclick: closeSheet }, '닫기'))),
-    ]);
+        h('button', { onclick: closeList }, '닫기'))),
+    ], { kind: 'list', onClose: closeList });
+    if (keepTop) sheet.scrollTop = keepTop;
+  }
+
+  /** 모으는 동안 목록 창을 새로 그린다 (늘었을 때만) */
+  function refreshList() {
+    const job = state.job;
+    if (sheetKind !== 'list' || !job) return;
+    const sig = `${job.used ? 0 : job.items.length}|${Boolean(!job.used && job.phase !== 'done')}|${job.pages}`;
+    if (sig !== state.sheetSig) listSheet();
   }
 
   function idleSheet() {
@@ -992,13 +1463,17 @@ const UI = (() => {
     const auto = h('input', { type: 'checkbox', 'data-set': 'autoSubmit' });
     auto.checked = !!settings.autoSubmit;
     auto.addEventListener('change', () => saveSettings({ autoSubmit: auto.checked }));
+    const ans = h('input', { type: 'checkbox', 'data-set': 'autoAnswer' });
+    ans.checked = !!settings.autoAnswer;
+    ans.addEventListener('change', () => saveSettings({ autoAnswer: ans.checked }));
     openSheet([
       h('h2', {}, '설정'),
       h('label', { class: 'set' }, h('span', {}, '자동 등록', h('div', { class: 'muted' }, '끄면 별점과 글만 넣고, 등록은 직접 눌러요.')), auto),
+      h('label', { class: 'set' }, h('span', {}, '추가 질문 자동 선택', h('div', { class: 'muted' }, '사이즈·맛 같은 질문에 별점에 맞춰 답해요. 4~5점은 가장 좋은 답, 3점 이하는 "보통"을 골라요. 끄면 직접 골라요.')), ans),
       h('label', { class: 'set' }, h('span', {}, '등록 전 기다리기', h('div', { class: 'muted' }, '이 시간 동안 [취소]할 수 있어요.')), cd),
-      h('div', { class: 'muted', style: 'margin-top:10px' }, `리뷰 도우미 v${RH_VERSION} · 별점은 고른 대로만, 글은 별점에 맞는 무난한 문장으로 써요. 사이트가 묻는 필수 질문은 직접 골라야 해요.`),
+      h('div', { class: 'muted', style: 'margin-top:10px' }, `리뷰 도우미 v${RH_VERSION} · 별점은 고른 대로만, 글은 별점에 맞는 무난한 문장으로 써요. 좋고 나쁨을 알 수 없는 질문(예: 구매 목적)은 직접 골라야 해요.`),
       h('div', { class: 'foot' }, h('div', { class: 'acts' }, h('button', { onclick: back || closeSheet }, '돌아가기'))),
-    ]);
+    ], { kind: 'settings', onClose: back === listSheet ? closeList : null });
   }
 
   const STATUS = { todo: '기다리는 중', open: '여는 중', fill: '쓰는 중', sent: '등록 확인 중', done: '완료', fail: '못 올림', skip: '건너뜀' };
@@ -1023,8 +1498,9 @@ const UI = (() => {
       } }, h('span', {}, `다음 상품 열기 (${done + 1}/${q.items.length})`, h('div', { class: 'sub' }, `${short(cur.name, 16)} · 눌러서 열기`))));
       return;
     }
-    setPill(`prog:${q.id}:${q.cur}:${cur ? cur.status : ''}:${done}`, () => h('button', { class: 'pill', 'data-act': 'progress', onclick: () => progressSheet(q.id) },
-      h('span', {}, `올리는 중 ${Math.min(done + 1, q.items.length)}/${q.items.length}`, cur ? h('div', { class: 'sub' }, short(cur.name, 20)) : null)));
+    const sub = cur ? `${q.retrying ? '다시 시도 · ' : ''}${short(cur.name, 20)}` : '';
+    setPill(`prog:${q.id}:${q.cur}:${cur ? cur.status : ''}:${done}:${q.retrying ? 1 : 0}`, () => h('button', { class: 'pill', 'data-act': 'progress', onclick: () => progressSheet(q.id) },
+      h('span', {}, `올리는 중 ${Math.min(done + 1, q.items.length)}/${q.items.length}`, sub ? h('div', { class: 'sub' }, sub) : null)));
   }
 
   async function progressSheet() {
@@ -1052,12 +1528,16 @@ const UI = (() => {
     if (q.dismissed || (state.summaryFor === q.id && sheetOpen())) return;
     state.summaryFor = q.id;
     const ok = q.items.filter((it) => it.status === 'done').length;
+    const failed = q.items.filter((it) => it.status === 'fail').length;
+    const dismiss = async () => { closeSheet(); const qq = await queueNow(); if (qq && qq.id === q.id) { qq.dismissed = true; await saveQueue(qq); } schedule(300); };
     openSheet([
       h('h2', { 'data-summary': '1' }, `다 끝났어요: ${q.items.length}개 중 ${ok}개 올렸어요`),
-      h('div', { class: 'muted' }, ok < q.items.length ? '못 올린 상품은 리뷰쓰기를 직접 눌러 열면 위에 별점 막대가 나와요.' : '네이버에서 리뷰가 보이는지 한 번 확인해 보세요.'),
+      h('div', { class: 'muted' }, ok < q.items.length ? '못 올린 상품은 아래에 이유가 있어요. [다시 하기]를 누르거나, 리뷰쓰기를 직접 눌러 열면 위에 별점 막대가 나와요.' : '네이버에서 리뷰가 보이는지 한 번 확인해 보세요.'),
       ...queueRows(q),
-      h('div', { class: 'foot' }, h('div', { class: 'acts' }, h('button', { class: 'primary', onclick: async () => { closeSheet(); const qq = await queueNow(); if (qq && qq.id === q.id) { qq.dismissed = true; await saveQueue(qq); } schedule(300); } }, '닫기'))),
-    ]);
+      h('div', { class: 'foot' }, h('div', { class: 'acts' },
+        failed ? h('button', { 'data-act': 'retry', onclick: () => restartFailed(q.id) }, `못 올린 ${failed}개 다시 하기`) : null,
+        h('button', { class: 'primary', onclick: dismiss }, '닫기'))),
+    ], { kind: 'summary', onClose: dismiss });
   }
 
   function showText(title, text) {
@@ -1068,10 +1548,11 @@ const UI = (() => {
   }
 
   return {
-    mount, bar, clearBar, toast, closeSheet, sheetOpen, progress, summary, showText,
+    mount, bar, clearBar, toast, closeSheet, sheetOpen, progress, summary, showText, listSheet, refreshList,
+    sheetKind: () => sheetKind,
     listPill(n) {
       if (sheetOpen()) return;
-      setPill(`list:${n}`, () => h('button', { class: 'pill', 'data-act': 'list', onclick: listSheet }, h('span', {}, `★ 리뷰 쓸 상품 ${n}개`, h('div', { class: 'sub' }, '눌러서 별점 고르기'))));
+      setPill(`list:${n}`, () => h('button', { class: 'pill', 'data-act': 'list', onclick: openList }, h('span', {}, `★ 리뷰 쓸 상품 ${n}개`, h('div', { class: 'sub' }, '눌러서 별점 고르기'))));
     },
     idlePill() {
       if (sheetOpen()) return;
@@ -1085,10 +1566,15 @@ function clearBar() { UI.clearBar(); }
 
 // ------------------------------------------------------------------ 한 바퀴
 let tickTimer = null;
+let tickDue = 0;
 let ticking = false;
+/** ms 뒤에 화면을 다시 본다. 이미 더 빨리 보기로 했으면 그대로 둔다 (화면이 쉬지 않고 바뀌는 사이트에서도 미뤄지기만 하지 않게). */
 function schedule(ms = 400) {
+  const due = now() + ms;
+  if (tickTimer && tickDue <= due) return;
   clearTimeout(tickTimer);
-  tickTimer = setTimeout(tick, ms);
+  tickDue = due;
+  tickTimer = setTimeout(() => { tickTimer = null; tick(); }, ms);
 }
 
 async function tick() {
@@ -1148,7 +1634,7 @@ async function step() {
       UI.bar({ title: '', msg: '이 상품은 끝났어요. 이 탭을 닫고 결제내역으로 돌아가 주세요.', ok: true });
       return 1500;
     }
-    if (!(IS_TOP && finished && onListPage(q, scanList()))) {
+    if (!(IS_TOP && finished && atList(q))) {
       if (IS_TOP) UI.progress(q);
       return 1500;
     }
@@ -1161,12 +1647,30 @@ async function step() {
     await driveQueue(q, scan);
     return 1200;
   }
-  if (q && !q.active && !q.dismissed && q.finishedAt && now() - q.finishedAt < 10 * 60e3 && onListPage(q, scan)) {
+  // 리뷰 쓸 상품 모으기 ([★ 리뷰 쓸 상품]을 누른 뒤)
+  const job = await loadJob();
+  const jobLive = Boolean(job && !job.used && now() - (job.at || 0) < JOB_FRESH && jobHere(job));
+  if (jobLive && (job.phase !== 'done' || job.sheet)) {
+    restorePicks(job);
+    if (job.phase !== 'done') {
+      if (document.visibilityState === 'hidden') return 1500;
+      const ms = await driveCollect(job, scan);
+      if (job.sheet) { if (!UI.sheetOpen()) UI.listSheet(); else UI.refreshList(); }
+      if (ms) return ms;
+    }
+    if (job.sheet && !UI.sheetOpen()) UI.listSheet(); // 다른 페이지를 돌고 처음 페이지로 돌아온 뒤
+    else UI.refreshList();
+    UI.clearPill();
+    return 0;
+  }
+  if (q && !q.active && !q.dismissed && q.finishedAt && now() - q.finishedAt < 10 * 60e3 && atList(q)) {
     UI.summary(q);
     return 0;
   }
   UI.clearBar();
-  if (scan.targets.length) UI.listPill(scan.targets.length);
+  // 모아 둔 목록이 있으면 그 개수 (다른 페이지의 상품까지)
+  const jobN = jobLive && job.phase === 'done' && !job.closedEarly ? job.items.length : 0;
+  if (scan.targets.length || jobN) UI.listPill(Math.max(jobN, scan.targets.length));
   else if (looksLikeShop()) UI.idlePill();
   else UI.clearPill();
   return 0;

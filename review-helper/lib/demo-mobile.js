@@ -4,16 +4,30 @@
 //   /m/naver/history?mode=popup  [리뷰쓰기] → 새 창(window.open) → 등록할지 묻고(confirm), 알림 뒤 창이 닫힘 (목록은 그대로)
 //   /m/naver/history?mode=modal  [리뷰쓰기] → 목록 위 창: 별점부터 고르면 별이 다시 그려지고 글칸이 나옴 → 등록하면 창이 닫히고 알림
 //   /m/naver/history?mode=frame  [리뷰쓰기] → 목록 위 창 안의 안쪽 창(iframe) 작성 화면, 별점은 라디오 버튼
-// 이어폰(m2)은 사이트가 묻는 필수 질문(착용감)이 있다. 빠진 칸은 알림창 대신 화면 안 빨간 글로 알려 준다.
+// 이어폰(m2)·맨투맨(m6)은 사이트가 묻는 필수 질문(착용감·사이즈)이 있다. 빠진 칸은 알림창 대신 화면 안 빨간 글로 알려 준다.
+// 목록 모양 (list=)
+//   없음      위 네 상품. page 모드에서는 텀블러가 [더보기] 뒤에 숨어 있다
+//   scroll    일곱 상품, 끝까지 내리면 더 나온다 (처음 4개)
+//   pages     일곱 상품, 페이지 번호(1 2 3 4 다음) · 주소의 p=로 페이지가 바뀐다 (한 페이지 2개)
+//   spapages  일곱 상품, 페이지 번호 · 주소는 그대로이고 화면만 다시 그린다
+// 그 밖에: slow=1 목록을 1.8초 늦게 그린다 · flaky=m4 두 번째로 목록을 그릴 때만 그 상품이 빠진다 (다시 해 보기 시험)
+// page 모드의 등록 완료 화면에는 '다른 상품도 리뷰를 남겨 주세요'(이어폰 리뷰쓰기)가 나온다 (목록이 아닌데 리뷰쓰기 버튼이 있는 화면)
 
 export const MOBILE_ITEMS = [
   { id: 'm1', name: '[무료배송] 국내산 햇 꿀고구마 3kg 한입 사이즈', option: '중량: 3kg / 1개', price: '15,900원', date: '11.28.', color: '#c9773f', glyph: '고' },
   { id: 'm2', name: '무선 블루투스 이어폰 노이즈캔슬링 화이트', option: '색상: 화이트 / 1개', price: '39,800원', date: '11.25.', color: '#7f97a8', glyph: '이', question: { q: '착용감은 어떤가요?', opts: ['편해요', '보통이에요', '불편해요'] } },
   { id: 'm3', name: '극세사 겨울 차렵이불 퀸', option: '사이즈: 퀸 / 그레이', price: '45,000원', date: '11.10.', color: '#9a8cb6', glyph: '불', reviewed: true },
   { id: 'm4', name: '스테인리스 텀블러 600ml 보온보냉', option: '색상: 블랙 / 1개', price: '12,800원', date: '10.30.', color: '#4f5d63', glyph: '텀', more: true },
+  // 아래 셋은 목록이 긴 화면(list=scroll·pages·spapages)에만 나온다
+  { id: 'm5', name: '유기농 바나나 1.5kg 필리핀산', option: '중량: 1.5kg / 1송이', price: '6,900원', date: '10.21.', color: '#d9b92e', glyph: '바', extra: true },
+  { id: 'm6', name: '남성 기모 맨투맨 오버핏 그레이 L', option: '사이즈: L / 그레이', price: '29,000원', date: '10.12.', color: '#8a8f99', glyph: '맨', extra: true, question: { q: '사이즈는 어떤가요?', opts: ['작아요', '잘 맞아요', '커요'] } },
+  { id: 'm7', name: '프리미엄 원두커피 1kg 다크로스트', option: '분쇄: 홀빈 / 1개', price: '24,500원', date: '10.03.', color: '#6b4a32', glyph: '커', extra: true },
 ];
 
 const MODES = ['page', 'popup', 'modal', 'frame'];
+const LISTS = ['scroll', 'pages', 'spapages'];
+const PAGE_SIZE = 2;
+const SCROLL_BATCH = 4;
 const LABELS = ['', '별로예요', '그저 그래요', '보통이에요', '좋아요', '최고예요'];
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -26,13 +40,13 @@ const page = (title, body, style = '') => `<!doctype html><html lang="ko"><head>
 .toast{position:fixed;left:50%;bottom:40px;transform:translateX(-50%);background:rgba(0,0,0,.8);color:#fff;padding:10px 16px;border-radius:8px;font-size:14px;z-index:20}
 ${style}</style></head><body>${body}</body></html>`;
 
-function listItem(it, state, mode) {
+function listItem(it, state, mode, useMore) {
   const reviewed = it.reviewed || state.reviewed.has(it.id);
   let btn;
   if (reviewed) btn = '<button type="button" class="btn">리뷰보기</button>';
   else if (mode === 'page') btn = `<a class="btn review" href="/m/naver/review/write?item=${it.id}&amp;mode=page">리뷰쓰기</a>`;
   else btn = `<button type="button" class="btn review" data-item="${it.id}">리뷰쓰기</button>`;
-  const hidden = it.more && mode === 'page';
+  const hidden = it.more && useMore;
   return `<li class="pay_item${hidden ? ' more' : ''}"${hidden ? ' hidden' : ''} data-id="${it.id}">
     <div class="pay_date">${esc(it.date)} 결제 · <span class="state">구매확정</span></div>
     <div class="goods"><img src="/img/${it.id}.svg" alt="" width="64" height="64"><div class="goods_info"><strong class="goods_name">${esc(it.name)}</strong><p class="goods_opt">${esc(it.option)}</p><p class="goods_price">${esc(it.price)}</p></div></div>
@@ -72,15 +86,71 @@ window.addEventListener('message',(e)=>{if(!e.data||e.data.type!=='review-done')
  setTimeout(()=>{L.hidden=true;L.innerHTML='';toast('리뷰가 등록되었습니다.');},1200);});`,
 };
 
-function historyPage(state, mode) {
-  const rows = MOBILE_ITEMS.map((it) => listItem(it, state, mode)).join('');
-  const more = mode === 'page' ? '<button type="button" class="btn more_btn" onclick="document.querySelectorAll(\'.pay_item.more\').forEach(e=>e.hidden=false);this.remove()">더보기</button>' : '';
+/** 목록 부분: list= 모양에 따라 [더보기]·끝까지 내리기·페이지 번호 */
+function listPart(state, mode, url) {
+  const list = LISTS.includes(url.searchParams.get('list')) ? url.searchParams.get('list') : '';
+  let items = list ? MOBILE_ITEMS : MOBILE_ITEMS.filter((i) => !i.extra);
+  const flaky = url.searchParams.get('flaky');
+  if (flaky) {
+    state.flakyRenders = (state.flakyRenders || 0) + 1;
+    if (state.flakyRenders === 2) items = items.filter((i) => i.id !== flaky); // 이번에만 목록에서 빠진다
+  }
+  const useMore = !list && mode === 'page';
+  const rows = items.map((it) => listItem(it, state, mode, useMore));
+  if (list === 'pages') {
+    const pages = Math.ceil(rows.length / PAGE_SIZE);
+    const p = Math.min(pages, Math.max(1, Number(url.searchParams.get('p')) || 1));
+    const link = (n) => { const u = new URL(url.href); u.searchParams.set('p', String(n)); return esc(u.pathname + u.search); };
+    const nums = Array.from({ length: pages }, (_, i) => i + 1).map((n) => (n === p ? `<strong class="on">${n}</strong>` : `<a href="${link(n)}">${n}</a>`)).join('');
+    return {
+      html: `<ul class="pay_list">${rows.slice((p - 1) * PAGE_SIZE, p * PAGE_SIZE).join('')}</ul>
+        <div class="paging">${p > 1 ? `<a class="pg_prev" href="${link(p - 1)}">이전</a>` : ''}${nums}${p < pages ? `<a class="pg_next" href="${link(p + 1)}">다음</a>` : ''}</div>`,
+      script: '',
+    };
+  }
+  if (list === 'scroll') {
+    return {
+      html: '<ul class="pay_list" id="plist"></ul><p class="sentinel" id="sentinel"></p>',
+      script: `const ROWS=${JSON.stringify(rows)};let shown=0,loading=false;const ul=document.getElementById('plist'),sen=document.getElementById('sentinel');
+const io=new IntersectionObserver((es)=>{if(loading||!es.some((e)=>e.isIntersecting))return;loading=true;sen.textContent='불러오는 중…';setTimeout(()=>{loading=false;more();},600);});
+function more(){ul.insertAdjacentHTML('beforeend',ROWS.slice(shown,shown+${SCROLL_BATCH}).join(''));shown=Math.min(ROWS.length,shown+${SCROLL_BATCH});if(shown>=ROWS.length){io.disconnect();sen.textContent='모든 내역을 불러왔어요';}else sen.textContent='';}
+more();io.observe(sen);`,
+    };
+  }
+  if (list === 'spapages') {
+    return {
+      html: '<ul class="pay_list" id="plist"></ul><div class="paging" id="paging" role="navigation" aria-label="페이지"></div>',
+      script: `const ROWS=${JSON.stringify(rows)};const SIZE=${PAGE_SIZE};const PAGES=Math.ceil(ROWS.length/SIZE);let cur=1;const ul=document.getElementById('plist'),pg=document.getElementById('paging');
+function render(){ul.innerHTML=ROWS.slice((cur-1)*SIZE,cur*SIZE).join('');let h=cur>1?'<button type="button" class="pg_prev">이전</button>':'';
+for(let n=1;n<=PAGES;n++)h+='<button type="button" class="pg_num" data-p="'+n+'"'+(n===cur?' aria-current="page"':'')+'>'+n+'</button>';
+if(cur<PAGES)h+='<button type="button" class="pg_next">다음</button>';pg.innerHTML=h;}
+pg.addEventListener('click',(e)=>{const b=e.target.closest('button');if(!b)return;const n=b.classList.contains('pg_next')?cur+1:b.classList.contains('pg_prev')?cur-1:+b.dataset.p;
+if(!n||n<1||n>PAGES||n===cur)return;cur=n;setTimeout(()=>{render();window.scrollTo(0,0);},400);});
+render();`,
+    };
+  }
+  const more = useMore ? '<button type="button" class="btn more_btn" onclick="document.querySelectorAll(\'.pay_item.more\').forEach(e=>e.hidden=false);this.remove()">더보기</button>' : '';
+  if (url.searchParams.get('slow') === '1') {
+    // 목록을 늦게 그리는 화면 (돌아오자마자 '없다'고 치면 안 된다)
+    return {
+      html: '<ul class="pay_list" id="plist"><li class="pay_loading">불러오는 중…</li></ul><div id="after"></div>',
+      script: `setTimeout(()=>{document.getElementById('plist').innerHTML=${JSON.stringify(rows.join(''))};document.getElementById('after').innerHTML=${JSON.stringify(more)};},1800);`,
+    };
+  }
+  return { html: `<ul class="pay_list">${rows.join('')}</ul>${more}`, script: '' };
+}
+
+function historyPage(state, mode, url) {
+  const part = listPart(state, mode, url);
   return page('결제내역 (체험용 가짜 페이지)', `<div class="top">결제내역<small>체험용 가짜 화면 · ${mode}</small></div>
-    <ul class="pay_list">${rows}</ul>${more}<div id="layer" class="layer" hidden></div>
-    <script>${LIST_SCRIPT[mode]}</script>`,
+    ${part.html}<div id="layer" class="layer" hidden></div>
+    <script>${LIST_SCRIPT[mode]}\n${part.script}</script>`,
   `.pay_list{list-style:none;margin:0;padding:8px}.pay_item{background:#fff;border-radius:12px;padding:14px;margin-bottom:8px}.pay_item[hidden]{display:none}.pay_date{font-size:13px;color:#888;margin-bottom:8px}.state{color:#03a94d;font-weight:700}
   .goods{display:flex;gap:12px}.goods img{border-radius:8px;flex:none}.goods_info{min-width:0}.goods_name{display:block;font-size:15px}.goods_opt,.goods_price{margin:3px 0 0;font-size:13px;color:#777}
   .btns{display:flex;gap:6px;margin-top:12px}.btns .btn{flex:1;text-align:center}.more_btn{display:block;width:calc(100% - 16px);margin:0 8px 16px}
+  .pay_loading{padding:40px;text-align:center;color:#999}.sentinel{text-align:center;color:#999;font-size:13px;min-height:20px;margin:0 0 20px}
+  .paging{display:flex;justify-content:center;gap:4px;padding:8px 0 24px}.paging a,.paging strong,.paging button{min-width:32px;padding:6px 8px;border-radius:6px;text-align:center;font:inherit;font-size:14px;color:#333;text-decoration:none;border:1px solid #ddd;background:#fff}
+  .paging strong,.paging button[aria-current]{background:#03c75a;color:#fff;border-color:#03c75a}
   .layer{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;z-index:10}.layer[hidden]{display:none}
   .sheet{background:#fff;width:100%;border-radius:16px 16px 0 0;padding:16px;box-sizing:border-box;max-height:92vh;overflow:auto}.sheet_head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
   .sheet .close{border:0;background:none;color:#666;font:inherit}.gname{font-size:14px;color:#555}.ask{font-weight:700;text-align:center;margin:14px 0 6px}
@@ -134,21 +204,26 @@ function writePage(item, mode) {
   .submit{width:100%;margin-top:14px;padding:15px;border:0;border-radius:8px;background:#03c75a;color:#fff;font:inherit;font-weight:700}.done{padding:40px 16px;text-align:center;font-weight:700}`);
 }
 
-function donePage(mode) {
-  return page('리뷰 등록 완료 (체험용)', `<div class="top">리뷰 쓰기</div><main style="padding:40px 16px;text-align:center"><h2>리뷰가 등록되었습니다.</h2><p>소중한 리뷰 감사합니다.</p><a class="btn" href="/m/naver/history?mode=${esc(mode)}">결제내역으로</a></main>`);
+function donePage(state, mode) {
+  // 아직 리뷰를 안 쓴 다른 상품을 권하는 칸 (리뷰쓰기 버튼이 있지만 목록 화면은 아니다)
+  const m2 = MOBILE_ITEMS.find((i) => i.id === 'm2');
+  const reco = state.reviewed.has(m2.id) ? '' : `<section class="reco"><h3>다른 상품도 리뷰를 남겨 주세요</h3>
+    <div class="reco_item"><img src="/img/${m2.id}.svg" width="44" height="44" alt=""><span class="reco_name">${esc(m2.name)}</span><a class="btn review" href="/m/naver/review/write?item=${m2.id}&amp;mode=page">리뷰쓰기</a></div></section>`;
+  return page('리뷰 등록 완료 (체험용)', `<div class="top">리뷰 쓰기</div><main style="padding:40px 16px;text-align:center"><h2>리뷰가 등록되었습니다.</h2><p>소중한 리뷰 감사합니다.</p><a class="btn" href="/m/naver/history?mode=${esc(mode)}">결제내역으로</a></main>${reco}`,
+  '.reco{background:#fff;margin:0 12px;padding:14px;border-radius:12px}.reco h3{font-size:15px;margin:0 0 10px}.reco_item{display:flex;align-items:center;gap:10px}.reco_item img{border-radius:8px}.reco_name{flex:1;font-size:14px}');
 }
 
 /** /m/naver/... 요청을 처리했으면 true. */
 export function handleMobile(url, state, send) {
   const p = url.pathname;
   const mode = MODES.includes(url.searchParams.get('mode')) ? url.searchParams.get('mode') : 'page';
-  if (p === '/m/naver/history') { send(200, historyPage(state, mode)); return true; }
+  if (p === '/m/naver/history') { send(200, historyPage(state, mode, url)); return true; }
   if (p === '/m/naver/review/write') {
     const item = MOBILE_ITEMS.find((i) => i.id === url.searchParams.get('item'));
     if (!item || mode === 'modal') return false;
     send(200, writePage(item, mode));
     return true;
   }
-  if (p === '/m/naver/review/done') { send(200, donePage(mode)); return true; }
+  if (p === '/m/naver/review/done') { send(200, donePage(state, mode)); return true; }
   return false;
 }
