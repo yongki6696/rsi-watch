@@ -1217,7 +1217,7 @@ function diagText() {
     let pg = null;
     try { pg = a.findPager(); } catch (e) { pg = null; }
     const mo = state.more && state.more.url === here() ? state.more : null;
-    lines.push(`목록: [더보기] ${scan.hasMore ? '있음' : '없음'} · 페이지 번호 ${pg ? `${pg.nums.join(' ') || '-'} (지금 ${pg.cur || '?'}, 다음 ${pg.hasNext ? '있음' : '없음'})` : '없음'} · 더 불러오기 ${mo ? `${mo.n}번 (늘어남 ${mo.grew}번)` : '안 함'}`);
+    lines.push(`목록: [더보기] ${scan.hasMore ? '있음' : '없음'} · 페이지 번호 ${pg ? `${pg.nums.join(' ') || '-'} (지금 ${pg.cur || '?'}, 다음 ${pg.hasNext ? '있음' : '없음'}${pg.where ? `, ${pg.where}` : ''})` : '없음'} · 더 불러오기 ${mo ? `${mo.n}번 (늘어남 ${mo.grew}번)` : '안 함'}`);
   }
   let f = null;
   try { f = document.querySelector('textarea,[contenteditable="true"]') ? a.analyzeForm() : null; } catch (e) { f = null; }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         네이버 리뷰 도우미
 // @namespace    https://github.com/yongki6696/rsi-watch
-// @version      1.3.0
+// @version      1.3.1
 // @description  네이버페이 결제내역에서 상품마다 별점만 고르면, 별점에 맞는 글을 써서 리뷰를 차례로 올려요.
 // @match        *://*.naver.com/*
 // @exclude      *://nid.naver.com/*
@@ -270,7 +270,7 @@ function tagLabels(ids, group) {
 //   pageOutcome()   등록 뒤 성공/실패 신호 읽기
 //   outline()       원인 찾기용: '리뷰'·별점·글칸 근처 요소를 짧게 요약
 function installAgent() {
-  const VERSION = 13;
+  const VERSION = 14;
   if (window.__rh && window.__rh.version === VERSION) return VERSION;
 
   const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -337,8 +337,9 @@ function installAgent() {
   };
 
   // ------------------------------------------------------------------ 목록 화면
-  const WRITE_RE = /(리뷰|후기|상품평|구매평)\s*(쓰기|작성|남기기|등록)/;
-  const WRITE_EXCLUDE_RE = /(보기|수정|삭제|완료|기간|만료|마감|불가|내역|관리|작성한|작성된|확인하기|목록|안내)/;
+  // 리뷰쓰기 · 리뷰 작성 · 한달사용 리뷰쓰기 · 리뷰쓰고 최대+150원 (네이버페이 결제내역) · 리뷰 남기고 포인트 받기 …
+  const WRITE_RE = /(리뷰|후기|상품평|구매평)\s*(쓰기|쓰고|쓰러|작성|남기기|남기고|등록)/;
+  const WRITE_EXCLUDE_RE = /(보기|수정|삭제|완료|기간|만료|마감|불가|내역|관리|작성한|작성된|확인하기|목록|안내|받은|이벤트)/;
   // 목록 아래의 [더보기] (예: 더보기, 주문 더보기, 결제내역 더보기, 이전 주문 더보기)
   const MORE_RE = /^((주문|결제|구매|이용)\s*(내역\s*)?|이전\s*(주문|내역|결제)\s*|지난\s*(주문|내역)\s*|목록\s*)?(더\s*보기|더\s*불러오기)\s*[+∨⌄▼↓]?$/;
 
@@ -431,7 +432,7 @@ function installAgent() {
     return card;
   }
 
-  const NOISE_LINE = /^(배송\s*완료|구매\s*확정|구매확정\s*완료|배송\s*중|배송\s*준비|상품\s*준비|결제\s*완료|주문\s*완료|주문\s*취소|취소|반품|교환|환불|도착|로켓|판매자|스토어|문의|장바구니|재구매|다시\s*구매|배송\s*조회|상세\s*보기|주문\s*상세|쿠폰|적립|포인트|최대\s*\d|더\s*보기|접기|선물|톡톡|고객센터|영수증|배송지|수령|일반\s*배송|무료\s*배송|오늘\s*출발|도착\s*보장|함께\s*구매|리뷰)/;
+  const NOISE_LINE = /^(배송\s*완료|구매\s*확정|구매확정\s*완료|배송\s*중|배송\s*준비|상품\s*준비|결제\s*완료|주문\s*완료|주문\s*취소|취소|반품|교환|환불|도착|로켓|판매자|스토어|문의|장바구니|재구매|다시\s*구매|다시\s*담기|담기|배송\s*조회|상세\s*보기|주문\s*상세|쿠폰|적립|포인트|최대\s*\d|더\s*보기|접기|선물|톡톡|고객센터|영수증|배송지|수령|일반\s*배송|무료\s*배송|오늘\s*출발|도착\s*보장|함께\s*구매|리뷰)/;
   const PRICE_LINE = /^([\d,]+\s*원|\d+\s*개\s*[·|/]?\s*[\d,]*\s*원?|총\s|합계)/;
   const DATE_LINE = /^(\d{2,4}[.\-/]\s?\d{1,2}[.\-/]\s?\d{1,2}|\d{1,2}[./]\d{1,2}\s*\(?[월화수목금토일]?\)?)/;
   const DATE_ANY = /(20\d{2}|\d{2})\s?[.\-/]\s?\d{1,2}\s?[.\-/]\s?\d{1,2}|\d{1,2}\/\d{1,2}\s*\([월화수목금토일]\)|\d{1,2}\.\s?\d{1,2}\.?\s*\([월화수목금토일]\)/;
@@ -486,8 +487,10 @@ function installAgent() {
       if (h && !/^(#|javascript:)/i.test(h)) href = absUrl(h);
     }
     // 버튼 글자에서 "최대 150원" 같은 덧붙은 말은 빼고 종류만 남긴다 (예: '리뷰쓰기', '한달사용 리뷰쓰기').
-    const km = btnText.match(/(한\s*달\s*(사용\s*)?|재구매\s*|포토\s*|동영상\s*)?(리뷰|후기|상품평|구매평)\s*(쓰기|작성(\s*하기)?|남기기|등록(\s*하기)?)/);
-    return { name: best, option, date: dm ? norm(dm[0]) : '', orderNo, image, href, kind: km ? norm(km[0]) : btnText.slice(0, 20) };
+    // '리뷰쓰고 최대+150원'도 '리뷰쓰기'로 (적립금 글자가 바뀌어도 같은 상품으로 알아보게)
+    const km = btnText.match(/(한\s*달\s*(사용\s*)?|재구매\s*|포토\s*|동영상\s*)?(리뷰|후기|상품평|구매평)\s*(쓰기|쓰고|쓰러|작성(\s*하기)?|남기기|남기고|등록(\s*하기)?)/);
+    const kind = km ? norm(km[0]).replace(/(쓰고|쓰러)$/, '쓰기').replace(/남기고$/, '남기기') : btnText.slice(0, 20);
+    return { name: best, option, date: dm ? norm(dm[0]) : '', orderNo, image, href, kind };
   }
 
   function scanTargets() {
@@ -672,7 +675,10 @@ function installAgent() {
     if (nextEl) nextEl.setAttribute('data-rh-pnext', '1');
     if (prevEl) prevEl.setAttribute('data-rh-pprev', '1');
     const vals = best ? best.vals : [];
-    return { cur, max: vals.length ? Math.max(...vals) : 0, nums: vals, hasNext: !!nextEl, hasPrev: !!prevEl };
+    // 원인 찾기용: 페이지 번호로 본 칸 (예: div.Pagination_box) — 페이지 번호가 아닌 것을 잘못 잡았는지 볼 때
+    const boxCls = best ? clsOf(best.box).split(/\s+/).filter(Boolean)[0] || '' : '';
+    const where = best ? best.box.tagName.toLowerCase() + (boxCls ? '.' + boxCls.slice(0, 28) : '') : '';
+    return { cur, max: vals.length ? Math.max(...vals) : 0, nums: vals, hasNext: !!nextEl, hasPrev: !!prevEl, where };
   }
 
   /** n페이지 링크에 data-rh-page 표시가 있으면 true */
@@ -1250,7 +1256,7 @@ function installAgent() {
 //    좋고 나쁨을 알 수 없는 질문은 사용자가 직접 고른다. 설정에서 끌 수 있다.
 //  - 별점이 제대로 눌렸는지 확인할 수 없으면 등록하지 않고 사용자에게 확인을 맡긴다.
 
-const RH_VERSION = "1.3.0";
+const RH_VERSION = "1.3.1";
 const IS_TOP = window.top === window;
 const KEYS = { queue: 'rh.queue', history: 'rh.history', settings: 'rh.settings', collect: 'rh.collect' };
 const OPEN_WAIT = 12000; // 리뷰쓰기를 누른 뒤 작성 화면을 기다리는 시간 (넘으면 직접 눌러 달라고 한다: 새 창이 막혔을 때)
@@ -2449,7 +2455,7 @@ function diagText() {
     let pg = null;
     try { pg = a.findPager(); } catch (e) { pg = null; }
     const mo = state.more && state.more.url === here() ? state.more : null;
-    lines.push(`목록: [더보기] ${scan.hasMore ? '있음' : '없음'} · 페이지 번호 ${pg ? `${pg.nums.join(' ') || '-'} (지금 ${pg.cur || '?'}, 다음 ${pg.hasNext ? '있음' : '없음'})` : '없음'} · 더 불러오기 ${mo ? `${mo.n}번 (늘어남 ${mo.grew}번)` : '안 함'}`);
+    lines.push(`목록: [더보기] ${scan.hasMore ? '있음' : '없음'} · 페이지 번호 ${pg ? `${pg.nums.join(' ') || '-'} (지금 ${pg.cur || '?'}, 다음 ${pg.hasNext ? '있음' : '없음'}${pg.where ? `, ${pg.where}` : ''})` : '없음'} · 더 불러오기 ${mo ? `${mo.n}번 (늘어남 ${mo.grew}번)` : '안 함'}`);
   }
   let f = null;
   try { f = document.querySelector('textarea,[contenteditable="true"]') ? a.analyzeForm() : null; } catch (e) { f = null; }

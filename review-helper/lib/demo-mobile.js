@@ -12,6 +12,7 @@
 //   spapages  일곱 상품, 페이지 번호 · 주소는 그대로이고 화면만 다시 그린다
 //             start=3 처음부터 3페이지를 보여 준다 · latepager=1 페이지 번호는 화면을 내려야 그린다 (늦게 뜨는 페이지 번호)
 // 그 밖에: slow=1 목록을 1.8초 늦게 그린다 · flaky=m4 두 번째로 목록을 그릴 때만 그 상품이 빠진다 (다시 해 보기 시험)
+//   label=mix 실제 네이버페이 결제내역처럼 상품 하나 건너 버튼 글자가 '리뷰쓰고 최대+150원', 옆 버튼은 '다시 담기'
 // page 모드의 등록 완료 화면에는 '다른 상품도 리뷰를 남겨 주세요'(이어폰 리뷰쓰기)가 나온다 (목록이 아닌데 리뷰쓰기 버튼이 있는 화면)
 
 export const MOBILE_ITEMS = [
@@ -41,17 +42,24 @@ const page = (title, body, style = '') => `<!doctype html><html lang="ko"><head>
 .toast{position:fixed;left:50%;bottom:40px;transform:translateX(-50%);background:rgba(0,0,0,.8);color:#fff;padding:10px 16px;border-radius:8px;font-size:14px;z-index:20}
 ${style}</style></head><body>${body}</body></html>`;
 
-function listItem(it, state, mode, useMore) {
+const POINTS = ['+150원', '+1,000원', '+1,150원'];
+
+/** mix: 실제 네이버페이 결제내역처럼 상품 하나 건너 '리뷰쓰고 최대+150원'(글자가 안쪽 칸 둘로 나뉨), 옆 버튼은 '다시 담기' */
+function listItem(it, state, mode, useMore, mix) {
   const reviewed = it.reviewed || state.reviewed.has(it.id);
+  const idx = MOBILE_ITEMS.indexOf(it);
+  const label = mix && idx % 2 === 1
+    ? `<span class="act_text"><span class="act_main">리뷰쓰고 최대</span><em class="act_point">${POINTS[Math.floor(idx / 2) % POINTS.length]}</em></span>`
+    : '리뷰쓰기';
   let btn;
   if (reviewed) btn = '<button type="button" class="btn">리뷰보기</button>';
-  else if (mode === 'page') btn = `<a class="btn review" href="/m/naver/review/write?item=${it.id}&amp;mode=page">리뷰쓰기</a>`;
-  else btn = `<button type="button" class="btn review" data-item="${it.id}">리뷰쓰기</button>`;
+  else if (mode === 'page') btn = `<a class="btn review" href="/m/naver/review/write?item=${it.id}&amp;mode=page">${label}</a>`;
+  else btn = `<button type="button" class="btn review" data-item="${it.id}">${label}</button>`;
   const hidden = it.more && useMore;
   return `<li class="pay_item${hidden ? ' more' : ''}"${hidden ? ' hidden' : ''} data-id="${it.id}">
     <div class="pay_date">${esc(it.date)} 결제 · <span class="state">구매확정</span></div>
     <div class="goods"><img src="/img/${it.id}.svg" alt="" width="64" height="64"><div class="goods_info"><strong class="goods_name">${esc(it.name)}</strong><p class="goods_opt">${esc(it.option)}</p><p class="goods_price">${esc(it.price)}</p></div></div>
-    <div class="btns">${btn}<button type="button" class="btn">재구매</button></div></li>`;
+    <div class="btns">${btn}<button type="button" class="btn">${mix ? '다시 담기' : '재구매'}</button></div></li>`;
 }
 
 const LIST_SCRIPT = {
@@ -97,7 +105,8 @@ function listPart(state, mode, url) {
     if (state.flakyRenders === 2) items = items.filter((i) => i.id !== flaky); // 이번에만 목록에서 빠진다
   }
   const useMore = !list && mode === 'page';
-  const rows = items.map((it) => listItem(it, state, mode, useMore));
+  const mix = url.searchParams.get('label') === 'mix';
+  const rows = items.map((it) => listItem(it, state, mode, useMore, mix));
   if (list === 'pages') {
     const pages = Math.ceil(rows.length / PAGE_SIZE);
     const p = Math.min(pages, Math.max(1, Number(url.searchParams.get('p')) || 1));
@@ -151,7 +160,7 @@ function historyPage(state, mode, url) {
     <script>${LIST_SCRIPT[mode]}\n${part.script}</script>`,
   `.pay_list{list-style:none;margin:0;padding:8px}.pay_item{background:#fff;border-radius:12px;padding:14px;margin-bottom:8px}.pay_item[hidden]{display:none}.pay_date{font-size:13px;color:#888;margin-bottom:8px}.state{color:#03a94d;font-weight:700}
   .goods{display:flex;gap:12px}.goods img{border-radius:8px;flex:none}.goods_info{min-width:0}.goods_name{display:block;font-size:15px}.goods_opt,.goods_price{margin:3px 0 0;font-size:13px;color:#777}
-  .btns{display:flex;gap:6px;margin-top:12px}.btns .btn{flex:1;text-align:center}.more_btn{display:block;width:calc(100% - 16px);margin:0 8px 16px}
+  .btns{display:flex;gap:6px;margin-top:12px}.btns .btn{flex:1;text-align:center}.act_point{font-style:normal;margin-left:2px}.more_btn{display:block;width:calc(100% - 16px);margin:0 8px 16px}
   .pay_loading{padding:40px;text-align:center;color:#999}.sentinel{text-align:center;color:#999;font-size:13px;min-height:20px;margin:0 0 20px}
   .paging{display:flex;justify-content:center;gap:4px;padding:8px 0 24px}.paging a,.paging strong,.paging button{min-width:32px;padding:6px 8px;border-radius:6px;text-align:center;font:inherit;font-size:14px;color:#333;text-decoration:none;border:1px solid #ddd;background:#fff}
   .paging strong,.paging button[aria-current]{background:#03c75a;color:#fff;border-color:#03c75a}
