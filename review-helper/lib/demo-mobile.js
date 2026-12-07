@@ -5,6 +5,7 @@
 //   /m/naver/history?mode=modal  [리뷰쓰기] → 목록 위 창: 별점부터 고르면 별이 다시 그려지고 글칸이 나옴 → 등록하면 창이 닫히고 알림
 //   /m/naver/history?mode=frame  [리뷰쓰기] → 목록 위 창 안의 안쪽 창(iframe) 작성 화면, 별점은 라디오 버튼
 // 이어폰(m2)·맨투맨(m6)은 사이트가 묻는 필수 질문(착용감·사이즈)이 있다. 빠진 칸은 알림창 대신 화면 안 빨간 글로 알려 준다.
+// 적립 포인트: 이어폰 작성 화면에는 '텍스트 리뷰 50원' 안내가, 고구마를 올린 뒤 완료 화면에는 '50원이 적립될 예정이에요'가 나온다.
 // 목록 모양 (list=)
 //   없음      위 네 상품. page 모드에서는 텀블러가 [더보기] 뒤에 숨어 있다
 //   scroll    일곱 상품, 끝까지 내리면 더 나온다 (처음 4개)
@@ -18,7 +19,7 @@
 
 export const MOBILE_ITEMS = [
   { id: 'm1', name: '[무료배송] 국내산 햇 꿀고구마 3kg 한입 사이즈', option: '중량: 3kg / 1개', price: '15,900원', date: '11.28.', color: '#c9773f', glyph: '고' },
-  { id: 'm2', name: '무선 블루투스 이어폰 노이즈캔슬링 화이트', option: '색상: 화이트 / 1개', price: '39,800원', date: '11.25.', color: '#7f97a8', glyph: '이', question: { q: '착용감은 어떤가요?', opts: ['편해요', '보통이에요', '불편해요'] } },
+  { id: 'm2', name: '무선 블루투스 이어폰 노이즈캔슬링 화이트', option: '색상: 화이트 / 1개', price: '39,800원', date: '11.25.', color: '#7f97a8', glyph: '이', question: { q: '착용감은 어떤가요?', opts: ['편해요', '보통이에요', '불편해요'] }, guide: '포토/동영상 리뷰 150원 · 텍스트 리뷰 50원 적립' },
   { id: 'm3', name: '극세사 겨울 차렵이불 퀸', option: '사이즈: 퀸 / 그레이', price: '45,000원', date: '11.10.', color: '#9a8cb6', glyph: '불', reviewed: true },
   { id: 'm4', name: '스테인리스 텀블러 600ml 보온보냉', option: '색상: 블랙 / 1개', price: '12,800원', date: '10.30.', color: '#4f5d63', glyph: '텀', more: true },
   // 아래 셋은 목록이 긴 화면(list=scroll·pages·spapages)에만 나온다
@@ -232,6 +233,7 @@ function writePage(item, mode, form = '') {
     <div class="prod"><img src="/img/${item.id}.svg" width="52" height="52" alt=""><div><b>${esc(item.name)}</b><p>${esc(item.option)}</p></div></div>
     <section class="star_box"><p class="ask">상품은 만족하셨나요?</p><div class="stars">${stars}</div><p class="star_txt">별점을 선택해 주세요</p><p class="err" id="serr" hidden></p></section>
     ${question}
+    ${item.guide ? `<p class="pt_guide">${esc(item.guide)}</p>` : ''}
     <section><textarea id="content" placeholder="다른 구매자에게 도움이 되도록 솔직한 리뷰를 남겨 주세요."></textarea><p class="guide">최소 10자 이상 작성해 주세요.</p><p class="err" id="terr" hidden></p></section>
     <button type="button" class="submit"${scale ? ' disabled' : ''}>등록</button>
   </main>
@@ -268,7 +270,10 @@ function donePage(state, mode) {
   const m2 = MOBILE_ITEMS.find((i) => i.id === 'm2');
   const reco = state.reviewed.has(m2.id) ? '' : `<section class="reco"><h3>다른 상품도 리뷰를 남겨 주세요</h3>
     <div class="reco_item"><img src="/img/${m2.id}.svg" width="44" height="44" alt=""><span class="reco_name">${esc(m2.name)}</span><a class="btn review" href="/m/naver/review/write?item=${m2.id}&amp;mode=page">리뷰쓰기</a></div></section>`;
-  return page('리뷰 등록 완료 (체험용)', `<div class="top">리뷰 쓰기</div><main style="padding:40px 16px;text-align:center"><h2>리뷰가 등록되었습니다.</h2><p>소중한 리뷰 감사합니다.</p><a class="btn" href="/m/naver/history?mode=${esc(mode)}">결제내역으로</a></main>${reco}`,
+  // 고구마(m1)를 올린 뒤에는 받을 적립금도 알려 준다 (등록 뒤 알림에서 적립 포인트 읽기 시험)
+  const last = state.received[state.received.length - 1];
+  const earned = last && last.item === 'm1' ? '<p class="earned">50원이 적립될 예정이에요.</p>' : '';
+  return page('리뷰 등록 완료 (체험용)', `<div class="top">리뷰 쓰기</div><main style="padding:40px 16px;text-align:center"><h2>리뷰가 등록되었습니다.</h2><p>소중한 리뷰 감사합니다.</p>${earned}<a class="btn" href="/m/naver/history?mode=${esc(mode)}">결제내역으로</a></main>${reco}`,
   '.reco{background:#fff;margin:0 12px;padding:14px;border-radius:12px}.reco h3{font-size:15px;margin:0 0 10px}.reco_item{display:flex;align-items:center;gap:10px}.reco_item img{border-radius:8px}.reco_name{flex:1;font-size:14px}');
 }
 

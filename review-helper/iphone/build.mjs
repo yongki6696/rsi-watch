@@ -1,5 +1,5 @@
 // 아이폰 사파리용 사용자 스크립트(naver-review.user.js) 만들기.
-// lib/pure.js · lib/answers.js · lib/draft.js · lib/agent.js · iphone/main.js 를 import/export 없이 한 파일로 묶는다.
+// lib/pure.js · lib/answers.js · lib/points.js · lib/draft.js · lib/agent.js · iphone/main.js 를 import/export 없이 한 파일로 묶는다.
 //   만들기: npm run build:iphone   (또는 node iphone/build.mjs)
 //   최신인지 확인만: node iphone/build.mjs --check
 import fs from 'node:fs';
@@ -12,7 +12,7 @@ export const OUT_PATH = path.join(HERE, 'naver-review.user.js');
 // 사파리에서 이 주소를 열면 Userscripts 앱이 설치 화면을 띄우고, 같은 주소로 새 버전도 확인한다.
 export const INSTALL_URL = 'https://raw.githubusercontent.com/yongki6696/rsi-watch/claude/loving-archimedes-5z10qm/review-helper/iphone/naver-review.user.js';
 
-const PARTS = ['lib/pure.js', 'lib/answers.js', 'lib/draft.js', 'lib/agent.js', 'iphone/main.js'];
+const PARTS = ['lib/pure.js', 'lib/answers.js', 'lib/points.js', 'lib/draft.js', 'lib/agent.js', 'iphone/main.js'];
 
 /** 모듈 문법 빼기: import 줄은 지우고, export는 떼어 낸다. 남으면 멈춘다 (묶은 파일이 사파리에서 안 돌기 때문). */
 function stripModule(src, name) {

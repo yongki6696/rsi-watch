@@ -146,6 +146,8 @@ test('같은 탭 작성 화면: [더보기] 뒤 상품까지 저절로 모으고
   await go.click();
 
   assert.match(await summary(page), /2개 중 2개/);
+  // 고구마는 등록 완료 화면의 '50원이 적립될 예정', 텀블러는 금액도 적립 표시도 없어서 어림하지 않고 뺀다
+  assert.match(await textOf(ui(page, '.sheet [data-points]')), /^텍스트 리뷰 적립 포인트: 총 50원\n리뷰 1개 합계 · 리뷰쓰기 버튼에 적립 금액\(\+N원\)이 없던 1개는 뺐어요/);
   await shot(page, 'summary');
   assert.deepEqual(env.received(), [['m1', 5, 'page'], ['m4', 4, 'page']], '고른 상품만, 고른 별점으로');
   for (const r of env.demo.state.received) assert.ok(r.content.trim().length >= 10, r.content);
@@ -353,6 +355,16 @@ test('실제 결제내역처럼 버튼 글자가 "리뷰쓰고 최대+150원"·"
   const [r1, r2, r4] = env.demo.state.received.map((r) => r.content);
   assert.match(r4, /^(구매하고 )?한 달/, `한달리뷰는 한 달 써 본 글로 쓴다 (${r4})`);
   assert.ok(!/한 달/.test(r1) && !/한 달/.test(r2), `처음 리뷰에는 한 달 이야기를 쓰지 않는다 (${r1} / ${r2})`);
+  // 텍스트 리뷰 적립 포인트: 고구마는 등록 완료 화면의 '50원이 적립될 예정', 이어폰은 작성 화면 안내 '텍스트 리뷰 50원',
+  // 텀블러는 금액이 안 보여서 버튼에 적립 표시(+300원)가 있던 것만 보고 기본 50원으로 어림한다
+  assert.deepEqual(env.queue().items.map((i) => [i.gotPts || 0, i.textPts || 0, i.maxPts || 0]), [[50, 0, 0], [0, 50, 150], [0, 0, 300]]);
+  assert.match(await textOf(ui(page, '.sheet [data-points] b')), /^텍스트 리뷰 적립 포인트: 총 약 150원$/);
+  assert.match(await textOf(ui(page, '.sheet [data-points] .muted')), /^리뷰 3개 합계 · 화면에 금액이 안 보인 1개는 네이버 기본 50원으로 셌어요/);
+  const st = async (name) => textOf(ui(page, `.sheet .row:has-text("${name}") .st`));
+  assert.match(await st('고구마'), /완료.* · \+50원$/);
+  assert.match(await st('이어폰'), /완료.* · \+50원$/);
+  assert.match(await st('텀블러'), /완료.* · 약 \+50원$/);
+  assert.ok(!/약/.test(await st('고구마')) && !/약/.test(await st('이어폰')), '화면에서 읽은 금액에는 "약"을 안 붙인다');
   assert.deepEqual(env.errors, []);
 });
 

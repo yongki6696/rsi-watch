@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         네이버 리뷰 도우미
 // @namespace    https://github.com/yongki6696/rsi-watch
-// @version      1.3.3
+// @version      1.3.4
 // @description  네이버페이 결제내역에서 상품마다 별점만 고르면, 별점에 맞는 글을 써서 리뷰를 차례로 올려요.
 // @match        *://*.naver.com/*
 // @exclude      *://nid.naver.com/*
@@ -152,6 +152,97 @@ function subjectGrams(question) {
   for (let i = 0; i + 2 <= s.length; i++) out.push(s.slice(i, i + 2));
   return out;
 }
+
+// ---------------------------------------------------------------- lib/points.js
+// 리뷰 적립 포인트 세기. 아이폰 스크립트에도 그대로 묶인다: import 없이 이 파일만으로 동작해야 한다.
+//   작성 화면 안내: '텍스트 리뷰 50원 · 포토/동영상 리뷰 150원' → 글만 쓴 리뷰가 받는 금액 (50원)
+//   등록 뒤 알림:   '50원이 적립될 예정이에요' → 네이버가 준다고 알려 준 금액
+//   목록 버튼:      '리뷰쓰고 최대+150원' → 사진까지 올렸을 때의 최대 금액 (lib/agent.js가 읽어 maxPts로 넘긴다)
+// 화면에서 금액을 못 읽으면, 목록 버튼에 적립 표시가 있던 상품만 네이버 기본 텍스트 리뷰 금액(50원)으로 어림한다
+// (버튼의 최대 금액보다 많게 세지는 않는다). 적립 표시도 없던 상품은 세지 않는다.
+
+/** 네이버페이 기본 텍스트 리뷰 적립금 (포토·동영상 리뷰는 150원) */
+const BASE_TEXT_POINTS = 50;
+
+const PT_AMOUNT = '([\\d,]{1,7})\\s*(?:원|P|포인트)';
+const ptSpaces = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ');
+const ptNumber = (s) => {
+  const n = Number(String(s).replace(/,/g, ''));
+  return Number.isFinite(n) && n > 0 && n < 100000 ? n : 0;
+};
+const PT_PHOTO = /(포토|사진|동영상|영상|이미지)/;
+
+/**
+ * 작성 화면 안내에서 텍스트(글) 리뷰 적립금. 못 찾으면 0.
+ * 예) '텍스트 리뷰 50원', '텍스트 리뷰 작성 시 50P', '일반 리뷰(+50원)', '텍스트 50원 / 포토 150원'
+ * @param {boolean} month 한달사용 리뷰면 '한달사용 텍스트 리뷰 …' 금액을 먼저 쓴다
+ */
+function textPointsFromGuide(text, month = false) {
+  const t = ptSpaces(text);
+  const re = new RegExp('(?:텍스트\\s*(?:리뷰|후기)?|일반\\s*(?:리뷰|후기))([^\\d]{0,16}?)' + PT_AMOUNT, 'g');
+  let monthHit = 0;
+  let plainHit = 0;
+  for (const m of t.matchAll(re)) {
+    if (PT_PHOTO.test(m[1])) continue; // '텍스트 리뷰는 … 포토 리뷰 150원'처럼 다른 리뷰의 금액
+    const n = ptNumber(m[2]);
+    if (!n) continue;
+    const isMonth = /한\s*달/.test(t.slice(Math.max(0, m.index - 8), m.index));
+    if (isMonth && !monthHit) monthHit = n;
+    if (!isMonth && !plainHit) plainHit = n;
+  }
+  return month ? monthHit || plainHit : plainHit;
+}
+
+/**
+ * 등록 뒤 알림에서 받는 적립금. 못 찾으면 0.
+ * 예) '50원이 적립될 예정이에요', '포인트 50원 지급', '적립 예정 금액: 50원'
+ * '포토 리뷰로 바꾸면 최대 150원'처럼 권하는 말은 세지 않는다. before를 주면 그때도 있던 글은 뺀다 (등록 전부터 있던 안내).
+ */
+function earnedPointsFromText(text, before = '') {
+  const t = ptSpaces(text);
+  const old = ptSpaces(before);
+  const res = [
+    new RegExp(PT_AMOUNT + '\\s*(?:이|가|을|를|은|는)?\\s*(?:적립|지급|받|드려|드립|쌓)', 'g'),
+    new RegExp('(?:적립|지급)\\s*(?:예정)?\\s*(?:금액|포인트|액)?\\s*[:：]?\\s*' + PT_AMOUNT, 'g'),
+  ];
+  for (const re of res) {
+    for (const m of t.matchAll(re)) {
+      if (old && old.includes(m[0])) continue;
+      const lead = t.slice(Math.max(0, m.index - 14), m.index);
+      if (/최대\s*\+?\s*$|더\s*$/.test(lead) || PT_PHOTO.test(lead)) continue;
+      const n = ptNumber(m[1]);
+      if (n) return n;
+    }
+  }
+  return 0;
+}
+
+/**
+ * 상품 하나의 적립금. how: 'site' 등록 알림 · 'guide' 작성 화면 안내 · 'guess' 기본 금액으로 어림 · 'none' 모름
+ * @param {{gotPts?:number, textPts?:number, maxPts?:number}} it
+ */
+function itemPoints(it) {
+  if (it && it.gotPts > 0) return { amount: it.gotPts, how: 'site' };
+  if (it && it.textPts > 0) return { amount: it.textPts, how: 'guide' };
+  if (it && it.maxPts > 0) return { amount: Math.min(BASE_TEXT_POINTS, it.maxPts), how: 'guess' };
+  return { amount: 0, how: 'none' };
+}
+
+/** 올린 리뷰들의 적립금 합계: total 원, read 화면에서 읽은 개수, guessed 어림한 개수, unknown 모르는 개수 */
+function pointsSummary(items) {
+  const out = { total: 0, read: 0, guessed: 0, unknown: 0 };
+  for (const it of items || []) {
+    const p = itemPoints(it);
+    if (p.how === 'none') { out.unknown++; continue; }
+    out.total += p.amount;
+    if (p.how === 'guess') out.guessed++;
+    else out.read++;
+  }
+  return out;
+}
+
+/** 1150 → '1,150원' */
+const won = (n) => `${String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}원`;
 
 // ---------------------------------------------------------------- lib/draft.js
 // 사용자가 고른 별점·태그·메모로 리뷰 문장을 만든다 (인터넷 연결 없이 동작).
@@ -304,7 +395,7 @@ function tagLabels(ids, group) {
 //   pageOutcome()   등록 뒤 성공/실패 신호 읽기
 //   outline()       원인 찾기용: '리뷰'·별점·글칸 근처 요소를 짧게 요약
 function installAgent() {
-  const VERSION = 15;
+  const VERSION = 16;
   if (window.__rh && window.__rh.version === VERSION) return VERSION;
 
   const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -524,7 +615,10 @@ function installAgent() {
     // '리뷰쓰고 최대+150원'도 '리뷰쓰기'로 (적립금 글자가 바뀌어도 같은 상품으로 알아보게)
     const km = btnText.match(/(한\s*달\s*(사용\s*)?|재구매\s*|포토\s*|동영상\s*)?(리뷰|후기|상품평|구매평)\s*(쓰기|쓰고|쓰러|작성(\s*하기)?|남기기|남기고|등록(\s*하기)?)/);
     const kind = km ? norm(km[0]).replace(/(쓰고|쓰러)$/, '쓰기').replace(/남기고$/, '남기기') : btnText.slice(0, 20);
-    return { name: best, option, date: dm ? norm(dm[0]) : '', orderNo, image, href, kind };
+    // 버튼의 적립금 표시 ('최대+150원'): 사진까지 올렸을 때의 최대 금액 (적립 포인트를 셀 때 쓴다, lib/points.js)
+    const pm = btnText.match(/(?:최대\s*\+?|\+)\s*([\d,]{1,7})\s*(?:원|P|포인트)/);
+    const maxPts = pm ? Number(pm[1].replace(/,/g, '')) || 0 : 0;
+    return { name: best, option, date: dm ? norm(dm[0]) : '', orderNo, image, href, kind, maxPts };
   }
 
   function scanTargets() {
@@ -1325,10 +1419,10 @@ function installAgent() {
 }
 
 // ---------------------------------------------------------------- iphone/main.js
-/* global GM, norm, buildDraft, RATING_LABELS, installAgent, chooseAnswer */
+/* global GM, norm, buildDraft, RATING_LABELS, installAgent, chooseAnswer, textPointsFromGuide, earnedPointsFromText, itemPoints, pointsSummary, won, BASE_TEXT_POINTS */
 // 아이폰 사파리(Userscripts 앱)에서 네이버 화면 위에 도는 리뷰 도우미.
-// build.mjs가 이 파일을 lib/pure.js·lib/answers.js·lib/draft.js·lib/agent.js와 하나로 묶어 naver-review.user.js를 만든다.
-// (그래서 여기서는 norm, buildDraft, RATING_LABELS, installAgent, chooseAnswer를 그냥 쓴다)
+// build.mjs가 이 파일을 lib/pure.js·lib/answers.js·lib/points.js·lib/draft.js·lib/agent.js와 하나로 묶어 naver-review.user.js를 만든다.
+// (그래서 여기서는 norm, buildDraft, RATING_LABELS, installAgent, chooseAnswer, 적립 포인트 함수들을 그냥 쓴다)
 //
 // 하는 일
 //  - 리뷰쓰기 버튼이 있는 화면(네이버페이 결제내역 등): 아래에 [★ 리뷰 쓸 상품 N개]를 띄운다.
@@ -1345,7 +1439,7 @@ function installAgent() {
 //    좋고 나쁨을 알 수 없는 질문은 사용자가 직접 고른다. 설정에서 끌 수 있다.
 //  - 별점이 제대로 눌렸는지 확인할 수 없으면 등록하지 않고 사용자에게 확인을 맡긴다.
 
-const RH_VERSION = "1.3.3";
+const RH_VERSION = "1.3.4";
 const IS_TOP = window.top === window;
 const KEYS = { queue: 'rh.queue', history: 'rh.history', settings: 'rh.settings', collect: 'rh.collect' };
 const OPEN_WAIT = 12000; // 리뷰쓰기를 누른 뒤 작성 화면을 기다리는 시간 (넘으면 직접 눌러 달라고 한다: 새 창이 막혔을 때)
@@ -1636,8 +1730,8 @@ function detectForm(expecting) {
     }
   }
   // 별점을 먼저 고르면 글칸이 나오는 화면: 방금 리뷰쓰기를 눌렀거나(그 뒤에 새로 뜬 별점만), 목록이 아닌 리뷰 작성 화면일 때만 본다.
-  const pageText = () => document.title + ' ' + String(document.body ? document.body.innerText : '').slice(0, 3000);
-  if (expecting || (!scanList().targets.length && /만족하셨나요|별점을\s*(선택|눌러|매겨)|평가해\s*주세요|어떠셨나요/.test(pageText()))) {
+  const headText = () => document.title + ' ' + pageText().slice(0, 3000);
+  if (expecting || (!scanList().targets.length && /만족하셨나요|별점을\s*(선택|눌러|매겨)|평가해\s*주세요|어떠셨나요/.test(headText()))) {
     let r = null;
     try { r = a.starsOnly(); } catch (e) { r = null; }
     if (r && r.ok) {
@@ -1771,6 +1865,11 @@ async function runForm(rating, task, form) {
   UI.bar({ title, msg: '별점을 누르는 중…' });
   try {
     let info = form.info;
+    if (task) {
+      // 작성 화면의 적립 안내('텍스트 리뷰 50원')를 기억해 둔다: 끝난 뒤 요약에 적립 포인트 합계를 보여 줄 때 쓴다
+      const guide = textPointsFromGuide(pageText(), isMonthReview(task));
+      if (guide && guide !== task.textPts) await updateTask(task, { textPts: guide });
+    }
     let star = await pressStars(rating);
     if (form.starsFirst) {
       UI.bar({ title, msg: '글 쓰는 칸을 기다리는 중…' });
@@ -1905,6 +2004,7 @@ function startPassiveWatch(task, rating, title) {
   stopWatch();
   const a = agent();
   const base = a.outcomeSnapshot();
+  const baseText = pageText();
   let hadForm = false;
   try { hadForm = !a.pageOutcome(base).formGone; } catch (e) { hadForm = false; }
   const w = { stopped: false };
@@ -1925,7 +2025,7 @@ function startPassiveWatch(task, rating, title) {
         const sure = o.newSuccess.length > 0;
         w.stopped = true;
         state.waiting = false;
-        await finishTask(task, 'done', { rating, unsure: !sure, note: sure ? '' : '직접 마무리' });
+        await finishTask(task, 'done', { rating, unsure: !sure, note: sure ? '' : '직접 마무리', gotPts: earnedPointsFromText(pageText(), baseText) });
         UI.bar({ title, msg: sure ? '등록됐어요 ✓' : '작성 창이 닫혔어요.', ok: sure });
         afterSuccess(task);
       }
@@ -1963,6 +2063,7 @@ async function submit(task, rating, title) {
   try {
     const a = agent();
     let baseline = a.outcomeSnapshot();
+    let baseText = pageText(); // 등록 전부터 있던 적립 안내는 '받은 금액'으로 치지 않게
     if (task) await updateTask(task, { status: 'sent', at: now() });
     UI.bar({ title, msg: '등록하는 중… (네이버가 등록할지 물으면 [확인]을 눌러 주세요)' });
     let btn = document.querySelector('[data-rh="submit"]');
@@ -1979,7 +2080,7 @@ async function submit(task, rating, title) {
       const closed = !formStillThere(o);
       if (o.newSuccess.length || (closed && goneAt && now() - goneAt > 1500)) {
         const sure = o.newSuccess.length > 0;
-        await finishTask(task, 'done', { rating, unsure: !sure, note: sure ? '' : '등록된 것 같아요' });
+        await finishTask(task, 'done', { rating, unsure: !sure, note: sure ? '' : '등록된 것 같아요', gotPts: earnedPointsFromText(pageText(), baseText) });
         UI.bar({ title, msg: '등록됐어요 ✓', ok: true });
         afterSuccess(task);
         return;
@@ -1994,6 +2095,7 @@ async function submit(task, rating, title) {
           btn = document.querySelector('[data-rh="submit"]');
           if (picked.length && btn) {
             baseline = a.outcomeSnapshot();
+            baseText = pageText();
             UI.bar({ title, msg: `${pickedNote(picked).trim()} 다시 등록하는 중…` });
             press(btn, 0);
             end = now() + SENT_WAIT;
@@ -2163,9 +2265,13 @@ async function updateTask(task, patch) {
   await saveQueue(q);
 }
 
-async function finishTask(task, status, { rating, note = '', unsure = false } = {}) {
-  if (status === 'done') await addHistory({ name: task ? task.name : short(document.title, 40), rating: task ? task.rating : rating, unsure });
-  if (task) await updateTask(task, { status, note, unsure, at: now() });
+/** 화면 글자 (적립 포인트 안내·알림을 읽을 때) */
+const pageText = () => String((document.body && document.body.innerText) || '').slice(0, 40000);
+
+/** @param {number} gotPts 등록 뒤 알림에서 읽은 적립금 (lib/points.js) */
+async function finishTask(task, status, { rating, note = '', unsure = false, gotPts = 0 } = {}) {
+  if (status === 'done') await addHistory({ name: task ? task.name : short(document.title, 40), rating: task ? task.rating : rating, unsure, pts: gotPts || (task && task.textPts) || 0 });
+  if (task) await updateTask(task, Object.assign({ status, note, unsure, at: now() }, gotPts > 0 ? { gotPts } : {}));
 }
 
 /** 못 올린 것으로 친다. retry: 끝에 한 번 더 해 볼 만한 이유 (목록에서 못 찾음 등) */
@@ -2257,13 +2363,18 @@ async function driveQueue(q, scan) {
     // 넘어간 화면에 '등록되었습니다' 같은 글이 있으면 완료, 없으면 등록된 것으로 보고 목록에서 한 번 더 확인한다.
     // (목록 화면의 글은 믿지 않는다: 이미 쓴 상품의 '작성 완료' 표시일 수 있다)
     let sure = false;
-    if (!atList(q)) { try { sure = agent().outcomeSnapshot().success.length > 0; } catch (e) { sure = false; } }
+    let got = 0;
+    if (!atList(q)) {
+      try { sure = agent().outcomeSnapshot().success.length > 0; } catch (e) { sure = false; }
+      got = earnedPointsFromText(pageText()); // 등록 완료 화면의 '50원이 적립될 예정이에요'
+    }
     if (!sure && t - (cur.at || 0) < 2500) return UI.progress(q);
     cur.status = 'done';
     cur.unsure = !sure;
     cur.note = sure ? '' : '등록된 것 같아요';
+    if (got > 0) cur.gotPts = got;
     await saveQueue(q);
-    await addHistory({ name: cur.name, rating: cur.rating, unsure: !sure });
+    await addHistory({ name: cur.name, rating: cur.rating, unsure: !sure, pts: got || cur.textPts || 0 });
   }
   if (!atList(q)) {
     // 등록 완료 화면 등: 목록으로 돌아가서 다음 상품을 찾는다
@@ -2340,7 +2451,7 @@ function startQueue(targets) {
   const items = targets
     .filter((t) => state.picks.get(t.key) > 0)
     .map((t) => ({
-      key: t.key, pk: t.pk || t.key, name: t.name || '', kind: t.kind || '', image: t.image || '',
+      key: t.key, pk: t.pk || t.key, name: t.name || '', kind: t.kind || '', image: t.image || '', maxPts: t.maxPts || 0,
       pageUrl: t.pageUrl || '', pageNo: t.pageNo || 0,
       rating: state.picks.get(t.key), status: 'todo', note: '', at: 0,
     }));
@@ -2402,7 +2513,7 @@ function addFound(job, scan, pageNo) {
     if (job.items.length >= COLLECT_MAX_ITEMS) break;
     let key = t.key;
     for (let n = 2; job.items.some((x) => x.key === key); n++) key = `${t.key}@${n}`; // 다른 페이지의 같은 key와 겹치지 않게
-    job.items.push({ key, pk: t.key, name: t.name, option: t.option, date: t.date, kind: t.kind, image: t.image, pageUrl: url, pageNo });
+    job.items.push({ key, pk: t.key, name: t.name, option: t.option, date: t.date, kind: t.kind, image: t.image, maxPts: t.maxPts || 0, pageUrl: url, pageNo });
     added++;
   }
   // 3페이지에서 눌러 1페이지부터 모으면 3페이지 상품이 먼저 들어 있다. 목록도 올리는 차례도 페이지 순서로 (같은 페이지 안은 그대로)
@@ -2605,6 +2716,9 @@ function diagText() {
   if (q) {
     const cnt = (st) => q.items.filter((it) => it.status === st).length;
     lines.push(`진행: ${q.active ? '하는 중' : '끝남'}${q.retrying ? '(다시 시도)' : ''} · ${q.items.length}개 중 완료 ${cnt('done')}, 실패 ${cnt('fail')}, 남음 ${cnt('todo')} · 지금 ${q.cur + 1}번째 ${q.items[q.cur] ? q.items[q.cur].status : ''}`);
+    const ps = pointsSummary(q.items.filter((it) => it.status === 'done'));
+    const ptsOf = q.items.filter((it) => it.status === 'done').slice(0, 6).map((it) => `${it.gotPts || 0}/${it.textPts || 0}/${it.maxPts || 0}`).join(' ');
+    lines.push(`적립: ${won(ps.total)} (읽음 ${ps.read}, 어림 ${ps.guessed}, 모름 ${ps.unknown}) · 알림/안내/버튼 ${ptsOf || '-'}`);
     for (const it of q.items.filter((x) => x.status === 'fail').slice(0, 6)) lines.push(`  못 올림: ${short(it.name, 14)} — ${it.note}${it.firstNote && it.firstNote !== it.note ? ` (처음: ${it.firstNote})` : ''}`);
   }
   try { lines.push('--- 화면 요약 ---', ...a.outline()); } catch (e) { /* 무시 */ }
@@ -2650,6 +2764,7 @@ button{font:inherit;cursor:pointer;border:0}
 .sheet h2{font-size:18px;margin:2px 0 4px}
 .sheet .muted{color:#6b7280;font-size:13px}
 .sheet .finding{color:#2f6feb;font-size:13px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sheet .points{background:#f0faf3;border-radius:10px;padding:10px 12px;margin:10px 0 4px}.sheet .points b{display:block;font-size:15px;color:#1a7f37;margin-bottom:2px}
 .linkish{background:none;color:#2f6feb;font-size:13px;padding:2px 0;text-decoration:underline}
 .row{display:flex;gap:10px;padding:10px 0;border-bottom:1px solid #eef0f3;align-items:flex-start}
 .row img,.row .ph{width:56px;height:56px;border-radius:8px;object-fit:cover;flex:none;background:#e5e7eb}
@@ -2867,10 +2982,32 @@ const UI = (() => {
 
   const STATUS = { todo: '기다리는 중', open: '여는 중', fill: '쓰는 중', sent: '등록 확인 중', done: '완료', fail: '못 올림', skip: '건너뜀' };
   function queueRows(q) {
-    return q.items.map((it) => h('div', { class: 'row' }, thumb(it), h('div', { class: 'info' },
-      h('div', { class: 'nm' }, it.name || '(이름 없음)'),
-      h('div', { class: 'meta' }, `별점 ${'★'.repeat(it.rating)} ${RATING_LABELS[it.rating] || ''}`),
-      h('div', { class: `st ${it.status}` }, STATUS[it.status] || it.status, it.note ? ` · ${it.note}` : ''))));
+    return q.items.map((it) => {
+      // 올린 상품은 적립 포인트도 (화면에서 못 읽어 기본 금액으로 센 것은 '약')
+      const p = it.status === 'done' ? itemPoints(it) : null;
+      const pts = p && p.how !== 'none' ? ` · ${p.how === 'guess' ? '약 ' : ''}+${won(p.amount)}` : '';
+      return h('div', { class: 'row' }, thumb(it), h('div', { class: 'info' },
+        h('div', { class: 'nm' }, it.name || '(이름 없음)'),
+        h('div', { class: 'meta' }, `별점 ${'★'.repeat(it.rating)} ${RATING_LABELS[it.rating] || ''}`),
+        h('div', { class: `st ${it.status}` }, STATUS[it.status] || it.status, it.note ? ` · ${it.note}` : '', pts)));
+    });
+  }
+
+  /** 요약 창 맨 위의 적립 포인트 합계 (텍스트 리뷰) */
+  function pointsBox(q) {
+    const done = q.items.filter((it) => it.status === 'done');
+    if (!done.length) return null;
+    const ps = pointsSummary(done);
+    if (!ps.read && !ps.guessed) {
+      return h('div', { class: 'points', 'data-points': '0' }, h('b', {}, '텍스트 리뷰 적립 포인트: 금액을 못 읽었어요'),
+        h('div', { class: 'muted' }, '작성 화면에 적립 금액이 안 보였어요. 네이버페이 → 포인트 내역에서 확인해 주세요.'));
+    }
+    const notes = [`리뷰 ${ps.read + ps.guessed}개 합계`];
+    if (ps.guessed) notes.push(`화면에 금액이 안 보인 ${ps.guessed}개는 네이버 기본 ${won(BASE_TEXT_POINTS)}으로 셌어요`);
+    if (ps.unknown) notes.push(`리뷰쓰기 버튼에 적립 금액(+N원)이 없던 ${ps.unknown}개는 뺐어요`);
+    return h('div', { class: 'points', 'data-points': String(ps.total) },
+      h('b', {}, `텍스트 리뷰 적립 포인트: 총 ${ps.guessed ? '약 ' : ''}${won(ps.total)}`),
+      h('div', { class: 'muted' }, `${notes.join(' · ')}. 실제 적립은 네이버페이 → 포인트 내역에서 볼 수 있어요.`));
   }
 
   function progress(q) {
@@ -2922,6 +3059,7 @@ const UI = (() => {
     openSheet([
       h('h2', { 'data-summary': '1' }, `다 끝났어요: ${q.items.length}개 중 ${ok}개 올렸어요`),
       h('div', { class: 'muted' }, ok < q.items.length ? '못 올린 상품은 아래에 이유가 있어요. [다시 하기]를 누르거나, 리뷰쓰기를 직접 눌러 열면 위에 별점 막대가 나와요.' : '네이버에서 리뷰가 보이는지 한 번 확인해 보세요.'),
+      pointsBox(q),
       ...queueRows(q),
       h('div', { class: 'foot' }, h('div', { class: 'acts' },
         failed ? h('button', { 'data-act': 'retry', onclick: () => restartFailed(q.id) }, `못 올린 ${failed}개 다시 하기`) : null,

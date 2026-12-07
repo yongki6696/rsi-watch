@@ -12,7 +12,7 @@
 //   pageOutcome()   등록 뒤 성공/실패 신호 읽기
 //   outline()       원인 찾기용: '리뷰'·별점·글칸 근처 요소를 짧게 요약
 export function installAgent() {
-  const VERSION = 15;
+  const VERSION = 16;
   if (window.__rh && window.__rh.version === VERSION) return VERSION;
 
   const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -232,7 +232,10 @@ export function installAgent() {
     // '리뷰쓰고 최대+150원'도 '리뷰쓰기'로 (적립금 글자가 바뀌어도 같은 상품으로 알아보게)
     const km = btnText.match(/(한\s*달\s*(사용\s*)?|재구매\s*|포토\s*|동영상\s*)?(리뷰|후기|상품평|구매평)\s*(쓰기|쓰고|쓰러|작성(\s*하기)?|남기기|남기고|등록(\s*하기)?)/);
     const kind = km ? norm(km[0]).replace(/(쓰고|쓰러)$/, '쓰기').replace(/남기고$/, '남기기') : btnText.slice(0, 20);
-    return { name: best, option, date: dm ? norm(dm[0]) : '', orderNo, image, href, kind };
+    // 버튼의 적립금 표시 ('최대+150원'): 사진까지 올렸을 때의 최대 금액 (적립 포인트를 셀 때 쓴다, lib/points.js)
+    const pm = btnText.match(/(?:최대\s*\+?|\+)\s*([\d,]{1,7})\s*(?:원|P|포인트)/);
+    const maxPts = pm ? Number(pm[1].replace(/,/g, '')) || 0 : 0;
+    return { name: best, option, date: dm ? norm(dm[0]) : '', orderNo, image, href, kind, maxPts };
   }
 
   function scanTargets() {
