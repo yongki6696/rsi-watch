@@ -467,6 +467,71 @@ test('페이지 번호가 늦게 뜨는 목록: 번호가 뜨기 전에 눌러�
   assert.deepEqual(env.errors, []);
 });
 
+/** 결제내역 첫 화면에 리뷰쓰기 버튼이 없을 때: [★ 리뷰 쓸 상품 찾기] → 페이지를 넘겨 가며 다 찾을 때까지 기다림 */
+async function findAll(page, ms = 150000) {
+  const find = ui(page, '[data-act="find"]');
+  await find.waitFor({ timeout: 15000 });
+  assert.match(await find.innerText(), /리뷰 쓸 상품 찾기/);
+  assert.equal(await ui(page, '[data-act="list"]').count(), 0, '이 화면에는 리뷰쓰기 버튼이 없다');
+  await find.click();
+  await ui(page, '.sheet').waitFor();
+  await collected(page, ms);
+}
+
+test('앞쪽 페이지는 다 써서 리뷰쓰기 버튼이 없어도 [리뷰 쓸 상품 찾기]로 페이지를 넘겨 가며 찾고(번호는 다섯 개씩, 글자 없는 화살표, 지금 페이지는 굵기로만), 어디까지 찾았는지 알려 준다', { ...T, timeout: 300000 }, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&list=realpages&pre=m1,m2`);
+  await findAll(page);
+  assert.equal(await textOf(ui(page, '[data-head]')), '리뷰 쓸 상품 4개');
+  const names = await ui(page, '.row .nm').allInnerTexts();
+  assert.deepEqual(names.map((n) => n.slice(0, 12)), MOBILE_ORDER.slice(2), '4~7페이지 상품을 페이지 순서로');
+  assert.match(await textOf(ui(page, '.row:has-text("원두커피") .meta')), /7페이지/, '화살표로 넘어간 6·7페이지도 몇 페이지인지 안다');
+  assert.equal(await textOf(ui(page, '[data-coverage]')), '1~7페이지를 다 찾아봤어요.');
+  assert.equal(await page.locator('#plist .pay_item').getAttribute('data-id'), 'm1', '다 찾으면 1페이지로 돌아온다');
+  await shot(page, 'find');
+  await ui(page, '.row:has-text("텀블러") [data-star="5"]').click();
+  await ui(page, '.row:has-text("원두커피") [data-star="4"]').click();
+  await ui(page, '[data-act="go"]').click();
+  assert.match(await summary(page, 150000), /2개 중 2개/);
+  assert.deepEqual(env.received(), [['m4', 5, 'page'], ['m7', 4, 'page']], '번호와 화살표를 눌러 4·7페이지로 가서 올린다');
+  assert.ok(!env.queue().items.some((i) => i.retried), '페이지를 찾아가서 처음에 찾았다');
+  assert.deepEqual(env.errors, []);
+});
+
+test('지금 페이지가 화면에 전혀 표시되지 않는 목록도, 누른 번호로 페이지를 알아 끝까지 찾고 그 페이지로 가서 올린다', { ...T, timeout: 300000 }, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&list=realpages&pre=m1,m2&curstyle=none`);
+  await findAll(page);
+  assert.equal(await textOf(ui(page, '[data-head]')), '리뷰 쓸 상품 4개');
+  assert.match(await textOf(ui(page, '.row:has-text("텀블러") .meta')), /4페이지/);
+  assert.match(await textOf(ui(page, '.row:has-text("원두커피") .meta')), /7페이지/);
+  assert.equal(await textOf(ui(page, '[data-coverage]')), '1~7페이지를 다 찾아봤어요.');
+  assert.equal(await page.locator('#plist .pay_item').getAttribute('data-id'), 'm1');
+  await ui(page, '.row:has-text("원두커피") [data-star="5"]').click();
+  await ui(page, '[data-act="go"]').click();
+  assert.match(await summary(page, 150000), /1개 중 1개/);
+  assert.deepEqual(env.received(), [['m7', 5, 'page']]);
+  assert.deepEqual(env.errors, []);
+});
+
+test('모든 페이지에 리뷰 쓸 상품이 없으면, 끝까지 찾아본 뒤 못 찾았다고 어디까지 봤는지와 함께 알려 준다', T, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&list=spapages&pre=m1,m2,m4,m5,m6,m7`);
+  await findAll(page);
+  assert.equal(await textOf(ui(page, '[data-head]')), '리뷰 쓸 상품 0개');
+  assert.match(await textOf(ui(page, '[data-none]')), /리뷰 쓸 상품을 못 찾았어요/);
+  assert.equal(await textOf(ui(page, '[data-coverage]')), '1~4페이지를 다 찾아봤어요.');
+  assert.equal(await page.locator('.paging [aria-current="page"]').innerText(), '1', '다 보면 1페이지로 돌아온다');
+  assert.equal(await ui(page, '[data-act="go"]').isDisabled(), true);
+  assert.deepEqual(env.errors, []);
+});
+
 test('목록에서 잠깐 안 보인 상품은 끝에 목록을 새로 불러와 한 번 더 찾아서 올린다', T, async (t) => {
   const env = await setup();
   t.after(env.close);

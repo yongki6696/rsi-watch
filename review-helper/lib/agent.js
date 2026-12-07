@@ -6,13 +6,14 @@
 //   scanTargets()   목록 화면에서 "리뷰 쓰기" 버튼과 상품 정보 찾기
 //   markTarget()    클릭할 버튼에 data-rh-click 표시
 //   markMore() · scrollEnd() · findPager()   목록 더 불러오기: [더보기], 끝까지 내리기, 페이지 번호(1 2 3 다음)
+//   contentSig()    화면 글자의 지문 (페이지를 넘겼는지·다 그려졌는지)
 //   analyzeForm()   리뷰 작성 화면에서 별점·글칸·한줄요약·사진칸·질문·등록 버튼 찾고 data-rh-* 표시
 //   starsOnly()     글칸 없이 별점부터 고르는 작성 화면: 별점만 찾아 표시
 //   readStars()     지금 선택된 별점 읽기 (모르면 known:false)
 //   pageOutcome()   등록 뒤 성공/실패 신호 읽기
 //   outline()       원인 찾기용: '리뷰'·별점·글칸 근처 요소를 짧게 요약
 export function installAgent() {
-  const VERSION = 16;
+  const VERSION = 17;
   if (window.__rh && window.__rh.version === VERSION) return VERSION;
 
   const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -274,10 +275,18 @@ export function installAgent() {
     return true;
   }
 
+  /** 다른 화면으로 가는 링크 ('더보기'라고 적힌 메뉴 링크 등): 목록 [더보기]로 누르지 않는다 */
+  const leavesPage = (el) => {
+    if (el.tagName !== 'A') return false;
+    const href = el.getAttribute('href') || '';
+    if (!href || href.startsWith('#') || /^javascript:/i.test(href)) return false;
+    try { const u = new URL(href, location.href); return u.origin + u.pathname !== location.origin + location.pathname; } catch (e) { return false; }
+  };
+
   function findMore() {
     for (const el of document.querySelectorAll('a,button,[role="button"]')) {
       const t = textOf(el);
-      if (t.length <= 20 && MORE_RE.test(t) && isVisible(el)) return el;
+      if (t.length <= 20 && MORE_RE.test(t) && isVisible(el) && !leavesPage(el)) return el;
     }
     return null;
   }
@@ -335,32 +344,153 @@ export function installAgent() {
   const PAGE_PREV_RE = /^(이전|이전\s*페이지|prev|previous|‹|«|<|〈|◀|←|＜)$/i;
   const PAGER_HINT_RE = /(pag|paging|pager|pagination|page[-_]?nav|pg[-_])/i;
   const CLICK_SEL = 'a,button,[role="button"],[role="link"]';
+  // 글자 없는 화살표 단추: class·aria-label·title로 (예: Pagination_next__a1b2, btn_next, arrowRight, '다음 페이지')
+  const NEXT_HINT_RE = /(^|[\s_-])(next|nxt|arrow[-_]?right|right[-_]?arrow|forward)($|[\s_-])|[a-z0-9](Next|ArrowRight|Forward)(?=$|[\s_-]|[A-Z0-9])|다음/;
+  const PREV_HINT_RE = /(^|[\s_-])(prev|previous|arrow[-_]?left|left[-_]?arrow|backward)($|[\s_-])|[a-z0-9](Prev|Previous|ArrowLeft|Backward)(?=$|[\s_-]|[A-Z0-9])|이전/;
+  // 맨 처음·맨 끝으로 가는 단추는 [다음]·[이전]으로 쓰지 않는다
+  const EDGE_HINT_RE = /(^|[\s_-])(first|last|end|start)($|[\s_-])|[a-z0-9](First|Last|End)(?=$|[\s_-]|[A-Z0-9])|처음|마지막|맨\s*(앞|뒤|끝)/;
+  // 지금 페이지 표시 (class·data-state): on, active, is-current, Pagination_isActive__x1, pageSelected …
+  const CUR_CLS_RE = /(^|[\s_-])(on|active|current|selected|is-active|is-current|is-selected|now|cur|checked)($|[\s_-])/i;
+  const CUR_CAMEL_RE = /[a-z0-9](Active|Selected|Current|Checked|On)(?=$|[\s_-]|[A-Z0-9])/;
+  // 페이지 번호 글자: '3', '3페이지', '페이지 3', 가려진 글자까지 읽힌 '현재 페이지 3' · '3 선택됨'
+  const PAGE_NUM_RE = /^(현재\s*(페이지)?\s*|선택\s*됨\s*|페이지\s*|page\s*)?(\d{1,3})(\s*페이지|\s*page)?(\s*(현재\s*(페이지)?|선택\s*됨|current|selected))?$/i;
+  const pageNumOf = (t) => { const m = PAGE_NUM_RE.exec(t); return m ? +m[3] : 0; };
+  const NOW_WORD_RE = /현재|선택\s*됨|current|selected/i;
   const offEl = (el) => !!(el.disabled || el.getAttribute('aria-disabled') === 'true' || /(^|[\s_-])(disabled?|dim|dimmed|inactive)($|[\s_-])/i.test(clsOf(el)));
   const pagerish = (el) => !!el && (PAGER_HINT_RE.test(clsOf(el)) || PAGER_HINT_RE.test(el.id || '') || /페이지|page/i.test(el.getAttribute('aria-label') || '') || el.getAttribute('role') === 'navigation' || el.tagName === 'NAV');
-  const pageIsCurrent = (el) => {
+  const curMarked = (e) => {
+    if (!e || !e.getAttribute) return false;
+    const ac = e.getAttribute('aria-current');
+    if (ac && ac !== 'false') return true;
+    if (['aria-selected', 'aria-pressed', 'aria-checked'].some((a) => e.getAttribute(a) === 'true')) return true;
+    const ds = (e.getAttribute('data-state') || e.getAttribute('data-active') || e.getAttribute('data-selected') || e.getAttribute('data-current') || '').toLowerCase();
+    if (/^(on|active|current|selected|checked|true)$/.test(ds)) return true;
+    const c = clsOf(e);
+    return CUR_CLS_RE.test(c) || CUR_CAMEL_RE.test(c);
+  };
+  /** 페이지 번호 요소와, 같은 번호만 품은 바깥 요소들 (li.on > a > span 이면 span·a·li) */
+  const pageChain = (el, box) => {
+    const t = textOf(el);
     const chain = [el];
-    if (el.parentElement && textOf(el.parentElement) === textOf(el)) chain.push(el.parentElement);
+    for (let p = el.parentElement; p && p !== box && box.contains(p) && chain.length < 5; p = p.parentElement) {
+      if (textOf(p) !== t) break;
+      chain.push(p);
+    }
     const c = el.closest(CLICK_SEL);
-    if (c && !chain.includes(c)) chain.push(c);
-    return chain.some((e) => {
-      const ac = e.getAttribute('aria-current');
-      return (ac && ac !== 'false') || e.getAttribute('aria-selected') === 'true'
-        || /(^|[\s_-])(on|active|current|selected|is-active|is-current|is-selected|now|cur)($|[\s_-])/i.test(clsOf(e));
-    });
+    if (c && !chain.includes(c) && box.contains(c)) chain.push(c);
+    return chain;
+  };
+  /** 번호의 모양 (글자 굵기·색·배경·밑줄·테두리·앞뒤 장식) */
+  const pageLook = (el, box) => {
+    const chain = pageChain(el, box);
+    const parts = [chain.length];
+    for (const e of [chain[0], chain[chain.length - 1]]) {
+      const s = getComputedStyle(e);
+      parts.push(s.fontWeight, s.color, s.backgroundColor, s.textDecorationLine, s.borderBottomStyle === 'none' ? '-' : s.borderBottomColor + s.borderBottomWidth, s.opacity, s.boxShadow);
+      for (const pe of ['::before', '::after']) {
+        try {
+          const ps = getComputedStyle(e, pe);
+          if (ps.content && ps.content !== 'none' && ps.content !== 'normal') parts.push(pe, ps.content, ps.backgroundColor, ps.width, ps.height);
+        } catch (err) { /* 무시 */ }
+      }
+    }
+    return parts.join(',');
+  };
+  /** 번호의 글자 굵기 (번호와 그것을 품은 단추 중 굵은 쪽) */
+  const pageWeight = (el, box) => {
+    const chain = pageChain(el, box);
+    return Math.max(...[chain[0], chain[chain.length - 1]].map((e) => parseInt(getComputedStyle(e).fontWeight, 10) || 400));
+  };
+  /**
+   * 번호들 중 혼자 모양이 다른 것 = 지금 페이지 (class 없이 굵기·색으로만 보여 주는 화면).
+   * 혼자만 굵은 번호가 있으면 그것 (번호가 둘뿐인 마지막 묶음도), 아니면 셋 이상 중 혼자 다른 모양.
+   */
+  const lookOdd = (els, box) => {
+    if (els.length < 2) return null;
+    const bold = els.filter((e) => pageWeight(e, box) >= 600);
+    if (bold.length === 1) return bold[0];
+    if (els.length < 3) return null;
+    const looks = els.map((e) => pageLook(e, box));
+    const count = new Map();
+    for (const l of looks) count.set(l, (count.get(l) || 0) + 1);
+    if (count.size !== 2) return null;
+    const i = looks.findIndex((l) => count.get(l) === 1);
+    return i >= 0 ? els[i] : null;
+  };
+  /** 주소에 적힌 페이지 (?page=3, ?p=3 …) */
+  const urlPage = () => {
+    try {
+      const u = new URL(location.href);
+      for (const k of ['page', 'pageNo', 'pageNum', 'pageIndex', 'currentPage', 'curPage', 'p', 'pg', 'pn']) {
+        const v = Number(u.searchParams.get(k));
+        if (Number.isInteger(v) && v > 0 && v < 1000) return v;
+      }
+    } catch (e) { /* 무시 */ }
+    return 0;
+  };
+  // 페이지 번호를 누르면(사용자가 눌렀든 우리가 눌렀든) 그 번호를 '지금 페이지'로 기억해 둔다.
+  // 화면 모양으로 지금 페이지를 알 수 없을 때만 쓴다. 화면을 새로 불러오면 잊는다 (그때는 주소의 페이지나 1페이지).
+  const guess = { n: 0, url: '' };
+  const numGroupOf = (el) => {
+    for (let box = el.parentElement, i = 0; box && i < 3 && box !== document.body; i++, box = box.parentElement) {
+      const n = [...box.querySelectorAll(CLICK_SEL)].filter((x) => pageNumOf(textOf(x))).length;
+      if (n >= 2) return box;
+    }
+    return null;
+  };
+  const onPagerClick = (e) => {
+    try {
+      const el = e.target && e.target.closest ? e.target.closest(CLICK_SEL) : null;
+      if (!el) return;
+      const n = pageNumOf(textOf(el));
+      if (n && numGroupOf(el)) { guess.n = n; guess.url = location.href; return; }
+      if (!guess.n || guess.url !== location.href) return;
+      if (el.getAttribute('data-rh-pnext') === '1') guess.n += 1; // 보이는 번호의 끝에서만 화살표를 누른다 (그러면 어느 화면이든 다음 번호)
+      else if (el.getAttribute('data-rh-pprev') === '1') guess.n = guess.n > 1 ? guess.n - 1 : 0;
+    } catch (err) { /* 무시 */ }
+  };
+  document.addEventListener('click', onPagerClick, true);
+
+  /** 원인 찾기용: 페이지 번호 칸의 생김새 (태그.class[표시] "글자") */
+  const pagerSketch = (box) => {
+    const out = [];
+    const walk = (el, depth) => {
+      if (out.length >= 24 || depth > 4) return;
+      for (const c of el.children) {
+        if (out.length >= 24) break;
+        if (!isVisible(c) && !c.children.length) continue;
+        const own = [...c.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim();
+        const marks = ['aria-current', 'aria-selected', 'aria-pressed', 'aria-label', 'disabled', 'aria-disabled'].filter((a) => c.hasAttribute(a)).map((a) => `${a}=${(c.getAttribute(a) || '').slice(0, 10)}`);
+        const cls = clsOf(c).split(/\s+/).filter(Boolean).map((x) => x.slice(0, 22)).join('.');
+        if (c.matches(CLICK_SEL) || own || marks.length || c.children.length === 0) {
+          // {굵게} 글자가 굵다 · {다음}·{이전} 우리가 다음·이전 단추로 본 것
+          let tags = '';
+          try { if (own && (parseInt(getComputedStyle(c).fontWeight, 10) || 400) >= 600) tags += '{굵게}'; } catch (e) { /* 무시 */ }
+          if (c.getAttribute('data-rh-pnext') === '1') tags += '{다음}';
+          if (c.getAttribute('data-rh-pprev') === '1') tags += '{이전}';
+          out.push(`${c.tagName.toLowerCase()}${cls ? '.' + cls : ''}${marks.length ? `[${marks.join(',')}]` : ''}${own ? ` "${own.slice(0, 12)}"` : ''}${tags}`);
+        }
+        walk(c, depth + 1);
+      }
+    };
+    walk(box, 0);
+    return out;
   };
 
   /**
    * 목록 아래의 페이지 번호(1 2 3 … 다음) 찾기. 페이지 번호 링크에 data-rh-page="n",
    * [다음]·[이전]에 data-rh-pnext·data-rh-pprev를 표시한다. 없으면 null.
-   * @returns {{cur:number, max:number, nums:number[], hasNext:boolean, hasPrev:boolean}|null}
+   * 지금 페이지는 표시(aria-current·class)·누를 수 없는 번호·혼자 다른 모양·주소·누른 번호 순서로 알아본다 (curHow).
+   * @returns {{cur:number, max:number, nums:number[], hasNext:boolean, hasPrev:boolean, where:string, curHow:string, nextHow:string}|null}
    */
   function findPager() {
     clearMarks(['data-rh-page', 'data-rh-pnext', 'data-rh-pprev']);
     const nums = [];
     for (const el of document.querySelectorAll('a,button,[role="button"],[role="link"],strong,em,span,b,li')) {
       const t = textOf(el);
-      if (!/^\d{1,3}$/.test(t)) continue;
-      if ([...el.children].some((c) => textOf(c) === t)) continue; // 같은 숫자를 품은 안쪽 요소를 쓴다
+      const n = pageNumOf(t);
+      if (!n) continue;
+      if ([...el.children].some((c) => textOf(c) === t)) continue; // 같은 번호를 품은 안쪽 요소를 쓴다
       if (isVisible(el)) nums.push(el);
     }
     const groups = new Map();
@@ -373,27 +503,43 @@ export function installAgent() {
     }
     let best = null;
     for (const [box, els] of groups) {
-      const vals = els.map((e) => +textOf(e));
-      if (vals.length > 12 || textOf(box).length > 160) continue;
+      const vals = els.map((e) => pageNumOf(textOf(e)));
+      if (vals.length > 12 || textOf(box).length > 200) continue;
       if (vals.some((v, i) => i > 0 && v <= vals[i - 1])) continue; // 커지는 순서만 (사이에 … 은 괜찮다)
       const consecutive = vals.every((v, i) => i === 0 || v === vals[i - 1] + 1);
       if (!(pagerish(box) || pagerish(box.parentElement)) && !(consecutive && vals.length >= 3)) continue;
       if (!best || els.length > best.els.length) best = { box, els, vals };
     }
+    window.__rh._pagerBox = best ? best.box : null;
     let nextEl = null;
     let prevEl = null;
+    let nextHow = '';
+    const label = (el) => norm(textOf(el) || el.getAttribute('aria-label') || el.getAttribute('title') || '');
+    const hints = (el) => norm(`${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${clsOf(el)} ${[...el.querySelectorAll('[class]')].slice(0, 3).map(clsOf).join(' ')}`);
     const look = (root) => {
       for (const el of root.querySelectorAll(CLICK_SEL)) {
-        if (!isVisible(el) || offEl(el)) continue;
-        const lab = norm(textOf(el) || el.getAttribute('aria-label') || el.getAttribute('title') || '');
-        const extra = norm(`${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`);
-        if (!nextEl && (PAGE_NEXT_RE.test(lab) || /다음\s*페이지|next\s*page/i.test(extra))) nextEl = el;
-        if (!prevEl && (PAGE_PREV_RE.test(lab) || /이전\s*페이지|prev(ious)?\s*page/i.test(extra))) prevEl = el;
+        if (!isVisible(el) || offEl(el) || pageNumOf(textOf(el))) continue;
+        const lab = label(el);
+        const hint = hints(el);
+        if (EDGE_HINT_RE.test(lab) || EDGE_HINT_RE.test(hint)) continue;
+        if (!nextEl && (PAGE_NEXT_RE.test(lab) || /다음\s*페이지|next\s*page/i.test(hint) || (!/[\p{L}\d]/u.test(textOf(el)) && NEXT_HINT_RE.test(hint)))) { nextEl = el; nextHow = 'arrow'; }
+        if (!prevEl && (PAGE_PREV_RE.test(lab) || /이전\s*페이지|prev(ious)?\s*page/i.test(hint) || (!/[\p{L}\d]/u.test(textOf(el)) && PREV_HINT_RE.test(hint)))) prevEl = el;
       }
     };
     if (best) {
       look(best.box);
       if (!nextEl && !prevEl && best.box.parentElement) look(best.box.parentElement);
+      // 이름표도 없는 화살표: 번호들 바로 뒤(앞)에 있는, 글자 없는 단추
+      if (!nextEl || !prevEl) {
+        const root = best.box.parentElement && best.box.parentElement !== document.body ? best.box.parentElement : best.box;
+        const first = best.els[0];
+        const last = best.els[best.els.length - 1];
+        const bare = [...root.querySelectorAll(CLICK_SEL)].filter((el) => isVisible(el) && !/[\p{L}\d]/u.test(textOf(el)) && !EDGE_HINT_RE.test(hints(el)) && !el.contains(first) && !el.contains(last));
+        const after = bare.filter((el) => docOrder(last, el) < 0);
+        const before = bare.filter((el) => docOrder(el, first) < 0);
+        if (!nextEl && after.length && after.length <= 2 && !offEl(after[0])) { nextEl = after[0]; nextHow = 'arrow'; }
+        if (!prevEl && before.length && before.length <= 2 && !offEl(before[before.length - 1])) prevEl = before[before.length - 1];
+      }
     } else {
       // 번호 없이 [이전]·[다음]만 있는 페이지 넘기기 (페이지 넘기기다운 칸 안에 있을 때만)
       for (const el of document.querySelectorAll(CLICK_SEL)) {
@@ -405,17 +551,30 @@ export function installAgent() {
       if (!nextEl) return null;
     }
     let cur = 0;
+    let curHow = '';
     if (best) {
-      const unclickable = best.els.filter((e) => !e.closest(CLICK_SEL));
-      const curEl = best.els.find(pageIsCurrent) || (unclickable.length === 1 ? unclickable[0] : null);
-      if (curEl) cur = +textOf(curEl);
-      for (const e of best.els) {
+      const { box, els, vals } = best;
+      const pick = (el, how) => { if (!cur && el) { cur = pageNumOf(textOf(el)); curHow = how; } };
+      pick(els.find((e) => NOW_WORD_RE.test(textOf(e))), 'word');
+      pick(els.find((e) => pageChain(e, box).some(curMarked)), 'mark');
+      const off = els.filter((e) => pageChain(e, box).some(offEl));
+      if (off.length === 1 && els.length >= 2) pick(off[0], 'off');
+      const unclickable = els.filter((e) => !e.closest(CLICK_SEL) && !isClickable(e));
+      if (unclickable.length === 1 && els.length >= 2) pick(unclickable[0], 'plain');
+      if (!cur) pick(lookOdd(els, box), 'look');
+      if (!cur) { const u = urlPage(); if (vals.includes(u)) { cur = u; curHow = 'url'; } }
+      if (!cur && guess.n && guess.url === location.href && vals.includes(guess.n)) { cur = guess.n; curHow = 'guess'; }
+      for (const e of els) {
         const c = e.closest(CLICK_SEL) || (isClickable(e) ? e : null);
-        if (c) c.setAttribute('data-rh-page', textOf(e));
+        if (c) c.setAttribute('data-rh-page', String(pageNumOf(textOf(e))));
       }
-      const link = (n) => { const e = best.els.find((x) => +textOf(x) === n); return e ? (e.closest(CLICK_SEL) || e) : null; };
-      if (!nextEl && cur && link(cur + 1)) nextEl = link(cur + 1);
-      if (!prevEl && cur > 1 && link(cur - 1)) prevEl = link(cur - 1);
+      const link = (n) => { const e = els.find((x) => pageNumOf(textOf(x)) === n); return e ? (e.closest(CLICK_SEL) || e) : null; };
+      // 다음 번호가 보이면 번호를 누른다 (화살표는 '다음 묶음'으로 건너뛰는 화면도 있어서)
+      if (cur && link(cur + 1)) { nextEl = link(cur + 1); nextHow = 'number'; }
+      if (cur > 1 && link(cur - 1)) prevEl = link(cur - 1);
+      // 지금 페이지가 보이는 번호의 끝이 아니면 화살표는 쓰지 않는다 (몇 페이지로 갈지 모른다)
+      if (cur && nextHow === 'arrow' && cur < Math.max(...vals)) { nextEl = null; nextHow = ''; }
+      if (!cur && nextHow === 'arrow') { nextEl = null; nextHow = ''; }
     }
     if (nextEl) nextEl.setAttribute('data-rh-pnext', '1');
     if (prevEl) prevEl.setAttribute('data-rh-pprev', '1');
@@ -423,13 +582,40 @@ export function installAgent() {
     // 원인 찾기용: 페이지 번호로 본 칸 (예: div.Pagination_box) — 페이지 번호가 아닌 것을 잘못 잡았는지 볼 때
     const boxCls = best ? clsOf(best.box).split(/\s+/).filter(Boolean)[0] || '' : '';
     const where = best ? best.box.tagName.toLowerCase() + (boxCls ? '.' + boxCls.slice(0, 28) : '') : '';
-    return { cur, max: vals.length ? Math.max(...vals) : 0, nums: vals, hasNext: !!nextEl, hasPrev: !!prevEl, where };
+    return { cur, max: vals.length ? Math.max(...vals) : 0, nums: vals, hasNext: !!nextEl, hasPrev: !!prevEl, where, curHow, nextHow };
+  }
+
+  /** 지금 페이지로 기억해 둔 번호를 바꾼다 (누른 번호로 넘어가지 않았을 때 되돌리기). 0이면 잊는다 */
+  function pageGuess(n) {
+    guess.n = Number(n) || 0;
+    guess.url = location.href;
   }
 
   /** n페이지 링크에 data-rh-page 표시가 있으면 true */
   function markPage(n) {
     findPager();
     return !!document.querySelector(`[data-rh-page="${Number(n)}"]`);
+  }
+
+  /** 원인 찾기용: 페이지 번호 칸의 생김새 (못 찾았으면 빈 목록) */
+  function pagerOutline() {
+    findPager();
+    const box = window.__rh._pagerBox;
+    if (!box || !box.isConnected) return [];
+    // 번호만 감싼 칸이면 한 칸 바깥까지 (앞뒤 화살표도 보이게)
+    const up = box.parentElement;
+    return pagerSketch(up && up !== document.body && textOf(up).length <= 200 ? up : box);
+  }
+
+  /**
+   * 화면 글자의 짧은 지문. 페이지를 넘겼는지(리뷰쓰기 버튼이 없는 페이지끼리도), 목록이 다 그려졌는지 볼 때 쓴다.
+   * (우리 화면은 body 밖에 있어서 들어가지 않는다)
+   */
+  function contentSig() {
+    const t = (document.body && document.body.innerText) || '';
+    let h = 5381;
+    for (let i = 0; i < t.length && i < 80000; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0;
+    return `${t.length}:${h >>> 0}`;
   }
 
   // ------------------------------------------------------------------ 작성 화면
@@ -1021,6 +1207,9 @@ export function installAgent() {
     scrollEnd,
     findPager,
     markPage,
+    pagerOutline,
+    pageGuess,
+    contentSig,
     hasForm,
     analyzeForm,
     starsOnly,
@@ -1031,6 +1220,7 @@ export function installAgent() {
     pageOutcome,
     _last: [],
     _scroller: null,
+    _pagerBox: null,
   };
   return VERSION;
 }

@@ -12,6 +12,9 @@
 //   pages     일곱 상품, 페이지 번호(1 2 3 4 다음) · 주소의 p=로 페이지가 바뀐다 (한 페이지 2개)
 //   spapages  일곱 상품, 페이지 번호 · 주소는 그대로이고 화면만 다시 그린다
 //             start=3 처음부터 3페이지를 보여 준다 · latepager=1 페이지 번호는 화면을 내려야 그린다 (늦게 뜨는 페이지 번호)
+//   realpages 실제 네이버페이처럼 주소는 그대로, 한 페이지에 한 상품(일곱 페이지). 번호는 다섯 개씩 보이고 앞뒤에 글자도 이름표도 없는
+//             화살표 단추. 지금 페이지는 글자 굵기·색으로만 보인다 (curstyle=none이면 그것도 없어서 누른 번호로만 안다)
+// pre=m1,m2  그 상품들은 이미 리뷰를 쓴 것처럼 보인다 (앞쪽 페이지는 다 써서 리뷰쓰기 버튼이 없는 결제내역)
 // 그 밖에: slow=1 목록을 1.8초 늦게 그린다 · flaky=m4 두 번째로 목록을 그릴 때만 그 상품이 빠진다 (다시 해 보기 시험)
 //   label=mix 실제 네이버페이 결제내역처럼 상품 하나 건너 버튼 글자가 '리뷰쓰고 최대+150원'(텀블러는 '한달리뷰쓰고 최대 +300원'), 옆 버튼은 '다시 담기'
 // 작성 화면 form=scale: 실제 네이버 화장품 리뷰처럼 동그라미 세 개(○─○─○)로 고르는 질문 여럿 (아래 SCALE_QS)
@@ -29,7 +32,7 @@ export const MOBILE_ITEMS = [
 ];
 
 const MODES = ['page', 'popup', 'modal', 'frame'];
-const LISTS = ['scroll', 'pages', 'spapages'];
+const LISTS = ['scroll', 'pages', 'spapages', 'realpages'];
 const PAGE_SIZE = 2;
 const SCROLL_BATCH = 4;
 const LABELS = ['', '별로예요', '그저 그래요', '보통이에요', '좋아요', '최고예요'];
@@ -50,8 +53,8 @@ const POINTS = ['+150원', '+1,000원', '+1,150원'];
  * mix: 실제 네이버페이 결제내역처럼 상품 하나 건너 '리뷰쓰고 최대+150원'(글자가 안쪽 칸 둘로 나뉨), 옆 버튼은 '다시 담기'.
  * 텀블러(m4)는 산 지 한 달이 지난 상품처럼 '한달리뷰쓰고 최대 +300원'.
  */
-function listItem(it, state, mode, useMore, mix) {
-  const reviewed = it.reviewed || state.reviewed.has(it.id);
+function listItem(it, state, mode, useMore, mix, pre) {
+  const reviewed = it.reviewed || state.reviewed.has(it.id) || pre.has(it.id);
   const idx = MOBILE_ITEMS.indexOf(it);
   const label = !mix || idx % 2 === 0 ? '리뷰쓰기'
     : it.id === 'm4' ? '<span class="act_text"><span class="act_main">한달리뷰쓰고 최대</span><em class="act_point">+300원</em></span>'
@@ -111,7 +114,25 @@ function listPart(state, mode, url) {
   }
   const useMore = !list && mode === 'page';
   const mix = url.searchParams.get('label') === 'mix';
-  const rows = items.map((it) => listItem(it, state, mode, useMore, mix));
+  const pre = new Set((url.searchParams.get('pre') || '').split(',').filter(Boolean));
+  const rows = items.map((it) => listItem(it, state, mode, useMore, mix, pre));
+  if (list === 'realpages') {
+    const plain = url.searchParams.get('curstyle') === 'none';
+    const WIN = 5;
+    return {
+      html: '<ul class="pay_list" id="plist"></ul><div class="Pg_wrap__k3" id="paging"></div>',
+      script: `const ROWS=${JSON.stringify(rows)};const PAGES=ROWS.length,WIN=${WIN},PLAIN=${plain};let cur=1;const ul=document.getElementById('plist'),pg=document.getElementById('paging');
+const ARROW='<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5" stroke="#555" fill="none"/></svg>';
+function rows(){ul.innerHTML=ROWS[cur-1];}
+function pager(){const a=Math.floor((cur-1)/WIN)*WIN+1,b=Math.min(PAGES,a+WIN-1);let h='';
+if(cur>1)h+='<button type="button" class="Pg_nav__a1" data-go="prev" style="transform:scaleX(-1)">'+ARROW+'</button>';
+h+='<span class="Pg_list__q2">';for(let n=a;n<=b;n++)h+='<button type="button" class="Pg_num__x7" data-p="'+n+'"'+(n===cur&&!PLAIN?' style="font-weight:700;color:#03c75a"':'')+'>'+n+'</button>';h+='</span>';
+if(cur<PAGES)h+='<button type="button" class="Pg_nav__a1" data-go="next">'+ARROW+'</button>';pg.innerHTML=h;}
+pg.addEventListener('click',(e)=>{const b=e.target.closest('button');if(!b)return;const n=b.dataset.go==='next'?cur+1:b.dataset.go==='prev'?cur-1:+b.dataset.p;
+if(!n||n<1||n>PAGES||n===cur)return;cur=n;ul.innerHTML='<li class="pay_loading">불러오는 중…</li>';setTimeout(()=>{rows();pager();window.scrollTo(0,0);},500);});
+rows();pager();`,
+    };
+  }
   if (list === 'pages') {
     const pages = Math.ceil(rows.length / PAGE_SIZE);
     const p = Math.min(pages, Math.max(1, Number(url.searchParams.get('p')) || 1));
@@ -169,6 +190,8 @@ function historyPage(state, mode, url) {
   .pay_loading{padding:40px;text-align:center;color:#999}.sentinel{text-align:center;color:#999;font-size:13px;min-height:20px;margin:0 0 20px}
   .paging{display:flex;justify-content:center;gap:4px;padding:8px 0 24px}.paging a,.paging strong,.paging button{min-width:32px;padding:6px 8px;border-radius:6px;text-align:center;font:inherit;font-size:14px;color:#333;text-decoration:none;border:1px solid #ddd;background:#fff}
   .paging strong,.paging button[aria-current]{background:#03c75a;color:#fff;border-color:#03c75a}
+  .Pg_wrap__k3{display:flex;justify-content:center;align-items:center;gap:2px;padding:8px 0 24px}.Pg_list__q2{display:flex;gap:2px}
+  .Pg_num__x7,.Pg_nav__a1{min-width:32px;height:32px;border:0;background:none;font:inherit;font-size:14px;color:#666;padding:0}.Pg_nav__a1{display:flex;align-items:center;justify-content:center}
   .layer{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;z-index:10}.layer[hidden]{display:none}
   .sheet{background:#fff;width:100%;border-radius:16px 16px 0 0;padding:16px;box-sizing:border-box;max-height:92vh;overflow:auto}.sheet_head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
   .sheet .close{border:0;background:none;color:#666;font:inherit}.gname{font-size:14px;color:#555}.ask{font-weight:700;text-align:center;margin:14px 0 6px}

@@ -1,6 +1,6 @@
 {
   "name": "review-helper",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "private": true,
   "description": "네이버에서 산 상품의 리뷰를 쉽게 남기도록 도와주는 개인용 도구 (별점은 직접 고르고, 나머지는 자동). PC 프로그램과 아이폰 사파리용 스크립트.",
   "type": "module",
