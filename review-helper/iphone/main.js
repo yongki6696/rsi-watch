@@ -365,37 +365,67 @@ const optSig = (el) => (el ? [el.className, el.getAttribute('aria-checked'), el.
   el.getAttribute('data-state'), el.checked, el.firstElementChild ? el.firstElementChild.className : ''].join('|') : '');
 
 /**
+ * 같은 질문을 다시 찾을 때 쓰는 열쇠: 질문 글자 + 선택지 글자 (+ 똑같은 것이 여럿이면 몇 번째인지).
+ * 질문 글자만으로 찾으면, 글자가 같게 읽힌 질문 여럿 중 첫 번째만 계속 누르게 된다.
+ */
+function questionKeys(qs) {
+  const seen = new Map();
+  return qs.map((q) => {
+    const base = q.text + '|' + q.options.map((o) => o.label).join('/');
+    const n = (seen.get(base) || 0) + 1;
+    seen.set(base, n);
+    return base + '#' + n;
+  });
+}
+
+/** 방금 누른 선택지가 든 질문 (화면이 다시 그려지지 않았으면 같은 요소로 찾는다) */
+function questionOf(info, el) {
+  const id = el && el.isConnected ? el.getAttribute('data-rh-opt') : '';
+  return (id && info && (info.questions || []).find((q) => q.options.some((o) => o.id === id))) || null;
+}
+
+/**
  * 고른 별점에 맞춰 추가 질문에 답한다 (lib/answers.js의 chooseAnswer). 고른 답 목록을 돌려준다.
- * 좋고 나쁨을 알 수 없는 질문은 건드리지 않는다.
+ * 하나 답할 때마다 화면을 다시 읽는다: 답을 골라야 다음 질문이 나오는 화면도 있다.
+ * 좋고 나쁨을 알 수 없는 질문과 '(선택)'이라고 적힌 질문(피부 타입 등)은 건드리지 않는다.
  * @param {boolean} includeOptional 꼭 답하라는 표시가 없는 질문도 답한다 (등록 버튼이 안 눌리거나, 골라 달라는 오류가 났을 때)
  */
 async function answerQuestions(rating, { includeOptional = false } = {}) {
   const picked = [];
+  const tried = new Set();
   let info = reanalyze(null);
-  if (!info) return picked;
-  const todo = (info.questions || []).filter((q) => !q.selected && (q.required || includeOptional));
-  for (const q0 of todo) {
+  let waitedNew = false;
+  for (let round = 0; info && round < 20; round++) {
+    const qs = info.questions || [];
+    const keys = questionKeys(qs);
+    const i = qs.findIndex((q, j) => !q.selected && !q.optional && !tried.has(keys[j]) && (q.required || includeOptional));
+    if (i < 0) {
+      // 답을 고르자마자 다음 질문이 늦게 나오는 화면: 한 번만 조금 더 기다려 본다
+      if (picked.length && !waitedNew) { waitedNew = true; await sleep(700); info = reanalyze(info); continue; }
+      break;
+    }
+    const q0 = qs[i];
+    tried.add(keys[i]);
     const labels = q0.options.map((o) => o.label);
     const idx = chooseAnswer(labels, rating, q0.text);
     if (idx < 0) continue;
     const label = labels[idx];
+    const el = document.querySelector(`[data-rh-opt="${q0.options[idx].id}"]`);
     for (const how of [0, 1, 2]) {
-      const q = (info.questions || []).find((x) => x.text === q0.text) || q0;
-      const opt = q.options.find((o) => o.label === label) || q.options[idx];
-      const el = opt ? document.querySelector(`[data-rh-opt="${opt.id}"]`) : null;
-      if (!el) break;
+      if (!el || !el.isConnected) break;
       const before = optSig(el);
       press(el, how);
       await sleep(300);
       info = reanalyze(info);
-      const after = (info.questions || []).find((x) => x.text === q0.text);
+      const after = questionOf(info, el) || (() => { const n = info ? info.questions || [] : []; const k = questionKeys(n).indexOf(keys[i]); return k >= 0 ? n[k] : null; })();
       if (after && after.selected) {
         const got = (after.options.find((o) => o.id === after.selected) || {}).label || label;
         picked.push({ question: q0.text, label: got, unsure: got !== label });
+        waitedNew = false;
         break;
       }
       // 모양이 바뀌었거나 화면이 다시 그려졌는데 골라졌는지 읽을 수 없으면 더 누르지 않는다 (또 누르면 풀릴 수 있다)
-      if (!el.isConnected || optSig(el) !== before) { picked.push({ question: q0.text, label, unsure: true }); break; }
+      if (!el.isConnected || optSig(el) !== before || !after) { picked.push({ question: q0.text, label, unsure: true }); waitedNew = false; break; }
     }
   }
   return picked;
@@ -467,6 +497,12 @@ async function runForm(rating, task, form) {
       return ask(task, rating, title, `별이 ${rating}개 채워졌는지 확인하고 [등록]을 눌러 주세요. (다르면 화면의 별을 직접 눌러 고쳐 주세요)`);
     }
     if (info.submitDisabled) {
+      const left = (info.questions || []).filter((q) => !q.selected && !q.optional);
+      if (left.length) {
+        scrollToQuestion(left[0]);
+        const why = settings.autoAnswer ? '별점에 맞는 답을 고를 수 없는 질문이에요. ' : '';
+        return ask(task, rating, title, `${why}"${left[0].text}"는 직접 골라 주세요. 고른 뒤 [등록]을 누르면 올려요.`);
+      }
       return ask(task, rating, title, '등록 버튼이 아직 눌리지 않아요. 빠진 칸이 있는지 확인하고 [등록]을 눌러 주세요.');
     }
     if (!settings.autoSubmit) {

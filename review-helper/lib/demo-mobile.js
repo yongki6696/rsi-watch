@@ -13,6 +13,7 @@
 //             start=3 처음부터 3페이지를 보여 준다 · latepager=1 페이지 번호는 화면을 내려야 그린다 (늦게 뜨는 페이지 번호)
 // 그 밖에: slow=1 목록을 1.8초 늦게 그린다 · flaky=m4 두 번째로 목록을 그릴 때만 그 상품이 빠진다 (다시 해 보기 시험)
 //   label=mix 실제 네이버페이 결제내역처럼 상품 하나 건너 버튼 글자가 '리뷰쓰고 최대+150원'(텀블러는 '한달리뷰쓰고 최대 +300원'), 옆 버튼은 '다시 담기'
+// 작성 화면 form=scale: 실제 네이버 화장품 리뷰처럼 동그라미 세 개(○─○─○)로 고르는 질문 여럿 (아래 SCALE_QS)
 // page 모드의 등록 완료 화면에는 '다른 상품도 리뷰를 남겨 주세요'(이어폰 리뷰쓰기)가 나온다 (목록이 아닌데 리뷰쓰기 버튼이 있는 화면)
 
 export const MOBILE_ITEMS = [
@@ -175,13 +176,53 @@ function historyPage(state, mode, url) {
   .sheet.frame{height:88vh;display:flex;flex-direction:column}.sheet.frame iframe{flex:1;border:0;width:100%}`);
 }
 
-function writePage(item, mode) {
+/**
+ * form=scale: 실제 네이버 리뷰 화면(화장품)처럼 동그라미 세 개(○─○─○)로 고르는 질문 여럿.
+ * 동그라미에는 글자가 없고 글자는 아랫줄에 따로 있다. 고르면 아랫줄에는 고른 글자만 남는다.
+ * '(필수)' 표시는 없지만 다 골라야 [등록]이 눌린다. 질문들은 한 칸 안에 이어 있고, 첫 질문을 고르면 나머지가 조금 뒤에 나온다.
+ * 아래에는 '(선택)'인 피부 타입·관심사 칸 (누르면 안 된다).
+ */
+const SCALE_QS = [
+  { q: '촉촉함은 어떤가요?', opts: ['건조해요', '적당해요', '촉촉해요'] },
+  { q: '트러블케어가 되었나요?', opts: ['별로예요', '잘모르겠어요', '아주좋아요'] },
+  { q: '피부자극이 있나요?', opts: ['조금있었어요', '잘모르겠어요', '아주만족해요'] },
+];
+function scaleHtml() {
+  const qs = SCALE_QS.map((s, i) => {
+    const hide = i > 0 ? ' hidden' : '';
+    return `<strong class="sv_title" data-q="${i}"${hide}>${esc(s.q)}</strong>
+      <div class="sv_scale" data-q="${i}"${hide}><span class="sv_line"></span>${s.opts.map((_, j) => `<button type="button" class="sv_dot" data-q="${i}" data-o="${j}"><span class="sv_in"></span></button>`).join('')}</div>
+      <div class="sv_labels" data-q="${i}"${hide}>${s.opts.map((o) => `<span>${esc(o)}</span>`).join('')}</div>`;
+  }).join('');
+  return `<section class="survey">${qs}</section>
+    <section class="sv_extra"><p class="sv_extra_t">피부 타입 및 관심사를 알려주세요 <small>(선택)</small></p><p class="sv_extra_d">비슷한 조건의 리뷰와 잘 맞는 상품을 찾아드려요.</p>
+    <div class="sv_sel"><button type="button" class="sv_drop">피부 타입</button><button type="button" class="sv_drop">피부 관심사(최대3개)</button></div></section>`;
+}
+const SCALE_SCRIPT = `const SV=${JSON.stringify(SCALE_QS.map((s) => s.opts))};const pickedQ=SV.map(()=>null);let dropOpened=false;
+function svUpdate(){document.querySelector('.submit').disabled=!(rating>0&&document.getElementById('content').value.trim().length>=10&&pickedQ.every((v)=>v!==null));}
+document.querySelector('.survey').addEventListener('click',(e)=>{const b=e.target.closest('.sv_dot');if(!b)return;const q=+b.dataset.q,o=+b.dataset.o;pickedQ[q]=o;
+document.querySelectorAll('.sv_dot[data-q="'+q+'"]').forEach((d)=>d.classList.toggle('is_selected',+d.dataset.o===o));
+const lab=document.querySelector('.sv_labels[data-q="'+q+'"]');lab.classList.add('picked');[...lab.children].forEach((s,j)=>{s.hidden=j!==o;});
+if(q===0)setTimeout(()=>document.querySelectorAll('.survey > [hidden]').forEach((x)=>{x.hidden=false;}),450);svUpdate();});
+document.querySelectorAll('.sv_drop').forEach((b)=>b.addEventListener('click',()=>{dropOpened=true;}));
+document.addEventListener('click',()=>setTimeout(svUpdate,0));document.addEventListener('input',svUpdate);svUpdate();`;
+const SCALE_STYLE = `.survey{border-top:1px solid #eee;padding:4px 0 8px}.sv_title{display:block;text-align:center;font-size:17px;margin:20px 0 10px}
+  .sv_scale{position:relative;display:flex;justify-content:space-between;width:220px;margin:0 auto}.sv_line{position:absolute;left:22px;right:22px;top:21px;height:2px;background:#e5e5e5}
+  .sv_dot{position:relative;width:44px;height:44px;border-radius:50%;border:1px solid #ddd;background:#f2f2f2;padding:0;display:flex;align-items:center;justify-content:center}.sv_in{width:14px;height:14px;border-radius:50%;background:#ccc}
+  .sv_dot.is_selected{background:#000;border-color:#000}.sv_dot.is_selected .sv_in{background:#fff}
+  .sv_labels{display:flex;justify-content:space-between;width:264px;margin:8px auto 0;color:#aaa;font-size:13px}.sv_labels.picked{justify-content:center;color:#222}
+  .survey [hidden],.sv_labels span[hidden]{display:none}
+  .sv_extra{background:#f7f8fa;margin:16px -16px;padding:16px;text-align:center}.sv_extra_t{font-weight:700;margin:0}.sv_extra small{color:#999;font-weight:400}.sv_extra_d{color:#999;font-size:13px;margin:4px 0 10px}
+  .sv_sel{display:flex;flex-direction:column;gap:8px}.sv_drop{padding:12px 16px;border:1px solid #ddd;border-radius:24px;background:#fff;text-align:left;font:inherit}.submit:disabled{background:#ccc}`;
+
+function writePage(item, mode, form = '') {
   const radios = mode === 'frame';
+  const scale = form === 'scale';
   const stars = radios
     ? [1, 2, 3, 4, 5].map((n) => `<input type="radio" name="score" id="score${n}" value="${n}" class="score_input"><label for="score${n}" class="score_label">★<span class="blind">${n}점</span></label>`).join('')
     : [1, 2, 3, 4, 5].map((n) => `<button type="button" class="star_btn" aria-label="별점 ${n}점">★</button>`).join('');
-  const q = item.question;
-  const question = q ? `<section class="qbox"><p class="q_title">${esc(q.q)} <em>(필수)</em></p><div class="q_opts">${q.opts.map((o, i) => `<label><input type="radio" name="q1" value="${i + 1}"> ${esc(o)}</label>`).join('')}</div><p class="err" id="qerr" hidden></p></section>` : '';
+  const q = scale ? null : item.question;
+  const question = scale ? scaleHtml() : q ? `<section class="qbox"><p class="q_title">${esc(q.q)} <em>(필수)</em></p><div class="q_opts">${q.opts.map((o, i) => `<label><input type="radio" name="q1" value="${i + 1}"> ${esc(o)}</label>`).join('')}</div><p class="err" id="qerr" hidden></p></section>` : '';
   const after = {
     page: "location.replace('/m/naver/review/done?mode=page');",
     popup: "alert('리뷰가 등록되었습니다.');window.close();",
@@ -192,13 +233,14 @@ function writePage(item, mode) {
     <section class="star_box"><p class="ask">상품은 만족하셨나요?</p><div class="stars">${stars}</div><p class="star_txt">별점을 선택해 주세요</p><p class="err" id="serr" hidden></p></section>
     ${question}
     <section><textarea id="content" placeholder="다른 구매자에게 도움이 되도록 솔직한 리뷰를 남겨 주세요."></textarea><p class="guide">최소 10자 이상 작성해 주세요.</p><p class="err" id="terr" hidden></p></section>
-    <button type="button" class="submit">등록</button>
+    <button type="button" class="submit"${scale ? ' disabled' : ''}>등록</button>
   </main>
   <script>
   const item=${JSON.stringify(item.id)};const labels=${JSON.stringify(LABELS)};let rating=0;
   ${radios
     ? "document.querySelectorAll('.score_input').forEach(r=>r.addEventListener('change',()=>{rating=+r.value;document.querySelector('.star_txt').textContent=labels[rating];document.querySelectorAll('.score_label').forEach((l,i)=>l.classList.toggle('on',i<rating));}));"
     : "const stars=[...document.querySelectorAll('.star_btn')];stars.forEach((b,i)=>b.addEventListener('click',()=>{rating=i+1;stars.forEach((s,j)=>s.classList.toggle('on',j<=i));document.querySelector('.star_txt').textContent=labels[rating];}));"}
+  ${scale ? SCALE_SCRIPT : ''}
   document.querySelector('.submit').addEventListener('click',async()=>{
     document.querySelectorAll('.err').forEach(e=>e.hidden=true);
     const show=(id,t)=>{const e=document.getElementById(id);e.textContent=t;e.hidden=false;};
@@ -208,7 +250,7 @@ function writePage(item, mode) {
     const content=document.getElementById('content').value;
     if(content.trim().length<10)return show('terr','리뷰를 10자 이상 입력해 주세요.');
     ${mode === 'popup' ? "if(!confirm('리뷰를 등록하시겠습니까?'))return;" : ''}
-    await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({site:'mobile',mode:${JSON.stringify(mode)},item,rating,content,answers:picked?[picked.parentElement.textContent.trim()]:[]})});
+    await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({site:'mobile',mode:${JSON.stringify(mode)},item,rating,content,${scale ? 'answers:pickedQ.map((o,i)=>SV[i][o]),extra:dropOpened' : 'answers:picked?[picked.parentElement.textContent.trim()]:[]'}})});
     ${after}
   });
   </script>`,
@@ -217,7 +259,8 @@ function writePage(item, mode) {
   .score_input{position:absolute;opacity:0;width:1px;height:1px}.score_label{font-size:36px;color:#ddd;padding:0 2px;cursor:pointer}.score_label.on{color:#03c75a}.blind{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
   .star_txt{color:#777;font-size:14px}.qbox{border-top:1px solid #eee;padding:12px 0}.q_title{font-weight:700;margin:0 0 8px}.q_title em{color:#e52528;font-style:normal;font-size:12px}.q_opts{display:flex;gap:12px;flex-wrap:wrap}
   #content{width:100%;height:160px;box-sizing:border-box;border:1px solid #ddd;border-radius:8px;padding:12px;font:inherit}.guide{font-size:12px;color:#999;margin:4px 0}
-  .submit{width:100%;margin-top:14px;padding:15px;border:0;border-radius:8px;background:#03c75a;color:#fff;font:inherit;font-weight:700}.done{padding:40px 16px;text-align:center;font-weight:700}`);
+  .submit{width:100%;margin-top:14px;padding:15px;border:0;border-radius:8px;background:#03c75a;color:#fff;font:inherit;font-weight:700}.done{padding:40px 16px;text-align:center;font-weight:700}
+  ${scale ? SCALE_STYLE : ''}`);
 }
 
 function donePage(state, mode) {
@@ -237,7 +280,7 @@ export function handleMobile(url, state, send) {
   if (p === '/m/naver/review/write') {
     const item = MOBILE_ITEMS.find((i) => i.id === url.searchParams.get('item'));
     if (!item || mode === 'modal') return false;
-    send(200, writePage(item, mode));
+    send(200, writePage(item, mode, url.searchParams.get('form') || ''));
     return true;
   }
   if (p === '/m/naver/review/done') { send(200, donePage(state, mode)); return true; }

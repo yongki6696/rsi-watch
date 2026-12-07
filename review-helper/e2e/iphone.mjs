@@ -483,6 +483,21 @@ test('작성 화면을 직접 열어도, 별점을 누르면 추가 질문까지
   assert.deepEqual(env.errors, []);
 });
 
+test('실제 네이버처럼 동그라미 세 개로 고르는 질문이 여럿이고 다음 질문이 늦게 나와도, 모두 별점에 맞는 답(5점은 가장 좋은 답)을 고르고 (선택) 칸은 두고 올린다', T, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/review/write?item=m1&mode=page&form=scale`);
+  const five = ui(page, '.bar [data-rate="5"]');
+  await five.waitFor({ timeout: 15000 });
+  await five.click();
+  await until(() => env.demo.state.received.length === 1, 30000, '등록');
+  const [r] = env.demo.state.received;
+  assert.deepEqual([r.item, r.rating, r.answers], ['m1', 5, ['촉촉해요', '아주좋아요', '아주만족해요']]);
+  assert.equal(r.extra, false, "'(선택)'인 피부 타입·관심사 칸은 누르지 않는다");
+  assert.deepEqual(env.errors, []);
+});
+
 test('끝내 못 찾은 상품은 이유와 함께 요약에 남기고, [못 올린 N개 다시 하기]로 다시 해 볼 수 있다', T, async (t) => {
   const env = await setup();
   t.after(env.close);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         네이버 리뷰 도우미
 // @namespace    https://github.com/yongki6696/rsi-watch
-// @version      1.3.2
+// @version      1.3.3
 // @description  네이버페이 결제내역에서 상품마다 별점만 고르면, 별점에 맞는 글을 써서 리뷰를 차례로 올려요.
 // @match        *://*.naver.com/*
 // @exclude      *://nid.naver.com/*
@@ -69,6 +69,10 @@ const TONE_RULES = [
 
 // '자극·소음·냄새'처럼 없을수록 좋은 것을 묻는 질문: 없어요·적어요·약해요가 좋은 답이다
 const LESS_IS_BETTER = /(자극|소음|냄새|끈적|부작용|트러블|이염|보풀|털빠짐|변색|누수|발열|흔들림|번짐|뭉침|당김|흡착자국|잔여감)/;
+// 다만 '트러블케어가 되었나요?'처럼 그것을 줄여 주는지 묻는 질문은 아니다
+const CARE_FOR = /(케어|개선|완화|진정|예방|방지|커버|잡아)/;
+// 중간 답 중에서도 '보통이에요·잘 모르겠어요'처럼 겪은 일을 지어내지 않는 답을 먼저 (예: '조금 있었어요'보다 '잘모르겠어요')
+const PURE_NEUTRAL = /(보통|무난|중간|모르겠|평범|그저그래|그럭저럭|해당없|상관없|애매|쏘쏘)/;
 // '보습력·흡입력'처럼 셀수록 좋은 것을 묻는 질문: 강해요·오래가요가 좋은 답이다
 const MORE_IS_BETTER = /(력|성능|파워|효과|내구|지속|세기|출력)/;
 
@@ -81,7 +85,7 @@ function optionTone(label, question = '') {
   const t = toneText(label);
   if (!t) return null;
   const q = toneText(question);
-  if (q && LESS_IS_BETTER.test(q)) {
+  if (q && LESS_IS_BETTER.test(q) && !CARE_FOR.test(q)) {
     if (/(전혀없|하나도없|없어|없음|없는편|없다|안나|안남|적어|적음|약해|약함|조용|덜)/.test(t)) return 1;
     if (/(보통|중간|조금|약간|살짝)/.test(t)) return 0;
     if (/(있어|있음|있다|많아|많음|심해|심함|강해|강함|나요|남|커요)/.test(t)) return -1;
@@ -112,21 +116,41 @@ function chooseAnswer(labels, rating, question = '') {
     return best;
   }
   const tones = list.map((l) => optionTone(l, question));
-  const first = (v) => tones.findIndex((t) => t === v);
-  const has = (v) => first(v) >= 0;
+  const all = (v) => tones.map((t, i) => (t === v ? i : -1)).filter((i) => i >= 0);
+  const has = (v) => all(v).length > 0;
+  // 좋은 답이 여럿이면 질문이 묻는 말이 든 답 (촉촉함은 어떤가요? → 적당해요보다 촉촉해요). 없으면 앞의 것
+  const grams = subjectGrams(question);
+  const good = (v) => {
+    const ids = all(v);
+    const hit = ids.length > 1 ? ids.find((i) => grams.some((g) => toneText(list[i]).includes(g))) : undefined;
+    return hit !== undefined ? hit : ids[0];
+  };
+  const neutral = () => {
+    const ids = all(0);
+    const pure = ids.find((i) => PURE_NEUTRAL.test(toneText(list[i])));
+    return pure !== undefined ? pure : ids[0];
+  };
   if (r >= 4) {
-    if (r === 4 && has(2) && has(1)) return first(1);
+    if (r === 4 && has(2) && has(1)) return good(1);
     const known = tones.filter((t) => t !== null);
     if (!known.length) return -1;
     const top = Math.max(...known);
-    if (top > 0) return first(top);
+    if (top > 0) return good(top);
     // 좋은 답이 없는 질문(예: 강해요·보통이에요·약해요)은, 나쁜 답이 있을 때만 중간 답을 고른다
-    if (top === 0 && known.some((t) => t < 0)) return first(0);
+    if (top === 0 && known.some((t) => t < 0)) return neutral();
     return -1;
   }
-  if (has(0)) return first(0);
-  if (r === 3 && has(1)) return first(1);
+  if (has(0)) return neutral();
+  if (r === 3 && has(1)) return good(1);
   return -1;
+}
+
+/** 질문이 묻는 말의 두 글자 조각들 ('촉촉함은 어떤가요?' → 촉촉·촉함·함은) */
+function subjectGrams(question) {
+  const s = toneText(question).replace(/(어떠|어떤|어때|있나|없나|되었|되나|됐나|나요|인가|할까).*$/, '');
+  const out = [];
+  for (let i = 0; i + 2 <= s.length; i++) out.push(s.slice(i, i + 2));
+  return out;
 }
 
 // ---------------------------------------------------------------- lib/draft.js
@@ -280,7 +304,7 @@ function tagLabels(ids, group) {
 //   pageOutcome()   등록 뒤 성공/실패 신호 읽기
 //   outline()       원인 찾기용: '리뷰'·별점·글칸 근처 요소를 짧게 요약
 function installAgent() {
-  const VERSION = 14;
+  const VERSION = 15;
   if (window.__rh && window.__rh.version === VERSION) return VERSION;
 
   const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -950,12 +974,22 @@ function installAgent() {
   }
 
   // 별점 말고 고르는 질문들 (예: "맛은 어떤가요?")
+  // 질문처럼 생긴 글: 선택지 바로 앞에 있는 것을 먼저 쓴다. 질문 여럿이 한 칸 안에 이어 있으면
+  // 점수가 가장 높은 글이 앞 질문의 것일 수 있다 ('촉촉함은 어떤가요?' 아래 '트러블케어가 되었나요?').
+  const NEAR_Q = /(\?|어떠|어떤|어때|나요|까요|정도|느낌|평가)/;
   function questionTextFor(container, firstOpt) {
     let best = '';
     let bestScore = -1;
+    let near = '';
+    // 앞 질문의 선택지(단추·입력칸)보다 앞에 있는 글은 앞 질문의 것이다
+    let prevCtl = null;
+    for (const c of container.querySelectorAll('input,button,select,textarea,[role="radio"],[role="button"]')) {
+      if (c !== firstOpt && !c.contains(firstOpt) && !firstOpt.contains(c) && docOrder(c, firstOpt) < 0) prevCtl = c;
+    }
     for (const el of container.querySelectorAll('legend,h1,h2,h3,h4,h5,h6,dt,strong,b,p,label,span,div,em')) {
       if (el.contains(firstOpt) || el.querySelector('input,button,textarea,select')) continue;
       if (docOrder(el, firstOpt) > 0) continue;
+      if (prevCtl && (el.contains(prevCtl) || docOrder(el, prevCtl) < 0)) continue;
       const t = textOf(el);
       if (t.length < 2 || t.length > 80 || /^[\s*()]*(필수|선택)?[\s*()]*$/.test(t)) continue;
       let s = 1;
@@ -963,8 +997,9 @@ function installAgent() {
       if (/(어떠|어떤|어때|만족|정도|느낌|평가)/.test(t)) s += 1;
       if (t.length >= 4) s += 1;
       if (s >= bestScore) { bestScore = s; best = t; }
+      if (NEAR_Q.test(t)) near = t; // 문서 차례로 보므로 마지막 것이 선택지에 가장 가깝다
     }
-    if (best) return best.replace(/\s*\(?필수\)?\s*$/, '').replace(/\s*\*\s*$/, '');
+    if (near || best) return (near || best).replace(/\s*\(?필수\)?\s*$/, '').replace(/\s*\*\s*$/, '');
     let prev = container.previousElementSibling;
     for (let i = 0; prev && i < 2; i++, prev = prev.previousElementSibling) {
       const t = textOf(prev);
@@ -972,6 +1007,29 @@ function installAgent() {
     }
     return norm(container.getAttribute('aria-label') || '');
   }
+
+  /**
+   * 선택지에 글자가 없을 때 (예: 동그라미 ○─○─○ 만 있고 글자는 아랫줄 '별로예요 잘모르겠어요 아주좋아요'):
+   * 선택지 묶음 바로 아래·위 줄에서 선택지 수와 같은 개수의 짧은 글자를 찾아 차례로 맞춘다. 못 찾으면 null.
+   */
+  function rowLabels(group, n) {
+    const tryRow = (row) => {
+      if (!row || row.nodeType !== 1 || !isVisible(row) || row.querySelector('input,button,textarea,select,[role="radio"],[role="button"]')) return null;
+      let items = [...row.children].filter(isVisible);
+      if (items.length === 1 && items[0].children.length) items = [...items[0].children].filter(isVisible); // 한 겹 더 싸인 줄
+      if (items.length !== n) return null;
+      const texts = items.map(textOf);
+      return texts.every((t) => t && t.length <= 15) ? texts : null;
+    };
+    for (let el = group, depth = 0; el && depth < 2; el = el.parentElement, depth++) {
+      const got = tryRow(el.nextElementSibling) || tryRow(el.previousElementSibling);
+      if (got) return got;
+    }
+    return null;
+  }
+
+  /** 선택지 글자: 보이는 글자 → aria-label·title (글자 없는 동그라미 단추) */
+  const optLabel = (el) => textOf(el) || norm((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || '');
 
   function findQuestions(root, stars, textEl) {
     const starEls = stars ? stars.els : [];
@@ -999,8 +1057,12 @@ function installAgent() {
         used.add(el);
         used.add(r);
         if (lab) used.add(lab);
-        return { el, label: labelText(r) || norm(r.value) };
+        return { el, label: labelText(r) || norm(r.getAttribute('aria-label') || r.getAttribute('title') || '') };
       });
+      if (opts.some((o) => !o.label)) {
+        const row = box && rowLabels(box, opts.length);
+        opts.forEach((o, j) => { o.label = (row && row[j]) || o.label || norm(list[j].value); });
+      }
       const container = (box && box.parentElement) || box || root;
       out.push({
         text: questionTextFor(container, list[0]) || '선택 항목',
@@ -1017,39 +1079,56 @@ function installAgent() {
       radios.forEach((r) => used.add(r));
       const by = g.getAttribute('aria-labelledby');
       const labelled = by ? by.split(/\s+/).map((id) => textOf(document.getElementById(id))).join(' ') : '';
+      let labels = radios.map(optLabel);
+      if (labels.some((l) => !l)) { const row = rowLabels(g, radios.length); if (row) labels = row; }
       out.push({
         text: norm(g.getAttribute('aria-label')) || labelled || questionTextFor(g.parentElement || g, radios[0]) || '선택 항목',
         required: g.getAttribute('aria-required') === 'true',
-        options: radios.map((r) => ({ el: r, label: textOf(r) || norm(r.getAttribute('aria-label')) })),
+        options: radios.map((r, j) => ({ el: r, label: labels[j] || '' })),
         selected: radios.findIndex((r) => r.getAttribute('aria-checked') === 'true'),
       });
     }
 
+    // 단추 묶음 (예: [편해요] [보통이에요] [불편해요], 또는 선을 잇는 동그라미 ○─○─○ 와 아랫줄 글자)
     const QUESTION_LIKE = /(\?|어떠|어떤|어때|만족|느낌|정도|맞나요|괜찮|평가)/;
+    const OPT_SEL = 'button,[role="button"],[role="radio"],[role="option"],label,a';
     for (const p of root.querySelectorAll('ul,ol,div,fieldset,span')) {
       if (textEl && p.contains(textEl)) continue;
       const kids = [...p.children].filter(isVisible);
-      if (kids.length < 2 || kids.length > 7) continue;
-      const btns = kids.map((k) => (k.matches('button,[role="button"],label,a') ? k : k.querySelector('button,[role="button"],label,a'))).filter(Boolean);
-      if (btns.length !== kids.length) continue;
+      if (kids.length < 2 || kids.length > 9) continue;
+      const pairs = kids.map((k) => [k, k.matches(OPT_SEL) ? k : k.querySelector(OPT_SEL)]);
+      const btns = pairs.map((x) => x[1]).filter(Boolean);
+      if (btns.length < 2 || btns.length > 7) continue;
+      if (pairs.some(([k, b]) => !b && textOf(k))) continue; // 단추가 아닌 칸은 글자 없는 장식(동그라미를 잇는 선 등)만
       if (btns.some((b) => isUsed(b) || inStars(b) || starEls.includes(b))) continue;
-      const labels = btns.map(textOf);
+      let labels = btns.map(optLabel);
+      if (labels.some((l) => !l)) {
+        const row = rowLabels(p, btns.length);
+        if (!row) continue;
+        labels = row;
+      }
       if (labels.some((l) => !l || l.length > 15)) continue;
       if (labels.some((l) => SUBMIT_PRIMARY.test(l) || SUBMIT_SECONDARY.test(l) || CANCEL_RE.test(l) || /사진|첨부|파일|이미지|동영상/.test(l))) continue;
       const q = questionTextFor(p.parentElement || p, btns[0]);
       if (!q || !QUESTION_LIKE.test(q)) continue;
       btns.forEach((b) => used.add(b));
-      out.push({ text: q, required: /필수|\*/.test(q), options: btns.map((b, j) => ({ el: b, label: labels[j] })), selected: btns.findIndex((b) => activeState(b) === true) });
+      const on = pairs.filter((x) => x[1]).map(([k, b]) => activeState(b) === true || (k !== b && activeState(k) === true));
+      out.push({ text: q, required: /필수|\*/.test(q), options: btns.map((b, j) => ({ el: b, label: labels[j] })), selected: on.indexOf(true) });
     }
 
     clearMarks(['data-rh-opt']);
-    return out.slice(0, 8).map((q, i) => {
+    return out.slice(0, 10).map((q, i) => {
       const options = q.options.map((o, j) => {
         const id = 'q' + i + 'o' + j;
         o.el.setAttribute('data-rh-opt', id);
         return { id, label: o.label.slice(0, 40) };
       });
-      return { id: 'q' + i, text: q.text.slice(0, 80), required: q.required, options, selected: q.selected >= 0 ? options[q.selected].id : null };
+      const text = q.text.slice(0, 80);
+      return {
+        id: 'q' + i, text, required: q.required,
+        optional: /\(\s*선택\s*\)|선택\s*사항/.test(text), // '(선택)'이라고 적힌 질문(피부 타입 등)은 사용자 몫
+        options, selected: q.selected >= 0 ? options[q.selected].id : null,
+      };
     });
   }
 
@@ -1266,7 +1345,7 @@ function installAgent() {
 //    좋고 나쁨을 알 수 없는 질문은 사용자가 직접 고른다. 설정에서 끌 수 있다.
 //  - 별점이 제대로 눌렸는지 확인할 수 없으면 등록하지 않고 사용자에게 확인을 맡긴다.
 
-const RH_VERSION = "1.3.2";
+const RH_VERSION = "1.3.3";
 const IS_TOP = window.top === window;
 const KEYS = { queue: 'rh.queue', history: 'rh.history', settings: 'rh.settings', collect: 'rh.collect' };
 const OPEN_WAIT = 12000; // 리뷰쓰기를 누른 뒤 작성 화면을 기다리는 시간 (넘으면 직접 눌러 달라고 한다: 새 창이 막혔을 때)
@@ -1613,37 +1692,67 @@ const optSig = (el) => (el ? [el.className, el.getAttribute('aria-checked'), el.
   el.getAttribute('data-state'), el.checked, el.firstElementChild ? el.firstElementChild.className : ''].join('|') : '');
 
 /**
+ * 같은 질문을 다시 찾을 때 쓰는 열쇠: 질문 글자 + 선택지 글자 (+ 똑같은 것이 여럿이면 몇 번째인지).
+ * 질문 글자만으로 찾으면, 글자가 같게 읽힌 질문 여럿 중 첫 번째만 계속 누르게 된다.
+ */
+function questionKeys(qs) {
+  const seen = new Map();
+  return qs.map((q) => {
+    const base = q.text + '|' + q.options.map((o) => o.label).join('/');
+    const n = (seen.get(base) || 0) + 1;
+    seen.set(base, n);
+    return base + '#' + n;
+  });
+}
+
+/** 방금 누른 선택지가 든 질문 (화면이 다시 그려지지 않았으면 같은 요소로 찾는다) */
+function questionOf(info, el) {
+  const id = el && el.isConnected ? el.getAttribute('data-rh-opt') : '';
+  return (id && info && (info.questions || []).find((q) => q.options.some((o) => o.id === id))) || null;
+}
+
+/**
  * 고른 별점에 맞춰 추가 질문에 답한다 (lib/answers.js의 chooseAnswer). 고른 답 목록을 돌려준다.
- * 좋고 나쁨을 알 수 없는 질문은 건드리지 않는다.
+ * 하나 답할 때마다 화면을 다시 읽는다: 답을 골라야 다음 질문이 나오는 화면도 있다.
+ * 좋고 나쁨을 알 수 없는 질문과 '(선택)'이라고 적힌 질문(피부 타입 등)은 건드리지 않는다.
  * @param {boolean} includeOptional 꼭 답하라는 표시가 없는 질문도 답한다 (등록 버튼이 안 눌리거나, 골라 달라는 오류가 났을 때)
  */
 async function answerQuestions(rating, { includeOptional = false } = {}) {
   const picked = [];
+  const tried = new Set();
   let info = reanalyze(null);
-  if (!info) return picked;
-  const todo = (info.questions || []).filter((q) => !q.selected && (q.required || includeOptional));
-  for (const q0 of todo) {
+  let waitedNew = false;
+  for (let round = 0; info && round < 20; round++) {
+    const qs = info.questions || [];
+    const keys = questionKeys(qs);
+    const i = qs.findIndex((q, j) => !q.selected && !q.optional && !tried.has(keys[j]) && (q.required || includeOptional));
+    if (i < 0) {
+      // 답을 고르자마자 다음 질문이 늦게 나오는 화면: 한 번만 조금 더 기다려 본다
+      if (picked.length && !waitedNew) { waitedNew = true; await sleep(700); info = reanalyze(info); continue; }
+      break;
+    }
+    const q0 = qs[i];
+    tried.add(keys[i]);
     const labels = q0.options.map((o) => o.label);
     const idx = chooseAnswer(labels, rating, q0.text);
     if (idx < 0) continue;
     const label = labels[idx];
+    const el = document.querySelector(`[data-rh-opt="${q0.options[idx].id}"]`);
     for (const how of [0, 1, 2]) {
-      const q = (info.questions || []).find((x) => x.text === q0.text) || q0;
-      const opt = q.options.find((o) => o.label === label) || q.options[idx];
-      const el = opt ? document.querySelector(`[data-rh-opt="${opt.id}"]`) : null;
-      if (!el) break;
+      if (!el || !el.isConnected) break;
       const before = optSig(el);
       press(el, how);
       await sleep(300);
       info = reanalyze(info);
-      const after = (info.questions || []).find((x) => x.text === q0.text);
+      const after = questionOf(info, el) || (() => { const n = info ? info.questions || [] : []; const k = questionKeys(n).indexOf(keys[i]); return k >= 0 ? n[k] : null; })();
       if (after && after.selected) {
         const got = (after.options.find((o) => o.id === after.selected) || {}).label || label;
         picked.push({ question: q0.text, label: got, unsure: got !== label });
+        waitedNew = false;
         break;
       }
       // 모양이 바뀌었거나 화면이 다시 그려졌는데 골라졌는지 읽을 수 없으면 더 누르지 않는다 (또 누르면 풀릴 수 있다)
-      if (!el.isConnected || optSig(el) !== before) { picked.push({ question: q0.text, label, unsure: true }); break; }
+      if (!el.isConnected || optSig(el) !== before || !after) { picked.push({ question: q0.text, label, unsure: true }); waitedNew = false; break; }
     }
   }
   return picked;
@@ -1715,6 +1824,12 @@ async function runForm(rating, task, form) {
       return ask(task, rating, title, `별이 ${rating}개 채워졌는지 확인하고 [등록]을 눌러 주세요. (다르면 화면의 별을 직접 눌러 고쳐 주세요)`);
     }
     if (info.submitDisabled) {
+      const left = (info.questions || []).filter((q) => !q.selected && !q.optional);
+      if (left.length) {
+        scrollToQuestion(left[0]);
+        const why = settings.autoAnswer ? '별점에 맞는 답을 고를 수 없는 질문이에요. ' : '';
+        return ask(task, rating, title, `${why}"${left[0].text}"는 직접 골라 주세요. 고른 뒤 [등록]을 누르면 올려요.`);
+      }
       return ask(task, rating, title, '등록 버튼이 아직 눌리지 않아요. 빠진 칸이 있는지 확인하고 [등록]을 눌러 주세요.');
     }
     if (!settings.autoSubmit) {

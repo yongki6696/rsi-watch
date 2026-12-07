@@ -31,6 +31,10 @@ const TONE_RULES = [
 
 // '자극·소음·냄새'처럼 없을수록 좋은 것을 묻는 질문: 없어요·적어요·약해요가 좋은 답이다
 const LESS_IS_BETTER = /(자극|소음|냄새|끈적|부작용|트러블|이염|보풀|털빠짐|변색|누수|발열|흔들림|번짐|뭉침|당김|흡착자국|잔여감)/;
+// 다만 '트러블케어가 되었나요?'처럼 그것을 줄여 주는지 묻는 질문은 아니다
+const CARE_FOR = /(케어|개선|완화|진정|예방|방지|커버|잡아)/;
+// 중간 답 중에서도 '보통이에요·잘 모르겠어요'처럼 겪은 일을 지어내지 않는 답을 먼저 (예: '조금 있었어요'보다 '잘모르겠어요')
+const PURE_NEUTRAL = /(보통|무난|중간|모르겠|평범|그저그래|그럭저럭|해당없|상관없|애매|쏘쏘)/;
 // '보습력·흡입력'처럼 셀수록 좋은 것을 묻는 질문: 강해요·오래가요가 좋은 답이다
 const MORE_IS_BETTER = /(력|성능|파워|효과|내구|지속|세기|출력)/;
 
@@ -43,7 +47,7 @@ export function optionTone(label, question = '') {
   const t = toneText(label);
   if (!t) return null;
   const q = toneText(question);
-  if (q && LESS_IS_BETTER.test(q)) {
+  if (q && LESS_IS_BETTER.test(q) && !CARE_FOR.test(q)) {
     if (/(전혀없|하나도없|없어|없음|없는편|없다|안나|안남|적어|적음|약해|약함|조용|덜)/.test(t)) return 1;
     if (/(보통|중간|조금|약간|살짝)/.test(t)) return 0;
     if (/(있어|있음|있다|많아|많음|심해|심함|강해|강함|나요|남|커요)/.test(t)) return -1;
@@ -74,19 +78,39 @@ export function chooseAnswer(labels, rating, question = '') {
     return best;
   }
   const tones = list.map((l) => optionTone(l, question));
-  const first = (v) => tones.findIndex((t) => t === v);
-  const has = (v) => first(v) >= 0;
+  const all = (v) => tones.map((t, i) => (t === v ? i : -1)).filter((i) => i >= 0);
+  const has = (v) => all(v).length > 0;
+  // 좋은 답이 여럿이면 질문이 묻는 말이 든 답 (촉촉함은 어떤가요? → 적당해요보다 촉촉해요). 없으면 앞의 것
+  const grams = subjectGrams(question);
+  const good = (v) => {
+    const ids = all(v);
+    const hit = ids.length > 1 ? ids.find((i) => grams.some((g) => toneText(list[i]).includes(g))) : undefined;
+    return hit !== undefined ? hit : ids[0];
+  };
+  const neutral = () => {
+    const ids = all(0);
+    const pure = ids.find((i) => PURE_NEUTRAL.test(toneText(list[i])));
+    return pure !== undefined ? pure : ids[0];
+  };
   if (r >= 4) {
-    if (r === 4 && has(2) && has(1)) return first(1);
+    if (r === 4 && has(2) && has(1)) return good(1);
     const known = tones.filter((t) => t !== null);
     if (!known.length) return -1;
     const top = Math.max(...known);
-    if (top > 0) return first(top);
+    if (top > 0) return good(top);
     // 좋은 답이 없는 질문(예: 강해요·보통이에요·약해요)은, 나쁜 답이 있을 때만 중간 답을 고른다
-    if (top === 0 && known.some((t) => t < 0)) return first(0);
+    if (top === 0 && known.some((t) => t < 0)) return neutral();
     return -1;
   }
-  if (has(0)) return first(0);
-  if (r === 3 && has(1)) return first(1);
+  if (has(0)) return neutral();
+  if (r === 3 && has(1)) return good(1);
   return -1;
+}
+
+/** 질문이 묻는 말의 두 글자 조각들 ('촉촉함은 어떤가요?' → 촉촉·촉함·함은) */
+function subjectGrams(question) {
+  const s = toneText(question).replace(/(어떠|어떤|어때|있나|없나|되었|되나|됐나|나요|인가|할까).*$/, '');
+  const out = [];
+  for (let i = 0; i + 2 <= s.length; i++) out.push(s.slice(i, i + 2));
+  return out;
 }

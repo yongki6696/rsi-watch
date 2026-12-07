@@ -12,7 +12,7 @@
 //   pageOutcome()   등록 뒤 성공/실패 신호 읽기
 //   outline()       원인 찾기용: '리뷰'·별점·글칸 근처 요소를 짧게 요약
 export function installAgent() {
-  const VERSION = 14;
+  const VERSION = 15;
   if (window.__rh && window.__rh.version === VERSION) return VERSION;
 
   const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -682,12 +682,22 @@ export function installAgent() {
   }
 
   // 별점 말고 고르는 질문들 (예: "맛은 어떤가요?")
+  // 질문처럼 생긴 글: 선택지 바로 앞에 있는 것을 먼저 쓴다. 질문 여럿이 한 칸 안에 이어 있으면
+  // 점수가 가장 높은 글이 앞 질문의 것일 수 있다 ('촉촉함은 어떤가요?' 아래 '트러블케어가 되었나요?').
+  const NEAR_Q = /(\?|어떠|어떤|어때|나요|까요|정도|느낌|평가)/;
   function questionTextFor(container, firstOpt) {
     let best = '';
     let bestScore = -1;
+    let near = '';
+    // 앞 질문의 선택지(단추·입력칸)보다 앞에 있는 글은 앞 질문의 것이다
+    let prevCtl = null;
+    for (const c of container.querySelectorAll('input,button,select,textarea,[role="radio"],[role="button"]')) {
+      if (c !== firstOpt && !c.contains(firstOpt) && !firstOpt.contains(c) && docOrder(c, firstOpt) < 0) prevCtl = c;
+    }
     for (const el of container.querySelectorAll('legend,h1,h2,h3,h4,h5,h6,dt,strong,b,p,label,span,div,em')) {
       if (el.contains(firstOpt) || el.querySelector('input,button,textarea,select')) continue;
       if (docOrder(el, firstOpt) > 0) continue;
+      if (prevCtl && (el.contains(prevCtl) || docOrder(el, prevCtl) < 0)) continue;
       const t = textOf(el);
       if (t.length < 2 || t.length > 80 || /^[\s*()]*(필수|선택)?[\s*()]*$/.test(t)) continue;
       let s = 1;
@@ -695,8 +705,9 @@ export function installAgent() {
       if (/(어떠|어떤|어때|만족|정도|느낌|평가)/.test(t)) s += 1;
       if (t.length >= 4) s += 1;
       if (s >= bestScore) { bestScore = s; best = t; }
+      if (NEAR_Q.test(t)) near = t; // 문서 차례로 보므로 마지막 것이 선택지에 가장 가깝다
     }
-    if (best) return best.replace(/\s*\(?필수\)?\s*$/, '').replace(/\s*\*\s*$/, '');
+    if (near || best) return (near || best).replace(/\s*\(?필수\)?\s*$/, '').replace(/\s*\*\s*$/, '');
     let prev = container.previousElementSibling;
     for (let i = 0; prev && i < 2; i++, prev = prev.previousElementSibling) {
       const t = textOf(prev);
@@ -704,6 +715,29 @@ export function installAgent() {
     }
     return norm(container.getAttribute('aria-label') || '');
   }
+
+  /**
+   * 선택지에 글자가 없을 때 (예: 동그라미 ○─○─○ 만 있고 글자는 아랫줄 '별로예요 잘모르겠어요 아주좋아요'):
+   * 선택지 묶음 바로 아래·위 줄에서 선택지 수와 같은 개수의 짧은 글자를 찾아 차례로 맞춘다. 못 찾으면 null.
+   */
+  function rowLabels(group, n) {
+    const tryRow = (row) => {
+      if (!row || row.nodeType !== 1 || !isVisible(row) || row.querySelector('input,button,textarea,select,[role="radio"],[role="button"]')) return null;
+      let items = [...row.children].filter(isVisible);
+      if (items.length === 1 && items[0].children.length) items = [...items[0].children].filter(isVisible); // 한 겹 더 싸인 줄
+      if (items.length !== n) return null;
+      const texts = items.map(textOf);
+      return texts.every((t) => t && t.length <= 15) ? texts : null;
+    };
+    for (let el = group, depth = 0; el && depth < 2; el = el.parentElement, depth++) {
+      const got = tryRow(el.nextElementSibling) || tryRow(el.previousElementSibling);
+      if (got) return got;
+    }
+    return null;
+  }
+
+  /** 선택지 글자: 보이는 글자 → aria-label·title (글자 없는 동그라미 단추) */
+  const optLabel = (el) => textOf(el) || norm((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || '');
 
   function findQuestions(root, stars, textEl) {
     const starEls = stars ? stars.els : [];
@@ -731,8 +765,12 @@ export function installAgent() {
         used.add(el);
         used.add(r);
         if (lab) used.add(lab);
-        return { el, label: labelText(r) || norm(r.value) };
+        return { el, label: labelText(r) || norm(r.getAttribute('aria-label') || r.getAttribute('title') || '') };
       });
+      if (opts.some((o) => !o.label)) {
+        const row = box && rowLabels(box, opts.length);
+        opts.forEach((o, j) => { o.label = (row && row[j]) || o.label || norm(list[j].value); });
+      }
       const container = (box && box.parentElement) || box || root;
       out.push({
         text: questionTextFor(container, list[0]) || '선택 항목',
@@ -749,39 +787,56 @@ export function installAgent() {
       radios.forEach((r) => used.add(r));
       const by = g.getAttribute('aria-labelledby');
       const labelled = by ? by.split(/\s+/).map((id) => textOf(document.getElementById(id))).join(' ') : '';
+      let labels = radios.map(optLabel);
+      if (labels.some((l) => !l)) { const row = rowLabels(g, radios.length); if (row) labels = row; }
       out.push({
         text: norm(g.getAttribute('aria-label')) || labelled || questionTextFor(g.parentElement || g, radios[0]) || '선택 항목',
         required: g.getAttribute('aria-required') === 'true',
-        options: radios.map((r) => ({ el: r, label: textOf(r) || norm(r.getAttribute('aria-label')) })),
+        options: radios.map((r, j) => ({ el: r, label: labels[j] || '' })),
         selected: radios.findIndex((r) => r.getAttribute('aria-checked') === 'true'),
       });
     }
 
+    // 단추 묶음 (예: [편해요] [보통이에요] [불편해요], 또는 선을 잇는 동그라미 ○─○─○ 와 아랫줄 글자)
     const QUESTION_LIKE = /(\?|어떠|어떤|어때|만족|느낌|정도|맞나요|괜찮|평가)/;
+    const OPT_SEL = 'button,[role="button"],[role="radio"],[role="option"],label,a';
     for (const p of root.querySelectorAll('ul,ol,div,fieldset,span')) {
       if (textEl && p.contains(textEl)) continue;
       const kids = [...p.children].filter(isVisible);
-      if (kids.length < 2 || kids.length > 7) continue;
-      const btns = kids.map((k) => (k.matches('button,[role="button"],label,a') ? k : k.querySelector('button,[role="button"],label,a'))).filter(Boolean);
-      if (btns.length !== kids.length) continue;
+      if (kids.length < 2 || kids.length > 9) continue;
+      const pairs = kids.map((k) => [k, k.matches(OPT_SEL) ? k : k.querySelector(OPT_SEL)]);
+      const btns = pairs.map((x) => x[1]).filter(Boolean);
+      if (btns.length < 2 || btns.length > 7) continue;
+      if (pairs.some(([k, b]) => !b && textOf(k))) continue; // 단추가 아닌 칸은 글자 없는 장식(동그라미를 잇는 선 등)만
       if (btns.some((b) => isUsed(b) || inStars(b) || starEls.includes(b))) continue;
-      const labels = btns.map(textOf);
+      let labels = btns.map(optLabel);
+      if (labels.some((l) => !l)) {
+        const row = rowLabels(p, btns.length);
+        if (!row) continue;
+        labels = row;
+      }
       if (labels.some((l) => !l || l.length > 15)) continue;
       if (labels.some((l) => SUBMIT_PRIMARY.test(l) || SUBMIT_SECONDARY.test(l) || CANCEL_RE.test(l) || /사진|첨부|파일|이미지|동영상/.test(l))) continue;
       const q = questionTextFor(p.parentElement || p, btns[0]);
       if (!q || !QUESTION_LIKE.test(q)) continue;
       btns.forEach((b) => used.add(b));
-      out.push({ text: q, required: /필수|\*/.test(q), options: btns.map((b, j) => ({ el: b, label: labels[j] })), selected: btns.findIndex((b) => activeState(b) === true) });
+      const on = pairs.filter((x) => x[1]).map(([k, b]) => activeState(b) === true || (k !== b && activeState(k) === true));
+      out.push({ text: q, required: /필수|\*/.test(q), options: btns.map((b, j) => ({ el: b, label: labels[j] })), selected: on.indexOf(true) });
     }
 
     clearMarks(['data-rh-opt']);
-    return out.slice(0, 8).map((q, i) => {
+    return out.slice(0, 10).map((q, i) => {
       const options = q.options.map((o, j) => {
         const id = 'q' + i + 'o' + j;
         o.el.setAttribute('data-rh-opt', id);
         return { id, label: o.label.slice(0, 40) };
       });
-      return { id: 'q' + i, text: q.text.slice(0, 80), required: q.required, options, selected: q.selected >= 0 ? options[q.selected].id : null };
+      const text = q.text.slice(0, 80);
+      return {
+        id: 'q' + i, text, required: q.required,
+        optional: /\(\s*선택\s*\)|선택\s*사항/.test(text), // '(선택)'이라고 적힌 질문(피부 타입 등)은 사용자 몫
+        options, selected: q.selected >= 0 ? options[q.selected].id : null,
+      };
     });
   }
 
