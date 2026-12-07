@@ -1635,7 +1635,7 @@ const UI = (() => {
         ? h('div', { class: 'finding', 'data-finding': '1' }, findingText(job),
           h('button', { class: 'linkish', 'data-act': 'stop-find', onclick: stopCollect }, '그만 찾기'))
         : items.length
-          ? h('div', { class: 'muted' }, `상품마다 별점을 고르고 [올리기]를 누르면, 별점에 맞는 글을 써서 하나씩 올려요. 안 올릴 상품은 별을 비워 두세요.${pages.size ? ` (${new Set(pages.values()).size}페이지에서 모았어요)` : ''}`)
+          ? h('div', { class: 'muted' }, `상품마다 별점을 고르고 [올리기]를 누르면, 별점에 맞는 글을 써서 하나씩 올려요. 안 올릴 상품은 별을 비워 두세요.${pages.size ? ` (${new Set(pages.values()).size}개 페이지에서 모았어요)` : ''}`)
           : h('div', { class: 'muted', 'data-none': '1' }, '리뷰 쓸 상품을 못 찾았어요. 이미 다 썼거나, 리뷰를 쓸 수 있는 기간이 지났을 수 있어요.'),
       cover ? h('div', { class: 'cover', 'data-coverage': '1' }, cover) : null,
       ...rows,
