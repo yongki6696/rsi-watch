@@ -802,26 +802,56 @@ function listSettled(scan, quick = false) {
 
 /**
  * 목록을 더 불러온다: [더보기]가 있으면 누르고, 없으면 끝까지 내린다 (내리면 더 나오는 목록).
- * @returns {'loading'|'none'} loading: 불러오는 중이니 다음 바퀴에 다시 본다 · none: 더 나올 것이 없다
+ * [더보기]를 눌러도 안 늘면 다른 방법으로 다시 누르고 (click → 포인터 → 터치), 그래도 안 늘면 끝까지 내려 본다. 통한 방법은 기억한다.
+ * 늘었는지는 리뷰쓰기 버튼 수·화면 높이·li 수와 함께 상품 카드 수로 본다 (안쪽 칸에서 스크롤되고 카드가 li가 아닌 목록도 있어서).
+ * @returns {'loading'|'none'} loading: 불러오는 중이니 다음 바퀴에 다시 본다 · none: 더 나올 것이 없다 (m.why: end · max · nomore)
  */
 function loadMore(scan) {
-  if (!state.more || state.more.url !== here()) state.more = { url: here(), n: 0, idle: 0, grew: 0, sig: '', until: 0, paged: Boolean(pagerNow()) };
+  if (!state.more || state.more.url !== here()) {
+    const pg = pagerNow();
+    const first = typeof state.moreHow === 'number' ? state.moreHow : 0;
+    state.more = { url: here(), n: 0, idle: 0, grew: 0, grewScroll: 0, sig: '', until: 0, paged: Boolean(pg && pg.nums.length), plan: [...new Set([first, 0, 1, 2])], k: 0, act: '', how: 0, presses: 0, scrolls: 0, scrollIdle: 0 };
+  }
   const m = state.more;
   const a = agent();
-  const sig = `${scan.targets.length}|${a.listSize()}`;
+  const sig = `${scan.targets.length}|${a.listSize()}|${printNow().length}`;
   if (m.until) {
     if (sig === m.sig && now() < m.until) return 'loading'; // 늘어나기를 기다린다
-    if (sig === m.sig) m.idle += 1;
-    else { m.idle = 0; m.grew += 1; }
     m.until = 0;
+    if (sig !== m.sig) {
+      m.idle = 0;
+      m.grew += 1;
+      if (m.act === 'press') state.moreHow = m.how; // 통한 방법은 다음에도 먼저 쓴다
+      else { m.scrollIdle = 0; m.grewScroll += 1; }
+    } else {
+      m.idle += 1;
+      if (m.act === 'press') m.k += 1; // 이 방법으로 눌러서는 안 는다
+      else m.scrollIdle += 1;
+    }
   }
+  // [더보기]를 눌렀는데 한 번도 안 늘었으면 nomore (단추는 있는데 더 불러오지 못했다).
+  // 페이지 번호가 있는 목록은 번호로 넘기므로, 안 느는 [더보기]는 목록을 불러오는 단추가 아닌 것으로 본다
+  const end = () => { m.why = m.grew || !m.presses || m.paged ? 'end' : 'nomore'; return 'none'; };
   // 페이지 번호가 있는 목록은 내려도 잘 안 늘어나니 한 번만 더 본다
-  if (m.idle >= (m.paged ? 1 : 2)) { m.why = 'end'; return 'none'; }
+  if (m.paged && m.idle >= 1) return end();
   if (m.n >= MAX_MORE) { m.why = 'max'; return 'none'; }
-  if (a.markMore()) press(document.querySelector('[data-rh-more="1"]'), 0);
-  else if (a.scrollEnd() === 'none') { m.idle = 9; m.why = 'end'; return 'none'; } // [더보기]도 없고 내릴 곳도 없다
+  const btn = m.k < m.plan.length && a.markMore() ? document.querySelector('[data-rh-more="1"]') : null;
+  if (btn) {
+    m.act = 'press';
+    m.how = m.plan[m.k];
+    m.presses += 1;
+    press(btn, m.how);
+  } else {
+    if (m.scrollIdle >= 2) return end(); // 내려도 두 번 안 늘었다
+    if (a.scrollEnd() === 'none') return end(); // [더보기]도 없고 내릴 곳도 없다
+    m.act = 'scroll';
+    m.scrolls += 1;
+  }
   m.n += 1;
-  m.sig = sig;
+  // 내린 뒤에는 그 자리에서 다시 잰다 (안쪽 스크롤 칸을 처음 찾으면 크기에 그 칸이 더해져서, 늘어난 것으로 잘못 보지 않게).
+  // 누른 뒤에는 누르기 전 것으로 둔다 (누르자마자 숨은 상품이 나타나는 목록도 있어서)
+  if (m.act === 'scroll') m.sig = `${scan.targets.length}|${a.listSize()}|${printNow().length}`;
+  else m.sig = sig;
   m.until = now() + LOAD_WAIT;
   return 'loading';
 }
@@ -1115,8 +1145,11 @@ async function driveQueue(q, scan) {
     // 목록이 아직 다 안 그려졌으면 기다린다 (돌아오자마자 '없다'고 치지 않는다). 방금 페이지를 넘겼으면 화면 글자까지 보고 빨리 판단한다.
     if (!listSettled(scan, now() - (state.pageMoved || 0) < 60000)) return UI.progress(q);
     if (movePageFor(q, next) === 'moving') return UI.progress(q);
-    // [더보기]·끝까지 내리기로 더 불러와 본다
-    if (loadMore(scan) === 'loading') return UI.progress(q);
+    // [더보기]·끝까지 내리기로 더 불러와 본다 (모을 때 통한 누르는 방법으로)
+    if (typeof q.moreHow === 'number' && typeof state.moreHow !== 'number') state.moreHow = q.moreHow;
+    const lm = loadMore(scan);
+    if (typeof state.moreHow === 'number') q.moreHow = state.moreHow;
+    if (lm === 'loading') return UI.progress(q);
     failItem(next, next.pageStuck ? `${next.pageNo}페이지로 넘어가지 못했어요 (페이지 번호를 눌러도 목록이 안 바뀌어요)` : '목록에서 이 상품을 찾지 못했어요 (이미 썼거나 기간이 지났을 수 있어요)', true);
     await saveQueue(q);
     schedule(300);
@@ -1149,7 +1182,7 @@ function startQueue(targets) {
   if (!items.length) { UI.toast('별점을 먼저 골라 주세요.'); return; }
   const job = state.job;
   const listUrl = job && !job.used ? job.startUrl : here();
-  const q = { id: now(), createdAt: now(), active: true, listUrl, items, cur: 0, rev: 0, pressHow: job && !job.used ? job.pressHow || 0 : 0 };
+  const q = { id: now(), createdAt: now(), active: true, listUrl, items, cur: 0, rev: 0, pressHow: job && !job.used ? job.pressHow || 0 : 0, moreHow: job && !job.used ? job.moreHow : undefined };
   state.picks.clear();
   if (job && !job.used) { job.used = true; job.sheet = false; saveJob(job); }
   UI.closeSheet();
@@ -1224,8 +1257,8 @@ async function openList() {
   const reuse = job && !job.used && !job.closedEarly && now() - (job.at || 0) < JOB_FRESH && pathOf(job.startUrl) === pathOf(here()) && job.phase !== 'back' && (job.phase !== 'done' || job.items.length > 0);
   if (!reuse) {
     const pg = pagerNow();
-    // 2페이지 이상에서 눌렀거나 지금 몇 페이지인지 모르면 1페이지부터 모은다 (phase 'first')
-    const first = Boolean(pg && (pg.cur > 1 || (!pg.cur && pg.nums.includes(1))));
+    // 열어 둔 페이지부터 뒤(오래된 주문) 쪽으로 모은다. 지금 몇 페이지인지 알 수 없을 때만 1페이지부터 (phase 'first')
+    const first = Boolean(pg && !pg.cur && pg.nums.includes(1));
     job = { id: now(), createdAt: now(), startUrl: here(), startPage: pg && pg.cur ? pg.cur : 0, phase: first ? 'first' : 'load', items: [], pages: 1, emptyPages: 0, pageAdded: 0, noNew: 0, picks: {}, sheet: true };
     job.pageAdded = addFound(job, scan, job.startPage);
     if (!first) noteSeen(job, job.startPage);
@@ -1274,7 +1307,8 @@ async function closeList() {
 
 /**
  * 누른 순간에는 페이지 번호가 아직 안 떠서(늦게 그리거나 내려야 그리는 화면) 몰랐을 때, 처음 페이지에 있는 동안 다시 본다.
- * 2페이지 이상이면 1페이지부터 모으게 바꾸고 true를 돌려준다 (한 번만). 1페이지면 다 모은 뒤 돌아올 페이지로 적어 둔다.
+ * 지금 페이지를 알면 거기서부터 모으고, 다 모은 뒤 돌아올 페이지로 적어 둔다.
+ * 몇 페이지인지 알 수 없으면 1페이지부터 모으게 바꾸고 true를 돌려준다 (한 번만).
  */
 function lateStart(job) {
   if (job.phase !== 'load' || job.startPage || job.pages !== 1 || job.wait) return false;
@@ -1285,8 +1319,10 @@ function lateStart(job) {
     if (pg.nums.includes(1) && !job.firstPressed && !job.late) { job.phase = 'first'; job.late = true; return true; }
     return false;
   }
-  if (pg.cur > 1 && !job.firstTries && !job.late) { job.phase = 'first'; job.late = true; return true; }
   job.startPage = pg.cur;
+  // 번호를 몰라서 페이지 없이 넣어 둔 이 페이지 상품에 번호를 채운다 (다시 이 페이지를 모으지 않고 바로 다음 페이지로 가므로)
+  for (const x of job.items) if (!x.pageNo && x.pageUrl === here()) x.pageNo = pg.cur;
+  noteSeen(job, pg.cur);
   return false;
 }
 
@@ -1304,6 +1340,7 @@ function noteSeen(job, pageNo) {
  * 끝난 까닭은 job.endReason: end 끝까지 다 봄 · max 최대(30페이지 등)까지만 봄 · quiet 찾은 뒤 한참 없어서 멈춤 · stop [그만 찾기]
  */
 async function driveCollect(job, scan) {
+  if (typeof job.moreHow === 'number' && typeof state.moreHow !== 'number') state.moreHow = job.moreHow;
   if (!listSettled(scan, true)) return 600;
   lateStart(job);
   if (job.phase === 'first' && job.move) {
@@ -1376,6 +1413,8 @@ async function driveCollect(job, scan) {
     job.wait = null;
     job.pages = Math.max(1, job.pages - 1);
     job.endReason = 'stuck';
+    const pgNow = pagerNow();
+    job.stuckArrow = !w.pageNo && !(pgNow && pgNow.nums.length); // 번호 없이 화살표만 있던 목록
     job.phase = 'back';
   }
   if (job.phase === 'load' && job.left) {
@@ -1403,10 +1442,18 @@ async function driveCollect(job, scan) {
     if (job.items.length >= COLLECT_MAX_ITEMS) pageEnd = 'max';
     else if (found && job.noNew >= COLLECT_NO_NEW) pageEnd = 'quiet';
     else {
-      const before = state.more && state.more.url === here() ? { n: state.more.n, grew: state.more.grew } : { n: 0, grew: 0 };
+      const before = state.more && state.more.url === here() ? { grew: state.more.grew, grewScroll: state.more.grewScroll } : { grew: 0, grewScroll: 0 };
       more = loadMore(scan);
-      if (state.more.grew > before.grew) { job.grew = (job.grew || 0) + 1; if (!added) job.noNew += 1; } // 목록은 늘었는데 리뷰 쓸 상품은 없다
-      pageEnd = state.more.why || 'end';
+      const m = state.more;
+      if (m.grew > before.grew) {
+        job.grew = (job.grew || 0) + 1;
+        if (m.grewScroll > before.grewScroll) job.grewScroll = (job.grewScroll || 0) + 1; // 끝까지 내려서 늘었다
+        if (!added) job.noNew += 1; // 목록은 늘었는데 리뷰 쓸 상품은 없다
+      }
+      if (typeof state.moreHow === 'number') job.moreHow = state.moreHow;
+      // 진단용: 이 페이지에서 더 불러온 기록
+      job.moreLog = { presses: m.presses, scrolls: m.scrolls, grew: m.grew, how: typeof state.moreHow === 'number' ? state.moreHow : -1, why: m.why || '' };
+      pageEnd = m.why || 'end';
     }
     if (more === 'loading') { await saveJob(job); return 700; }
     if (lateStart(job)) { await saveJob(job); return 300; } // 끝까지 내리고 보니 페이지 번호가 떴고, 1페이지가 아니다
@@ -1479,6 +1526,12 @@ function historyLike(scan) {
 }
 
 // ------------------------------------------------------------------ 진단
+/** 진단용: [더보기]를 누른·내린 횟수와 늘어난 횟수 */
+function moreText(m) {
+  const how = typeof m.how === 'number' && m.how >= 0 ? PRESS_NAME[m.how] : '';
+  return `누름 ${m.presses || 0}번${how && m.presses ? `(${how})` : ''} · 내리기 ${m.scrolls || 0}번 · 늘어남 ${m.grew || 0}번${m.why ? ` · 끝 ${m.why}` : ''}`;
+}
+
 function diagText() {
   const a = agent();
   const lines = [`[리뷰 도우미 진단 v${RH_VERSION}]`];
@@ -1500,10 +1553,19 @@ function diagText() {
     const HOW = { word: '글자', mark: '표시', off: '못 누름', plain: '혼자 글자', look: '모양', url: '주소', guess: '누른 번호' };
     const pr = printNow();
     const PRINT_KIND = { I: '상품 카드', D: '날짜', T: '화면 글자' };
-    lines.push(`목록: [더보기] ${scan.hasMore ? '있음' : '없음'} · 페이지 번호 ${pg ? `${pg.nums.join(' ') || '-'} (지금 ${pg.cur ? `${pg.cur}·${HOW[pg.curHow] || pg.curHow}` : '?'}, 다음 ${pg.hasNext ? `있음·${pg.nextHow === 'number' ? '번호' : '화살표'}` : '없음'}${pg.where ? `, ${pg.where}` : ''})` : '없음'} · 더 불러오기 ${mo ? `${mo.n}번 (늘어남 ${mo.grew}번)` : '안 함'} · 목록 지문 ${pr.length && pr[0][0] === 'I' ? `상품 카드 ${pr.length}개` : PRINT_KIND[(pr[0] || ' ')[0]] || '없음'}`);
+    lines.push(`목록: [더보기] ${scan.hasMore ? '있음' : '없음'} · 페이지 번호 ${pg ? `${pg.nums.join(' ') || '-'} (지금 ${pg.cur ? `${pg.cur}·${HOW[pg.curHow] || pg.curHow}` : '?'}, 다음 ${pg.hasNext ? `있음·${pg.nextHow === 'number' ? '번호' : '화살표'}` : '없음'}${pg.where ? `, ${pg.where}` : ''})` : '없음'} · 더 불러오기 ${mo ? moreText(mo) : '안 함'} · 목록 지문 ${pr.length && pr[0][0] === 'I' ? `상품 카드 ${pr.length}개` : PRINT_KIND[(pr[0] || ' ')[0]] || '없음'}`);
     let sk = [];
     try { sk = a.pagerOutline(); } catch (e) { sk = []; }
     if (sk.length) lines.push(`페이지 칸: ${sk.join(' | ')}`.slice(0, 600));
+    let an = [];
+    try { an = a.arrowNote(); } catch (e) { an = []; }
+    if (an.length) lines.push(`다음 단추 후보: ${an.join(' | ')}`.slice(0, 300));
+    let mc = [];
+    try { mc = a.moreOutline(); } catch (e) { mc = []; }
+    if (mc.length) lines.push(`더보기 후보: ${mc.join(' | ')}`.slice(0, 500));
+    let bl = [];
+    try { bl = a.belowList(); } catch (e) { bl = []; }
+    lines.push(`목록 아래: ${bl.length ? bl.join(' | ') : '없음'}`.slice(0, 400));
   }
   let f = null;
   try { f = document.querySelector('textarea,[contenteditable="true"]') ? a.analyzeForm() : null; } catch (e) { f = null; }
@@ -1518,6 +1580,7 @@ function diagText() {
   const job = state.job;
   if (job) lines.push(`모으기: ${{ first: '1페이지로 가는 중', load: '모으는 중', back: '돌아가는 중', done: '끝남' }[job.phase] || job.phase}${job.used ? '(올리기 시작함)' : ''} · ${job.items.length}개 · ${job.pages}페이지${job.seenMax ? ` (본 번호 ${job.seenMin}~${job.seenMax})` : ''}${job.grew ? ` · 더 불러옴 ${job.grew}번` : ''}${job.endReason ? ` · 멈춘 까닭 ${job.endReason}` : ''}${job.pressHow ? ` · 누르는 방법 ${PRESS_NAME[job.pressHow]}` : ''}`);
   if (job && job.moves && job.moves.length) lines.push(`넘기기: ${job.moves.join(', ')}`);
+  if (job && job.moreLog) lines.push(`더 불러오기(마지막 페이지): ${moreText(job.moreLog)}`);
   const q = state.queue;
   if (q) {
     const cnt = (st) => q.items.filter((it) => it.status === st).length;
@@ -1717,8 +1780,11 @@ const UI = (() => {
 
   /** 모으는 중에 보여 줄 말: 지금 몇 페이지를 보는지 */
   function findingText(job) {
-    if (job.phase === 'first') return '1페이지부터 찾으려고 1페이지로 가는 중이에요.';
-    if (job.phase === 'back') return job.endReason === 'stuck' ? '다음 페이지로 넘어가지 않아서 여기까지만 찾았어요. 처음 페이지로 돌아가는 중이에요.' : '다 찾았어요. 처음 페이지로 돌아가는 중이에요.';
+    if (job.phase === 'first') return '지금 몇 페이지인지 알 수 없어서, 1페이지로 가서 찾으려는 중이에요.';
+    if (job.phase === 'back') {
+      const home = job.firstTries || job.late ? '1페이지로' : '열어 둔 페이지로'; // 몇 페이지인지 몰라서 1페이지부터 찾았으면 1페이지로 돌아간다
+      return job.endReason === 'stuck' ? `다음 페이지로 넘어가지 않아서 여기까지만 찾았어요. ${home} 돌아가는 중이에요.` : `다 찾았어요. ${home} 돌아가는 중이에요.`;
+    }
     const w = job.wait;
     if (w) {
       const to = w.pageNo ? `${w.pageNo + 1}페이지로` : '다음 페이지로';
@@ -1732,10 +1798,16 @@ const UI = (() => {
   function coverageText(job) {
     if (!job || job.used || job.phase !== 'done' || job.closedEarly) return '';
     const whole = job.endReason === 'end';
-    const span = job.seenMax > 1 ? `${job.seenMin || 1}~${job.seenMax}페이지` : job.pages > 1 ? `${job.pages}개 페이지` : '';
-    if (job.endReason === 'stuck') return `${span || `${job.seenMax || 1}페이지`}까지만 찾아봤어요. 다음 페이지 번호를 눌러도 목록이 바뀌지 않았어요.`;
+    const sMin = job.seenMin || 1;
+    const span = job.seenMax > 1 ? (sMin < job.seenMax ? `${sMin}~${job.seenMax}페이지` : `${job.seenMax}페이지`) : job.pages > 1 ? `${job.pages}개 페이지` : '';
+    const loaded = job.grew ? `${job.grewScroll && job.grewScroll >= job.grew ? '끝까지 내려' : '[더보기]로'} ${job.grew}번 더 불러와` : '';
+    if (job.endReason === 'stuck') {
+      if (job.stuckArrow) return `${loaded ? `${loaded} ` : ''}찾아봤어요. 다음 페이지 단추를 눌러도 목록이 바뀌지 않았어요.`;
+      return `${span || `${job.seenMax || 1}페이지`}까지만 찾아봤어요. 다음 페이지 번호를 눌러도 목록이 바뀌지 않았어요.`;
+    }
+    if (job.endReason === 'nomore') return `${span ? `${span}를 찾아봤어요. ` : ''}[더보기]를 눌러도 목록이 늘어나지 않아서 여기까지만 찾았어요.`;
     if (span) return whole ? `${span}를 다 찾아봤어요.` : `${span}까지 찾아봤어요${job.endReason === 'stop' ? '' : ' (더 오래된 주문은 안 봤어요)'}.`;
-    if (job.grew) return whole ? `[더보기]로 ${job.grew}번 더 불러와 끝까지 찾아봤어요.` : `[더보기]로 ${job.grew}번 더 불러와 찾아봤어요.`;
+    if (loaded) return whole ? `${loaded} 끝까지 찾아봤어요.` : `${loaded} 찾아봤어요.`;
     return whole ? '이 화면을 끝까지 찾아봤어요.' : '';
   }
 
@@ -1768,8 +1840,8 @@ const UI = (() => {
         : items.length
           ? h('div', { class: 'muted' }, `상품마다 별점을 고르고 [올리기]를 누르면, 별점에 맞는 글을 써서 하나씩 올려요. 안 올릴 상품은 별을 비워 두세요.${pages.size ? ` (${new Set(pages.values()).size}개 페이지에서 모았어요)` : ''}`)
           : h('div', { class: 'muted', 'data-none': '1' }, '리뷰 쓸 상품을 못 찾았어요. 이미 다 썼거나, 리뷰를 쓸 수 있는 기간이 지났을 수 있어요.'),
-      cover ? h('div', { class: job.endReason === 'stuck' ? 'cover warn' : 'cover', 'data-coverage': '1' }, cover) : null,
-      cover && job.endReason === 'stuck' ? h('div', { class: 'muted', 'data-stuck': '1' }, '아래 [진단 복사]를 눌러 붙여 보내 주시면, 이 결제내역의 페이지 번호에 맞게 고칠게요.') : null,
+      cover ? h('div', { class: /^(stuck|nomore)$/.test(job.endReason) ? 'cover warn' : 'cover', 'data-coverage': '1' }, cover) : null,
+      cover && /^(stuck|nomore)$/.test(job.endReason) ? h('div', { class: 'muted', 'data-stuck': '1' }, '아래 [진단 복사]를 눌러 붙여 보내 주시면, 이 결제내역에 맞게 고칠게요.') : null,
       ...rows,
       h('div', { class: 'foot' }, h('div', { class: 'acts' }, all5, go), h('div', { class: 'links' },
         h('button', { onclick: () => settingsSheet(listSheet) }, '설정'),

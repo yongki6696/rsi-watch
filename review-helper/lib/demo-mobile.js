@@ -16,6 +16,11 @@
 //             화살표 단추. 지금 페이지는 글자 굵기·색으로만 보인다 (curstyle=none이면 그것도 없어서 누른 번호로만 안다)
 //             clickmode=pointer 번호가 click에는 반응하지 않고 손가락을 뗄 때(pointerup)만 넘어간다 · clickmode=touch 터치(touchend)만
 //             clickmode=none 번호를 눌러도 아무 일도 없다 (넘어가지 않는 페이지 번호) · start=3 처음부터 3페이지를 보여 준다
+//   realmore  실제 네이버페이 결제내역(v1.3.6 진단)처럼 페이지 번호 없이 목록 아래 [더보기]로 3개씩 더 불러온다.
+//             화면 전체가 아니라 안쪽 칸(#app)이 스크롤되고 상품 카드는 li가 아닌 div. 맨 위 메뉴 단추와 카드마다 있는 점 세 개 단추는
+//             글자 없이 '더보기'라는 숨은 이름표만 있다. 위쪽 혜택 배너에 이름표만 있는 이전·다음 화살표 (칸 class에 paging)
+//             moreev=pointer [더보기]가 손가락을 뗄 때(pointerup)만 반응 · moreev=none 눌러도 아무 일도 없다
+//             inf=1 [더보기] 없이 안쪽 칸을 끝까지 내리면 더 나온다
 // ticker=1   목록 위에 0.7초마다 바뀌는 '실시간 혜택' 글자 (목록 밖 글자가 바뀌어도 페이지가 넘어간 것으로 치면 안 된다)
 // pre=m1,m2  그 상품들은 이미 리뷰를 쓴 것처럼 보인다 (앞쪽 페이지는 다 써서 리뷰쓰기 버튼이 없는 결제내역)
 // fakepager=1 목록 위에 페이지 번호처럼 생긴 이벤트 배너 번호(1~5, 지금 것은 굵게). 누르면 배너 글만 바뀌고 목록은 그대로
@@ -36,7 +41,7 @@ export const MOBILE_ITEMS = [
 ];
 
 const MODES = ['page', 'popup', 'modal', 'frame'];
-const LISTS = ['scroll', 'pages', 'spapages', 'realpages'];
+const LISTS = ['scroll', 'pages', 'spapages', 'realpages', 'realmore'];
 const PAGE_SIZE = 2;
 const SCROLL_BATCH = 4;
 const LABELS = ['', '별로예요', '그저 그래요', '보통이에요', '좋아요', '최고예요'];
@@ -185,7 +190,56 @@ rows();${late ? "window.addEventListener('scroll',pager,{once:true});" : 'pager(
   return { html: `<ul class="pay_list">${rows.join('')}</ul>${more}`, script: '' };
 }
 
+/** list=realmore: 실제 결제내역처럼 [더보기]로 더 불러오는 목록 (페이지 번호 없음, 안쪽 칸 스크롤, div 카드, 이름표만 있는 단추들) */
+function realMorePage(state, mode, url) {
+  const pre = new Set((url.searchParams.get('pre') || '').split(',').filter(Boolean));
+  const mix = url.searchParams.get('label') === 'mix';
+  const inf = url.searchParams.get('inf') === '1';
+  const ev = { pointer: 'pointerup', none: '' }[url.searchParams.get('moreev')] ?? 'click';
+  const BATCH = 3;
+  const dots = '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="3" r="1.6"/><circle cx="9" cy="9" r="1.6"/><circle cx="9" cy="15" r="1.6"/></svg>';
+  const arrow = (d) => `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="${d}" stroke="#555" fill="none"/></svg>`;
+  const rows = MOBILE_ITEMS.map((it) => listItem(it, state, mode, false, mix, pre)
+    .replace(/^<li class="pay_item/, '<div class="Card_item__c1 pay_item')
+    .replace(/<\/li>$/, '</div>')
+    .replace('<div class="btns">', `<button type="button" class="Card_more__o1"><span class="blind">더보기</span>${dots}</button><div class="btns">`));
+  const chips = ['전체', '쇼핑', '예약', '콘텐츠'].map((t, i) => `<label class="Chip_item__k1"><input type="radio" class="hidden" name="chips-groupdjovd60ts2"${i === 0 ? ' checked' : ''}><span>${t}</span></label>`).join('');
+  const body = `<div id="app" class="App_root__x1">
+  <header class="Header_wrap__h1"><h1 class="Header_t">네이버페이 <small>체험용 가짜 결제내역 · ${mode}</small></h1><button type="button" class="Header_more__m2" id="hmore"><span class="blind">더보기</span>${dots}</button><div class="Header_menu" id="hmenu" hidden><a href="#">설정</a><a href="#">고객센터</a></div></header>
+  <div class="Banner_wrap__b1"><p class="Banner_t" id="bt">연말 혜택 1/3</p><div class="Banner_paging__p1"><button type="button" class="Banner_btn" id="bp"><span class="blind">이전</span>${arrow('M9 2L4 7l5 5')}</button><button type="button" class="Banner_btn" id="bn"><span class="blind">다음</span>${arrow('M5 2l5 5-5 5')}</button></div></div>
+  <div class="Chips_wrap__c2">${chips}</div>
+  <div class="List_wrap__l1" id="plist"></div>
+  ${inf ? '<p class="List_sentinel" id="sen">불러오는 중…</p>' : '<button type="button" class="List_more__lm" id="lmore">더보기</button>'}
+  <div id="layer" class="layer" hidden></div>
+</div>
+<script>${LIST_SCRIPT[mode]}
+const ROWS=${JSON.stringify(rows)};let shown=0,busy=false;const L=document.getElementById('plist');
+function more(){L.insertAdjacentHTML('beforeend',ROWS.slice(shown,shown+${BATCH}).join(''));shown=Math.min(ROWS.length,shown+${BATCH});if(shown>=ROWS.length){const b=document.getElementById('lmore');if(b)b.remove();const s=document.getElementById('sen');if(s)s.textContent='모든 내역을 불러왔어요';}}
+more();
+${inf
+    ? "const app=document.getElementById('app');const io=new IntersectionObserver((es)=>{if(busy||shown>=ROWS.length||!es.some((e)=>e.isIntersecting))return;busy=true;setTimeout(()=>{busy=false;more();},600);},{root:app});io.observe(document.getElementById('sen'));"
+    : ev ? `document.getElementById('lmore').addEventListener(${JSON.stringify(ev)},()=>{if(busy)return;busy=true;setTimeout(()=>{busy=false;more();},600);});` : ''}
+document.getElementById('hmore').addEventListener('click',()=>{const m=document.getElementById('hmenu');m.hidden=!m.hidden;});
+let bi=1;const bt=document.getElementById('bt');
+document.getElementById('bn').addEventListener('click',()=>{bi=bi%3+1;bt.textContent='연말 혜택 '+bi+'/3';});
+document.getElementById('bp').addEventListener('click',()=>{bi=(bi+1)%3+1;bt.textContent='연말 혜택 '+bi+'/3';});
+</script>`;
+  return page('결제내역 - 네이버페이', body, `body{overflow:hidden}.App_root__x1{height:100vh;overflow-y:auto;-webkit-overflow-scrolling:touch}
+  .Header_wrap__h1{display:flex;align-items:center;justify-content:space-between;background:#fff;padding:10px 12px;border-bottom:1px solid #eee}.Header_t{font-size:17px;margin:0}.Header_t small{font-size:12px;font-weight:400;color:#999}
+  .Header_more__m2,.Card_more__o1{width:32px;height:32px;border:0;background:none;padding:0;display:flex;align-items:center;justify-content:center}.Header_menu{position:absolute;right:8px;top:50px;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.2);padding:8px;display:flex;flex-direction:column;gap:6px}.Header_menu[hidden]{display:none}
+  .blind{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0)}
+  .Banner_wrap__b1{display:flex;align-items:center;justify-content:space-between;margin:8px;padding:12px;border-radius:12px;background:#fff7e0}.Banner_t{margin:0;font-weight:700}.Banner_paging__p1{display:flex;gap:4px}.Banner_btn{width:28px;height:28px;border:0;background:#fff;border-radius:14px;padding:0;display:flex;align-items:center;justify-content:center}
+  .Chips_wrap__c2{display:flex;gap:6px;padding:0 8px 8px}.Chip_item__k1{padding:6px 12px;border-radius:16px;background:#fff;font-size:13px}.Chip_item__k1 .hidden{position:absolute;opacity:0;width:1px;height:1px}
+  .List_wrap__l1{padding:0 8px}.Card_item__c1{position:relative;background:#fff;border-radius:12px;padding:14px;margin-bottom:8px;min-height:170px;box-sizing:border-box}.Card_item__c1 .Card_more__o1{position:absolute;right:8px;top:8px}
+  .pay_date{font-size:13px;color:#888;margin-bottom:8px}.state{color:#03a94d;font-weight:700}.goods{display:flex;gap:12px}.goods img{border-radius:8px;flex:none}.goods_info{min-width:0}.goods_name{display:block;font-size:15px}.goods_opt,.goods_price{margin:3px 0 0;font-size:13px;color:#777}
+  .btns{display:flex;gap:6px;margin-top:12px}.btns .btn{flex:1;text-align:center}.act_point{font-style:normal;margin-left:2px}
+  .List_more__lm{display:block;width:calc(100% - 16px);margin:0 8px 24px;padding:12px;border:1px solid #ddd;border-radius:8px;background:#fff;font:inherit;font-size:14px;color:#333}
+  .List_sentinel{text-align:center;color:#999;font-size:13px;min-height:24px;margin:0 0 24px}
+  .layer{position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:flex-end;z-index:10}.layer[hidden]{display:none}`);
+}
+
 function historyPage(state, mode, url) {
+  if (url.searchParams.get('list') === 'realmore') return realMorePage(state, mode, url);
   const part = listPart(state, mode, url);
   const fake = url.searchParams.get('fakepager') === '1';
   const ticker = url.searchParams.get('ticker') === '1';

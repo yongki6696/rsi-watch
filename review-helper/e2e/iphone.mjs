@@ -426,7 +426,7 @@ test('페이지 번호가 있는 목록(주소가 바뀜): 다음 페이지까�
   assert.deepEqual(env.errors, []);
 });
 
-test('페이지 번호가 있는 목록(화면만 바뀜): 3페이지에서 눌러도 1페이지부터 모으고, 페이지 번호를 눌러 가며 올린다', T, async (t) => {
+test('페이지 번호가 있는 목록(화면만 바뀜): 3페이지를 열어 두고 누르면 1페이지로 가지 않고 3페이지부터 뒤쪽을 모으고, 다 모으면 3페이지로 돌아와 번호를 눌러 가며 올린다', T, async (t) => {
   const env = await setup();
   t.after(env.close);
   const { page } = env;
@@ -434,18 +434,19 @@ test('페이지 번호가 있는 목록(화면만 바뀜): 3페이지에서 눌�
   const current = () => page.locator('.paging [aria-current="page"]').innerText().catch(() => '');
   await page.locator('.paging button[data-p="3"]').click(); // 3페이지를 보다가 누르는 경우
   await until(async () => (await current()) === '3', 5000, '3페이지');
-  const go = await pickAndGo(page, [['고구마', 4], ['바나나', 5], ['원두커피', 4]], { expectRows: 6 });
-  assert.equal(await current(), '1', '1페이지부터 모으고, 다 모으면 1페이지로 돌아온다');
+  const go = await pickAndGo(page, [['바나나', 5], ['원두커피', 4]], { expectRows: 3 });
+  assert.equal(await current(), '3', '열어 둔 3페이지부터 모으고, 다 모으면 3페이지로 돌아온다');
   const names = await ui(page, '.row .nm').allInnerTexts();
-  assert.deepEqual(names.map((n) => n.slice(0, 12)), MOBILE_ORDER, '목록은 페이지 순서 (누른 3페이지 상품이 앞에 오지 않는다)');
+  assert.deepEqual(names.map((n) => n.slice(0, 12)), MOBILE_ORDER.slice(3), '1·2페이지는 다시 보지 않고, 3페이지부터 페이지 순서로');
+  assert.equal(await textOf(ui(page, '[data-coverage]')), '3~4페이지를 다 찾아봤어요.');
   await go.click();
-  assert.match(await summary(page, 150000), /3개 중 3개/);
-  assert.deepEqual(env.received(), [['m1', 4, 'page'], ['m5', 5, 'page'], ['m7', 4, 'page']], '올리는 차례도 페이지 순서');
+  assert.match(await summary(page, 150000), /2개 중 2개/);
+  assert.deepEqual(env.received(), [['m5', 5, 'page'], ['m7', 4, 'page']], '올리는 차례도 페이지 순서');
   assert.ok(!env.queue().items.some((i) => i.retried), '페이지 번호를 눌러 처음에 찾았다');
   assert.deepEqual(env.errors, []);
 });
 
-test('페이지 번호가 늦게 뜨는 목록: 번호가 뜨기 전에 눌러도, 3페이지면 1페이지부터 겹치지 않게 모은다', T, async (t) => {
+test('페이지 번호가 늦게 뜨는 목록: 번호가 뜨기 전에 눌러도, 3페이지면 3페이지부터 겹치지 않게 모은다', T, async (t) => {
   const env = await setup();
   t.after(env.close);
   const { page } = env;
@@ -457,9 +458,10 @@ test('페이지 번호가 늦게 뜨는 목록: 번호가 뜨기 전에 눌러�
   await ui(page, '.sheet').waitFor();
   await collected(page);
   const names = await ui(page, '.row .nm').allInnerTexts();
-  assert.deepEqual(names.map((n) => n.slice(0, 12)), MOBILE_ORDER, '3페이지 상품이 두 번 들어가지 않고, 1페이지부터 차례로');
+  assert.deepEqual(names.map((n) => n.slice(0, 12)), MOBILE_ORDER.slice(3), '3페이지 상품이 두 번 들어가지 않고, 열어 둔 3페이지부터 차례로');
   assert.match(await textOf(ui(page, '.row:has-text("바나나") .meta')), /3페이지/, '처음에 못 읽은 페이지 번호도 채운다');
-  assert.equal(await page.locator('.paging [aria-current="page"]').innerText(), '1');
+  assert.equal(await textOf(ui(page, '[data-coverage]')), '3~4페이지를 다 찾아봤어요.');
+  assert.equal(await page.locator('.paging [aria-current="page"]').innerText(), '3', '다 모으면 열어 둔 3페이지로 돌아온다');
   await ui(page, '.row:has-text("바나나") [data-star="5"]').click();
   await ui(page, '[data-act="go"]').click();
   assert.match(await summary(page, 90000), /1개 중 1개/);
@@ -579,6 +581,82 @@ test('번호를 눌러도 목록이 안 바뀌면(목록 밖 글자는 계속 �
   await until(() => env.clip.length === 1, 5000, '진단 복사');
   assert.match(env.clip[0], /넘기기: 1→2 click X, 1→2 포인터 X, 1→2 터치 X/, env.clip[0]);
   assert.match(env.clip[0], /멈춘 까닭 stuck/);
+  assert.deepEqual(env.errors, []);
+});
+
+test('실제 결제내역처럼 페이지 번호 없이 목록 아래 [더보기]로 더 불러오는 목록: 맨 위 메뉴·카드의 점 세 개(숨은 이름표가 더보기)·배너 화살표는 누르지 않고, [더보기]로 끝까지 찾아 올린다', { ...T, timeout: 300000 }, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&list=realmore&pre=m1,m2`);
+  await findAll(page);
+  assert.equal(await textOf(ui(page, '[data-head]')), '리뷰 쓸 상품 4개');
+  const names = await ui(page, '.row .nm').allInnerTexts();
+  assert.deepEqual(names.map((n) => n.slice(0, 12)), MOBILE_ORDER.slice(2), '[더보기]로 불러온 상품까지 순서대로');
+  assert.equal(await textOf(ui(page, '[data-coverage]')), '[더보기]로 2번 더 불러와 끝까지 찾아봤어요.');
+  assert.ok(await page.locator('#hmenu').isHidden(), '맨 위 메뉴 단추(숨은 이름표가 더보기)는 누르지 않는다');
+  assert.equal(await page.locator('#bt').innerText(), '연말 혜택 1/3', '배너 화살표를 다음 페이지로 알고 누르지 않는다');
+  await ui(page, '.sheet .links button:has-text("진단 복사")').click();
+  await until(() => env.clip.length === 1, 5000, '진단 복사');
+  assert.match(env.clip[0], /더보기 후보: button\.Header_more__m2 \(이름표 "더보기"\) \[이름표만·머리글·메뉴\]/, env.clip[0]);
+  assert.match(env.clip[0], /다음 단추 후보: button\.Banner_btn \(이름표 "다음"\) \(배너: 안 씀\)/);
+  assert.match(env.clip[0], /더 불러오기\(마지막 페이지\): 누름 2번\(click\)/);
+  await ui(page, '.row:has-text("원두커피") [data-star="5"]').click();
+  await ui(page, '[data-act="go"]').click();
+  assert.match(await summary(page, 150000), /1개 중 1개/);
+  assert.deepEqual(env.received(), [['m7', 5, 'page']], '돌아온 목록에서 [더보기]를 다시 눌러 맨 끝 상품을 찾아 올린다');
+  assert.deepEqual(env.errors, []);
+});
+
+test('[더보기]가 보통 click에는 반응하지 않는 목록도, 늘지 않으면 다른 방법으로 다시 눌러 끝까지 불러오고, 올릴 때도 통한 방법으로 누른다', { ...T, timeout: 300000 }, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&list=realmore&pre=m1,m2&moreev=pointer`);
+  await findAll(page);
+  assert.equal(await textOf(ui(page, '[data-head]')), '리뷰 쓸 상품 4개');
+  assert.equal(await textOf(ui(page, '[data-coverage]')), '[더보기]로 2번 더 불러와 끝까지 찾아봤어요.');
+  await ui(page, '.sheet .links button:has-text("진단 복사")').click();
+  await until(() => env.clip.length === 1, 5000, '진단 복사');
+  assert.match(env.clip[0], /더 불러오기\(마지막 페이지\): 누름 3번\(포인터\) · 내리기 \d번 · 늘어남 2번/, env.clip[0]);
+  await ui(page, '.row:has-text("원두커피") [data-star="4"]').click();
+  await ui(page, '[data-act="go"]').click();
+  assert.match(await summary(page, 150000), /1개 중 1개/);
+  assert.deepEqual(env.received(), [['m7', 4, 'page']]);
+  assert.equal(env.queue().moreHow, 1, '올릴 때도 포인터로 누른다');
+  assert.deepEqual(env.errors, []);
+});
+
+test('[더보기] 없이 안쪽 칸을 끝까지 내리면 더 나오는 목록도, 숨은 이름표가 더보기인 단추는 누르지 않고 내려 가며 끝까지 찾는다', { ...T, timeout: 300000 }, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&list=realmore&pre=m1,m2&inf=1`);
+  await findAll(page);
+  assert.equal(await textOf(ui(page, '[data-head]')), '리뷰 쓸 상품 4개');
+  assert.equal(await textOf(ui(page, '[data-coverage]')), '끝까지 내려 2번 더 불러와 끝까지 찾아봤어요.');
+  assert.ok(await page.locator('#hmenu').isHidden(), '맨 위 메뉴 단추는 누르지 않는다');
+  await ui(page, '.row:has-text("바나나") [data-star="5"]').click();
+  await ui(page, '[data-act="go"]').click();
+  assert.match(await summary(page, 150000), /1개 중 1개/);
+  assert.deepEqual(env.received(), [['m5', 5, 'page']]);
+  assert.deepEqual(env.errors, []);
+});
+
+test('[더보기]를 어떻게 눌러도 목록이 늘지 않으면 끝까지 찾았다고 하지 않고, 더 불러오지 못했다고 진단 방법과 함께 알려 준다', { ...T, timeout: 300000 }, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&list=realmore&pre=m1,m2&moreev=none`);
+  await findAll(page);
+  assert.equal(await textOf(ui(page, '[data-head]')), '리뷰 쓸 상품 0개');
+  assert.equal(await textOf(ui(page, '[data-coverage]')), '[더보기]를 눌러도 목록이 늘어나지 않아서 여기까지만 찾았어요.');
+  assert.match(await textOf(ui(page, '[data-stuck]')), /진단 복사/);
+  await ui(page, '.sheet .links button:has-text("진단 복사")').click();
+  await until(() => env.clip.length === 1, 5000, '진단 복사');
+  assert.match(env.clip[0], /더보기 후보: .*button\.List_more__lm "더보기" \[고름·목록 아래\]/, env.clip[0]);
+  assert.match(env.clip[0], /목록 아래: button\.List_more__lm "더보기"/);
+  assert.match(env.clip[0], /멈춘 까닭 nomore/);
   assert.deepEqual(env.errors, []);
 });
 

@@ -6,6 +6,7 @@
 //   scanTargets()   목록 화면에서 "리뷰 쓰기" 버튼과 상품 정보 찾기
 //   markTarget()    클릭할 버튼에 data-rh-click 표시
 //   markMore() · scrollEnd() · findPager()   목록 더 불러오기: [더보기], 끝까지 내리기, 페이지 번호(1 2 3 다음)
+//   moreOutline() · belowList() · arrowNote()   원인 찾기용: [더보기] 후보, 목록 아래 단추들, 다음 단추로 안 쓴 화살표
 //   contentSig()    화면 글자의 지문 (다 그려졌는지)
 //   listPrint()     주문 목록(상품 그림이 있는 카드)의 지문: 페이지가 정말 넘어갔는지 볼 때
 //   analyzeForm()   리뷰 작성 화면에서 별점·글칸·한줄요약·사진칸·질문·등록 버튼 찾고 data-rh-* 표시
@@ -14,7 +15,7 @@
 //   pageOutcome()   등록 뒤 성공/실패 신호 읽기
 //   outline()       원인 찾기용: '리뷰'·별점·글칸 근처 요소를 짧게 요약
 export function installAgent() {
-  const VERSION = 18;
+  const VERSION = 19;
   if (window.__rh && window.__rh.version === VERSION) return VERSION;
 
   const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -284,12 +285,52 @@ export function installAgent() {
     try { const u = new URL(href, location.href); return u.origin + u.pathname !== location.origin + location.pathname; } catch (e) { return false; }
   };
 
-  function findMore() {
+  /**
+   * [더보기]로 볼 만한 단추들과 그 자리. 맨 위 메뉴 단추나 카드마다 있는 점 세 개 단추처럼 글자 없이 '더보기'라는
+   * 숨은 이름표만 있는 단추가 많아서, 보이는 글자가 '더보기'이고 주문 목록 아래에 있는 것을 가장 먼저 고른다.
+   * tier 3 목록 아래·보이는 글자 · 2 그 밖의 보이는 글자 · 1 카드 안의 보이는 글자, 또는 목록 아래의 이름표만 있는 단추 · 0 안 씀
+   * (머리글·메뉴·떠 있는 막대·배너 안, 카드 안의 이름표만 있는 단추)
+   */
+  function moreCandidates() {
+    const out = [];
+    let last;
     for (const el of document.querySelectorAll('a,button,[role="button"]')) {
       const t = textOf(el);
-      if (t.length <= 20 && MORE_RE.test(t) && isVisible(el) && !leavesPage(el)) return el;
+      if (t.length > 24 || !MORE_RE.test(t) || !isVisible(el) || leavesPage(el)) continue;
+      if (last === undefined) last = lastCardImg();
+      const c = { el, chrome: Boolean(el.closest('header,nav,footer,aside,[role="banner"],[role="navigation"],[role="dialog"],[aria-modal="true"]')), floating: inFloating(el), slider: inSlider(el, 5) };
+      c.card = inCardBox(el);
+      c.below = afterList(last, el);
+      c.shown = MORE_RE.test(shownText(el));
+      c.wide = el.getBoundingClientRect().width;
+      c.tier = c.chrome || c.floating || c.slider ? 0 : c.shown ? (c.card ? 1 : c.below ? 3 : 2) : !c.card && c.below ? 1 : 0;
+      out.push(c);
     }
-    return null;
+    return out;
+  }
+  const pickMore = (cands) => {
+    let best = null;
+    for (const c of cands) {
+      if (c.tier && (!best || c.tier > best.tier || (c.tier === best.tier && c.wide > best.wide))) best = c;
+    }
+    return best;
+  };
+  function findMore() {
+    const best = pickMore(moreCandidates());
+    return best ? best.el : null;
+  }
+
+  /** 원인 찾기용: [더보기]로 볼 만한 단추들 (같은 모양은 묶어서 ×N). [고름]이 누르는 것 */
+  function moreOutline() {
+    const cands = moreCandidates();
+    const best = pickMore(cands);
+    const groups = new Map();
+    for (const c of cands) {
+      const tags = [c === best ? '고름' : '', c.shown ? '' : '이름표만', c.chrome ? '머리글·메뉴' : '', c.floating ? '떠 있음' : '', c.slider ? '배너' : '', c.card ? '카드 안' : '', c.below ? '목록 아래' : ''].filter(Boolean).join('·');
+      const k = `${sketchEl(c.el)}${tags ? ` [${tags}]` : ''}`;
+      groups.set(k, (groups.get(k) || 0) + 1);
+    }
+    return [...groups].map(([k, n]) => (n > 1 ? `${k} ×${n}` : k)).slice(0, 6);
   }
 
   function markMore() {
@@ -486,6 +527,7 @@ export function installAgent() {
    */
   function findPager() {
     clearMarks(['data-rh-page', 'data-rh-pnext', 'data-rh-pprev']);
+    window.__rh._arrowNote = [];
     const nums = [];
     for (const el of document.querySelectorAll('a,button,[role="button"],[role="link"],strong,em,span,b,li')) {
       const t = textOf(el);
@@ -542,13 +584,23 @@ export function installAgent() {
         if (!prevEl && before.length && before.length <= 2 && !offEl(before[before.length - 1])) prevEl = before[before.length - 1];
       }
     } else {
-      // 번호 없이 [이전]·[다음]만 있는 페이지 넘기기 (페이지 넘기기다운 칸 안에 있을 때만)
+      // 번호 없이 [이전]·[다음]만 있는 페이지 넘기기: 페이지 넘기기다운 칸 안에 있고, 주문 목록 아래에 있을 때만.
+      // 배너·슬라이드의 화살표, 머리글·떠 있는 막대 안의 화살표, 목록 위의 화살표는 아니다 (원인 찾기용으로 적어 둔다)
+      const notes = [];
+      let last;
       for (const el of document.querySelectorAll(CLICK_SEL)) {
         if (!isVisible(el) || offEl(el) || !PAGE_NEXT_RE.test(norm(textOf(el) || el.getAttribute('aria-label') || ''))) continue;
         let box = el.parentElement;
         for (let i = 0; box && i < 3 && !pagerish(box); i++) box = box.parentElement;
-        if (box && pagerish(box)) { look(box); break; }
+        if (!box || !pagerish(box)) continue;
+        if (last === undefined) last = lastCardImg();
+        const why = el.closest('header,aside,[role="banner"],[role="dialog"],[aria-modal="true"]') ? '머리글' : inSlider(el) ? '배너' : inFloating(el) ? '떠 있음' : last && docOrder(last, el) > 0 ? '목록 위' : '';
+        if (notes.length < 4) notes.push(`${sketchEl(el)}${why ? ` (${why}: 안 씀)` : ''}`);
+        if (why) continue;
+        look(box);
+        if (nextEl) break;
       }
+      window.__rh._arrowNote = notes;
       if (!nextEl) return null;
     }
     let cur = 0;
@@ -619,9 +671,66 @@ export function installAgent() {
     return `${t.length}:${h >>> 0}`;
   }
 
-  // ------------------------------------------------------------------ 목록 지문 (페이지가 정말 넘어갔는지)
-  // 배너·슬라이드·광고 칸의 그림은 저절로 바뀌기도 해서 뺀다
-  const SKIP_BOX_RE = /(banner|carousel|swiper|slick|slide|rolling|promotion|advert|(^|[\s_-])ad([\s_-]|$))/i;
+  // ------------------------------------------------------------------ 목록 지문 (페이지가 정말 넘어갔는지) · 목록의 자리
+  // 배너·슬라이드·광고 칸: 그림이 저절로 바뀌기도 하고, 화살표·번호가 페이지 넘기기처럼 생겼다
+  const SKIP_BOX_RE = /(banner|bnr|carousel|swiper|slick|slide|flicking|rolling|promotion|advert|(^|[\s_-])ad([\s_-]|$))/i;
+  const inSlider = (el, levels = 8) => {
+    for (let p = el.parentElement, i = 0; p && p !== document.body && i < levels; i++, p = p.parentElement) {
+      if (SKIP_BOX_RE.test(clsOf(p)) || SKIP_BOX_RE.test(p.id || '')) return true;
+    }
+    return false;
+  };
+  /** 화면에 떠 있는 작은 칸(위·아래 막대, 떠 있는 단추, 팝업) 안인지. 화면 전체를 덮는 앱 틀(position:fixed)은 아니다 */
+  const inFloating = (el, levels = 8) => {
+    for (let p = el.parentElement, i = 0; p && p !== document.body && i < levels; i++, p = p.parentElement) {
+      const pos = getComputedStyle(p).position;
+      if ((pos === 'fixed' || pos === 'sticky') && p.getBoundingClientRect().height < window.innerHeight * 0.6) return true;
+    }
+    return false;
+  };
+  /**
+   * 상품 그림이 있는 카드 안인지 (카드마다 있는 점 세 개 단추 등): 위로 올라가다 처음 만난, 상품 그림을 품은 칸이
+   * 그림 3개 이하·글자 600자 이하이고 머리글을 품지 않으면 카드로 본다 (목록 전체나 화면 틀은 아니다)
+   */
+  const inCardBox = (el) => {
+    for (let p = el.parentElement, i = 0; p && p !== document.body && i < 6; i++, p = p.parentElement) {
+      if (!p.getElementsByTagName('img').length) continue;
+      const n = bigImages(p).length;
+      if (!n) continue;
+      return n <= 3 && textOf(p).length <= 600 && !p.querySelector('header,nav,h1');
+    }
+    return false;
+  };
+  // 화면에 보이지 않는 이름표 (blind·sr-only 등): 글자 없는 단추에 붙는 '더보기'·'다음' 같은 글
+  const BLIND_RE = /(^|[\s_-])(blind|sr[-_]?only|screen[-_]?out|visually[-_]?hidden|a11y[-_]?hidden|offscreen|ir)($|[\s_-])/i;
+  const hiddenLabel = (node, root) => {
+    for (let p = node.parentElement; p; p = p.parentElement) {
+      if (BLIND_RE.test(clsOf(p))) return true;
+      const st = getComputedStyle(p);
+      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0' || st.fontSize === '0px') return true;
+      if (/^rect\(0/.test(st.clip || '') || /inset\((50|100)%/.test(st.clipPath || '')) return true;
+      const r = p.getBoundingClientRect();
+      if ((r.width <= 2 || r.height <= 2) && st.overflow !== 'visible') return true;
+      if (p === root) break;
+    }
+    return false;
+  };
+  /** 화면에 실제로 보이는 글자 (숨은 이름표는 뺀다) */
+  const shownText = (el) => {
+    let t = '';
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if (n.textContent.trim() && !hiddenLabel(n, el)) t += ` ${n.textContent}`;
+    }
+    return norm(t);
+  };
+  /** 원인 찾기용: 요소 한 줄 요약 — 태그.class "보이는 글자" 또는 (이름표 "숨은 글") */
+  const sketchEl = (el) => {
+    const cls = clsOf(el).split(/\s+/).filter(Boolean)[0] || '';
+    const shown = shownText(el);
+    const label = shown ? `"${shown.slice(0, 14)}"` : `(이름표 "${textOf(el).slice(0, 10)}")`;
+    return `${el.tagName.toLowerCase()}${cls ? `.${cls.slice(0, 24)}` : ''} ${label}`;
+  };
   // 주문 카드다운 글자 (추천 상품 칸 같은 것과 가르려고)
   const ORDERISH_RE = /(구매\s*확정|배송\s*(완료|중|준비)|결제|주문|취소|반품|교환|환불)/;
   const hashStr = (t) => {
@@ -654,22 +763,57 @@ export function installAgent() {
    * 그림이 없으면 화면의 날짜들('D…'), 그것도 없으면 화면 글자('T…') 하나.
    * 페이지를 넘긴 뒤 이것이 바뀌어야 정말 넘어간 것으로 본다 (화면 어딘가의 글자나 페이지 번호 표시만 바뀐 것은 아니다).
    */
-  function listPrint() {
+  /** 주문 카드의 상품 그림들 (문서 순서, 최대 400개). 페이지 번호·머리글·배너·떠 있는 칸 안은 뺀다 */
+  function cardImages() {
     const box = window.__rh && window.__rh._pagerBox;
-    const cards = [];
+    const out = [];
     for (const img of bigImages(document.body || document.documentElement)) {
-      if (cards.length >= 400) break;
+      if (out.length >= 400) break;
       if (box && box.isConnected && box.contains(img)) continue;
       if (img.closest('header,nav,footer,aside')) continue;
-      let skip = false;
-      for (let p = img.parentElement, i = 0; p && i < 6 && p !== document.body && !skip; i++, p = p.parentElement) {
-        if (SKIP_BOX_RE.test(clsOf(p)) || SKIP_BOX_RE.test(p.id || '')) skip = true;
-        else {
-          const pos = getComputedStyle(p).position;
-          if (pos === 'fixed' || pos === 'sticky') skip = true;
-        }
-      }
-      if (skip) continue;
+      if (inSlider(img, 6) || inFloating(img, 6)) continue;
+      out.push(img);
+    }
+    return out;
+  }
+
+  /** 주문 목록의 마지막 카드 그림 (주문 카드다운 것을 뒤에서부터 찾고, 없으면 마지막 그림). [더보기]·화살표가 목록 아래인지 볼 때 */
+  function lastCardImg() {
+    const imgs = cardImages();
+    for (let i = imgs.length - 1; i >= 0 && i >= imgs.length - 30; i--) {
+      const c = cardKey(imgs[i]);
+      if (c && c.orderish) return imgs[i];
+    }
+    return imgs.length ? imgs[imgs.length - 1] : null;
+  }
+
+  /**
+   * el이 주문 목록 아래(마지막 카드 뒤)에 있고, 그 마지막 카드 안의 단추(점 세 개 등)는 아닌지:
+   * 둘을 함께 품은 가장 가까운 칸에 상품 그림이 둘 이상 있어야 카드 밖이다
+   */
+  function afterList(last, el) {
+    if (!last || docOrder(last, el) >= 0) return false;
+    let p = el.parentElement;
+    while (p && !p.contains(last)) p = p.parentElement;
+    return Boolean(p) && bigImages(p).length >= 2;
+  }
+
+  /** 원인 찾기용: 마지막 주문 카드 아래(뒤)에 있는 누를 수 있는 것들 (목록을 더 불러오는 단추를 못 알아볼 때 보려고) */
+  function belowList() {
+    const last = lastCardImg();
+    if (!last) return [];
+    const out = [];
+    for (const el of document.querySelectorAll(CLICK_SEL)) {
+      if (out.length >= 8) break;
+      if (!afterList(last, el) || !isVisible(el) || inCardBox(el)) continue;
+      out.push(sketchEl(el));
+    }
+    return out;
+  }
+
+  function listPrint() {
+    const cards = [];
+    for (const img of cardImages()) {
       const c = cardKey(img);
       if (c) cards.push(c);
     }
@@ -1275,6 +1419,9 @@ export function installAgent() {
     pageGuess,
     contentSig,
     listPrint,
+    moreOutline,
+    belowList,
+    arrowNote: () => (window.__rh && window.__rh._arrowNote) || [],
     hasForm,
     analyzeForm,
     starsOnly,
@@ -1286,6 +1433,7 @@ export function installAgent() {
     _last: [],
     _scroller: null,
     _pagerBox: null,
+    _arrowNote: [],
   };
   return VERSION;
 }
