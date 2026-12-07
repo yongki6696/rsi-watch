@@ -6,14 +6,15 @@
 //   scanTargets()   목록 화면에서 "리뷰 쓰기" 버튼과 상품 정보 찾기
 //   markTarget()    클릭할 버튼에 data-rh-click 표시
 //   markMore() · scrollEnd() · findPager()   목록 더 불러오기: [더보기], 끝까지 내리기, 페이지 번호(1 2 3 다음)
-//   contentSig()    화면 글자의 지문 (페이지를 넘겼는지·다 그려졌는지)
+//   contentSig()    화면 글자의 지문 (다 그려졌는지)
+//   listPrint()     주문 목록(상품 그림이 있는 카드)의 지문: 페이지가 정말 넘어갔는지 볼 때
 //   analyzeForm()   리뷰 작성 화면에서 별점·글칸·한줄요약·사진칸·질문·등록 버튼 찾고 data-rh-* 표시
 //   starsOnly()     글칸 없이 별점부터 고르는 작성 화면: 별점만 찾아 표시
 //   readStars()     지금 선택된 별점 읽기 (모르면 known:false)
 //   pageOutcome()   등록 뒤 성공/실패 신호 읽기
 //   outline()       원인 찾기용: '리뷰'·별점·글칸 근처 요소를 짧게 요약
 export function installAgent() {
-  const VERSION = 17;
+  const VERSION = 18;
   if (window.__rh && window.__rh.version === VERSION) return VERSION;
 
   const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -618,6 +619,69 @@ export function installAgent() {
     return `${t.length}:${h >>> 0}`;
   }
 
+  // ------------------------------------------------------------------ 목록 지문 (페이지가 정말 넘어갔는지)
+  // 배너·슬라이드·광고 칸의 그림은 저절로 바뀌기도 해서 뺀다
+  const SKIP_BOX_RE = /(banner|carousel|swiper|slick|slide|rolling|promotion|advert|(^|[\s_-])ad([\s_-]|$))/i;
+  // 주문 카드다운 글자 (추천 상품 칸 같은 것과 가르려고)
+  const ORDERISH_RE = /(구매\s*확정|배송\s*(완료|중|준비)|결제|주문|취소|반품|교환|환불)/;
+  const hashStr = (t) => {
+    let h = 5381;
+    for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36);
+  };
+  /** 상품 그림 하나가 속한 카드의 짧은 글: 그림 설명·상품 이름 줄·날짜 (그림 주소는 늦게 바뀌기도 해서 글이 없을 때만) */
+  const cardKey = (img) => {
+    let block = null;
+    for (let p = img.parentElement, i = 0; p && i < 5 && p !== document.body; i++, p = p.parentElement) {
+      const n = textOf(p).length;
+      if (n > 300) break;
+      if (n >= 8) { block = p; break; }
+    }
+    const up = block && block.parentElement;
+    const wide = up && up !== document.body && textOf(up).length <= 400 ? up : block;
+    const lines = block ? String(block.innerText || '').split('\n').map(norm).filter(Boolean) : [];
+    const name = lines.find((l) => l.length >= 4 && l.length <= 80 && !NOISE_LINE.test(l) && !PRICE_LINE.test(l) && !DATE_LINE.test(l) && !WRITE_RE.test(l) && !/^[\d\s,.:\-/()]+$/.test(l)) || '';
+    const dm = wide ? String(wide.innerText || '').match(DATE_ANY) : null;
+    const key = `${norm(img.alt || '').slice(0, 40)}|${name.slice(0, 40)}|${dm ? norm(dm[0]) : ''}`;
+    if (key !== '||') return { key, orderish: Boolean(dm) || Boolean(wide && ORDERISH_RE.test(textOf(wide))) };
+    const src = String(img.currentSrc || img.src || '').split('?')[0];
+    return src ? { key: 'src:' + src.slice(-60), orderish: false } : null;
+  };
+
+  /**
+   * 지금 화면에 보이는 주문 목록의 지문: 상품 그림이 있는 카드마다 짧은 글의 해시 ('I…', 최대 400개).
+   * 주문 카드다운 것(날짜·구매확정 등)이 있으면 그것만 쓴다. 페이지 번호·배너·머리글·떠 있는 칸 안은 뺀다.
+   * 그림이 없으면 화면의 날짜들('D…'), 그것도 없으면 화면 글자('T…') 하나.
+   * 페이지를 넘긴 뒤 이것이 바뀌어야 정말 넘어간 것으로 본다 (화면 어딘가의 글자나 페이지 번호 표시만 바뀐 것은 아니다).
+   */
+  function listPrint() {
+    const box = window.__rh && window.__rh._pagerBox;
+    const cards = [];
+    for (const img of bigImages(document.body || document.documentElement)) {
+      if (cards.length >= 400) break;
+      if (box && box.isConnected && box.contains(img)) continue;
+      if (img.closest('header,nav,footer,aside')) continue;
+      let skip = false;
+      for (let p = img.parentElement, i = 0; p && i < 6 && p !== document.body && !skip; i++, p = p.parentElement) {
+        if (SKIP_BOX_RE.test(clsOf(p)) || SKIP_BOX_RE.test(p.id || '')) skip = true;
+        else {
+          const pos = getComputedStyle(p).position;
+          if (pos === 'fixed' || pos === 'sticky') skip = true;
+        }
+      }
+      if (skip) continue;
+      const c = cardKey(img);
+      if (c) cards.push(c);
+    }
+    const orders = cards.filter((c) => c.orderish);
+    const out = [...new Set((orders.length ? orders : cards).map((c) => 'I' + hashStr(c.key)))];
+    if (out.length) return out;
+    const text = String((document.body && document.body.innerText) || '').slice(0, 60000);
+    const dates = text.match(new RegExp(DATE_ANY.source, 'g')) || [];
+    if (dates.length >= 2) return ['D' + hashStr(dates.slice(0, 60).map(norm).join(','))];
+    return ['T' + hashStr(text)];
+  }
+
   // ------------------------------------------------------------------ 작성 화면
   const SUBMIT_PRIMARY = /^(리뷰\s*|후기\s*|상품평\s*)?(등록|등록\s*하기|작성\s*완료|작성\s*하기|올리기|제출(\s*하기)?)(\s*[(+].*)?$/;
   const SUBMIT_SECONDARY = /^(완료|저장|저장\s*하기|확인)$/;
@@ -1210,6 +1274,7 @@ export function installAgent() {
     pagerOutline,
     pageGuess,
     contentSig,
+    listPrint,
     hasForm,
     analyzeForm,
     starsOnly,

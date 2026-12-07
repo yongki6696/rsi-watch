@@ -518,6 +518,70 @@ test('지금 페이지가 화면에 전혀 표시되지 않는 목록도, 누른
   assert.deepEqual(env.errors, []);
 });
 
+test('번호가 보통 click에는 반응하지 않고 손가락을 뗄 때만 넘어가는 목록도, 목록이 안 바뀌면 다른 방법으로 다시 눌러 끝까지 찾고, 통한 방법으로 그 페이지에 가서 올린다', { ...T, timeout: 300000 }, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&list=realpages&pre=m1,m2&curstyle=none&clickmode=pointer&ticker=1`);
+  await findAll(page);
+  assert.equal(await textOf(ui(page, '[data-head]')), '리뷰 쓸 상품 4개');
+  assert.match(await textOf(ui(page, '.row:has-text("텀블러") .meta')), /4페이지/, '누른 번호로 알아낸 페이지가 실제 화면과 맞다');
+  assert.match(await textOf(ui(page, '.row:has-text("원두커피") .meta')), /7페이지/);
+  assert.equal(await textOf(ui(page, '[data-coverage]')), '1~7페이지를 다 찾아봤어요.');
+  assert.equal(await page.locator('#plist .pay_item').getAttribute('data-id'), 'm1', '돌아갈 때도 통한 방법으로 눌러 1페이지로 온다');
+  await ui(page, '.sheet .links button:has-text("진단 복사")').click();
+  await until(() => env.clip.length === 1, 5000, '진단 복사');
+  assert.match(env.clip[0], /넘기기: .*1→2 click X, 1→2 포인터 O/, env.clip[0]);
+  assert.match(env.clip[0], /누르는 방법 포인터/);
+  assert.match(env.clip[0], /목록 지문 상품 카드 1개/);
+  await ui(page, '.row:has-text("원두커피") [data-star="5"]').click();
+  await ui(page, '[data-act="go"]').click();
+  assert.match(await summary(page, 150000), /1개 중 1개/);
+  assert.deepEqual(env.received(), [['m7', 5, 'page']]);
+  assert.deepEqual(env.errors, []);
+});
+
+test('4페이지를 보다가 찾기를 눌러도, 지금 페이지 표시가 없고 번호가 click에 반응하지 않는 목록에서 그 페이지를 1페이지로 알지 않고 1페이지부터 다 찾아 올린다', { ...T, timeout: 300000 }, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&list=realpages&curstyle=none&clickmode=pointer&start=4`);
+  const list = ui(page, '[data-act="list"]');
+  await list.waitFor({ timeout: 15000 });
+  await list.click();
+  await ui(page, '.sheet').waitFor();
+  await collected(page, 150000);
+  assert.equal(await textOf(ui(page, '[data-head]')), '리뷰 쓸 상품 6개', '4페이지 상품을 1페이지 것으로 한 번 더 넣지 않는다');
+  const names = await ui(page, '.row .nm').allInnerTexts();
+  assert.deepEqual(names.map((n) => n.slice(0, 12)), MOBILE_ORDER, '1페이지 상품부터 페이지 순서로 (1페이지를 빠뜨리지 않는다)');
+  assert.match(await textOf(ui(page, '.row:has-text("고구마") .meta')), /1페이지/);
+  assert.match(await textOf(ui(page, '.row:has-text("텀블러") .meta')), /4페이지/);
+  assert.equal(await textOf(ui(page, '[data-coverage]')), '1~7페이지를 다 찾아봤어요.');
+  await ui(page, '.row:has-text("고구마") [data-star="5"]').click();
+  await ui(page, '.row:has-text("텀블러") [data-star="4"]').click();
+  await ui(page, '[data-act="go"]').click();
+  assert.match(await summary(page, 150000), /2개 중 2개/);
+  assert.deepEqual(env.received(), [['m1', 5, 'page'], ['m4', 4, 'page']]);
+  assert.deepEqual(env.errors, []);
+});
+
+test('번호를 눌러도 목록이 안 바뀌면(목록 밖 글자는 계속 바뀌어도) 다음 페이지를 봤다고 하지 않고, 어디까지만 찾았는지와 진단 방법을 알려 준다', { ...T, timeout: 300000 }, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&list=realpages&pre=m1,m2&curstyle=none&clickmode=none&ticker=1`);
+  await findAll(page);
+  assert.equal(await textOf(ui(page, '[data-head]')), '리뷰 쓸 상품 0개');
+  assert.equal(await textOf(ui(page, '[data-coverage]')), '1페이지까지만 찾아봤어요. 다음 페이지 번호를 눌러도 목록이 바뀌지 않았어요.', "'1~5페이지를 다 찾아봤어요'처럼 보지 않은 페이지를 봤다고 하지 않는다");
+  assert.match(await textOf(ui(page, '[data-stuck]')), /진단 복사/);
+  assert.equal(await page.locator('#plist .pay_item').getAttribute('data-id'), 'm1');
+  await ui(page, '.sheet .links button:has-text("진단 복사")').click();
+  await until(() => env.clip.length === 1, 5000, '진단 복사');
+  assert.match(env.clip[0], /넘기기: 1→2 click X, 1→2 포인터 X, 1→2 터치 X/, env.clip[0]);
+  assert.match(env.clip[0], /멈춘 까닭 stuck/);
+  assert.deepEqual(env.errors, []);
+});
+
 test('모든 페이지에 리뷰 쓸 상품이 없으면, 끝까지 찾아본 뒤 못 찾았다고 어디까지 봤는지와 함께 알려 준다', T, async (t) => {
   const env = await setup();
   t.after(env.close);
@@ -539,7 +603,7 @@ test('페이지 번호처럼 생긴 다른 번호(이벤트 배너)를 눌러도
   await page.goto(`${env.demo.url}/m/naver/history?mode=page&fakepager=1`);
   const go = await pickAndGo(page, [['고구마', 5], ['텀블러', 4]], { expectRows: 3 });
   assert.equal(await textOf(ui(page, '[data-head]')), '리뷰 쓸 상품 3개', '배너 번호를 다음 페이지로 알고 눌러도 같은 상품을 또 넣지 않는다');
-  assert.equal(await textOf(ui(page, '[data-coverage]')), '[더보기]로 1번 더 불러와 끝까지 찾아봤어요.', '없는 2페이지를 봤다고 하지 않는다');
+  assert.equal(await textOf(ui(page, '[data-coverage]')), '1페이지까지만 찾아봤어요. 다음 페이지 번호를 눌러도 목록이 바뀌지 않았어요.', '없는 2페이지를 봤다고 하지 않는다');
   await go.click();
   assert.match(await summary(page, 120000), /2개 중 2개/);
   assert.deepEqual(env.received(), [['m1', 5, 'page'], ['m4', 4, 'page']]);
