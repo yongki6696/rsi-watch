@@ -15,6 +15,7 @@
 //   realpages 실제 네이버페이처럼 주소는 그대로, 한 페이지에 한 상품(일곱 페이지). 번호는 다섯 개씩 보이고 앞뒤에 글자도 이름표도 없는
 //             화살표 단추. 지금 페이지는 글자 굵기·색으로만 보인다 (curstyle=none이면 그것도 없어서 누른 번호로만 안다)
 // pre=m1,m2  그 상품들은 이미 리뷰를 쓴 것처럼 보인다 (앞쪽 페이지는 다 써서 리뷰쓰기 버튼이 없는 결제내역)
+// fakepager=1 목록 위에 페이지 번호처럼 생긴 이벤트 배너 번호(1~5, 지금 것은 굵게). 누르면 배너 글만 바뀌고 목록은 그대로
 // 그 밖에: slow=1 목록을 1.8초 늦게 그린다 · flaky=m4 두 번째로 목록을 그릴 때만 그 상품이 빠진다 (다시 해 보기 시험)
 //   label=mix 실제 네이버페이 결제내역처럼 상품 하나 건너 버튼 글자가 '리뷰쓰고 최대+150원'(텀블러는 '한달리뷰쓰고 최대 +300원'), 옆 버튼은 '다시 담기'
 // 작성 화면 form=scale: 실제 네이버 화장품 리뷰처럼 동그라미 세 개(○─○─○)로 고르는 질문 여럿 (아래 SCALE_QS)
@@ -181,15 +182,19 @@ rows();${late ? "window.addEventListener('scroll',pager,{once:true});" : 'pager(
 
 function historyPage(state, mode, url) {
   const part = listPart(state, mode, url);
+  const fake = url.searchParams.get('fakepager') === '1';
+  const banner = fake ? `<div class="evt" id="evt"><p class="evt_t">연말 이벤트 1</p><div class="evt_dots">${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="evt_n" data-n="${n}"${n === 1 ? ' style="font-weight:700"' : ''}>${n}</button>`).join('')}</div></div>` : '';
+  const bannerJs = fake ? "document.getElementById('evt').addEventListener('click',(e)=>{const b=e.target.closest('.evt_n');if(!b)return;document.querySelectorAll('.evt_n').forEach((x)=>{x.style.fontWeight=x===b?'700':'400';});document.querySelector('.evt_t').textContent='연말 이벤트 '+b.dataset.n;});" : '';
   return page('결제내역 (체험용 가짜 페이지)', `<div class="top">결제내역<small>체험용 가짜 화면 · ${mode}</small></div>
-    ${part.html}<div id="layer" class="layer" hidden></div>
-    <script>${LIST_SCRIPT[mode]}\n${part.script}</script>`,
+    ${banner}${part.html}<div id="layer" class="layer" hidden></div>
+    <script>${LIST_SCRIPT[mode]}\n${part.script}\n${bannerJs}</script>`,
   `.pay_list{list-style:none;margin:0;padding:8px}.pay_item{background:#fff;border-radius:12px;padding:14px;margin-bottom:8px}.pay_item[hidden]{display:none}.pay_date{font-size:13px;color:#888;margin-bottom:8px}.state{color:#03a94d;font-weight:700}
   .goods{display:flex;gap:12px}.goods img{border-radius:8px;flex:none}.goods_info{min-width:0}.goods_name{display:block;font-size:15px}.goods_opt,.goods_price{margin:3px 0 0;font-size:13px;color:#777}
   .btns{display:flex;gap:6px;margin-top:12px}.btns .btn{flex:1;text-align:center}.act_point{font-style:normal;margin-left:2px}.more_btn{display:block;width:calc(100% - 16px);margin:0 8px 16px}
   .pay_loading{padding:40px;text-align:center;color:#999}.sentinel{text-align:center;color:#999;font-size:13px;min-height:20px;margin:0 0 20px}
   .paging{display:flex;justify-content:center;gap:4px;padding:8px 0 24px}.paging a,.paging strong,.paging button{min-width:32px;padding:6px 8px;border-radius:6px;text-align:center;font:inherit;font-size:14px;color:#333;text-decoration:none;border:1px solid #ddd;background:#fff}
   .paging strong,.paging button[aria-current]{background:#03c75a;color:#fff;border-color:#03c75a}
+  .evt{margin:8px;padding:12px;border-radius:12px;background:#fff7e0}.evt_t{margin:0 0 6px;font-weight:700}.evt_dots{display:flex;gap:4px}.evt_n{border:0;background:none;font:inherit;font-size:13px;color:#a67c00;padding:2px 6px}
   .Pg_wrap__k3{display:flex;justify-content:center;align-items:center;gap:2px;padding:8px 0 24px}.Pg_list__q2{display:flex;gap:2px}
   .Pg_num__x7,.Pg_nav__a1{min-width:32px;height:32px;border:0;background:none;font:inherit;font-size:14px;color:#666;padding:0}.Pg_nav__a1{display:flex;align-items:center;justify-content:center}
   .layer{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;z-index:10}.layer[hidden]{display:none}

@@ -2871,6 +2871,7 @@ async function driveCollect(job, scan) {
       job.wait = null;
       job.pageAdded = 0;
       job.noNew = 0;
+      job.left = w.sig ? { sig: w.sig, at: now(), pageNo: w.pageNo } : null; // 떠나온 페이지의 리뷰쓰기 상품 (아래에서 견준다)
       await saveJob(job);
       relist();
       return 600; // 새 페이지가 다 그려진 뒤에 모은다
@@ -2881,6 +2882,19 @@ async function driveCollect(job, scan) {
     if (w.pageNo) { try { agent().pageGuess(w.pageNo); } catch (e) { /* 무시 */ } } // 누른 번호로 기억했지만 넘어가지 않았다
     job.endReason = job.endReason || 'end';
     job.phase = 'back';
+  }
+  if (job.phase === 'load' && job.left) {
+    // 넘어온 페이지의 리뷰쓰기 상품이 떠나온 페이지와 똑같으면 아직 안 바뀐 것: 조금 더 기다리고, 그래도 같으면
+    // 페이지 번호처럼 보이는 다른 것을 눌렀다고 보고 멈춘다 (같은 상품을 다른 페이지 것으로 두 번 넣지 않게)
+    if (targetSig(scan) !== job.left.sig) job.left = null;
+    else if (now() - job.left.at < 8000) return 600;
+    else {
+      if (job.left.pageNo) { try { agent().pageGuess(job.left.pageNo); } catch (e) { /* 무시 */ } }
+      job.left = null;
+      job.pages = Math.max(1, job.pages - 1);
+      job.endReason = job.endReason || 'end';
+      job.phase = 'back';
+    }
   }
   if (job.phase === 'load') {
     const pg = pagerNow();

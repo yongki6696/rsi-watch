@@ -532,6 +532,20 @@ test('모든 페이지에 리뷰 쓸 상품이 없으면, 끝까지 찾아본 �
   assert.deepEqual(env.errors, []);
 });
 
+test('페이지 번호처럼 생긴 다른 번호(이벤트 배너)를 눌러도 목록이 그대로면, 같은 상품을 두 번 넣지 않고 거기서 멈춘다', T, async (t) => {
+  const env = await setup();
+  t.after(env.close);
+  const { page } = env;
+  await page.goto(`${env.demo.url}/m/naver/history?mode=page&fakepager=1`);
+  const go = await pickAndGo(page, [['고구마', 5], ['텀블러', 4]], { expectRows: 3 });
+  assert.equal(await textOf(ui(page, '[data-head]')), '리뷰 쓸 상품 3개', '배너 번호를 다음 페이지로 알고 눌러도 같은 상품을 또 넣지 않는다');
+  assert.equal(await textOf(ui(page, '[data-coverage]')), '[더보기]로 1번 더 불러와 끝까지 찾아봤어요.', '없는 2페이지를 봤다고 하지 않는다');
+  await go.click();
+  assert.match(await summary(page, 120000), /2개 중 2개/);
+  assert.deepEqual(env.received(), [['m1', 5, 'page'], ['m4', 4, 'page']]);
+  assert.deepEqual(env.errors, []);
+});
+
 test('목록에서 잠깐 안 보인 상품은 끝에 목록을 새로 불러와 한 번 더 찾아서 올린다', T, async (t) => {
   const env = await setup();
   t.after(env.close);
