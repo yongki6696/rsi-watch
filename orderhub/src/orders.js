@@ -95,6 +95,17 @@ class OrderStore {
     return rows.map((r) => ({ group_key: r.group_key, item_keys: (r.keys || '').split('|') }));
   }
 
+  // 취소·반품·교환 요청이 열려 있는 주문 (마켓에서 처리가 끝났는지 다시 확인할 대상) - 오래 확인 안 한 것부터
+  claimGroups(storeId) {
+    const rows = this.db.all(
+      `SELECT o.group_key, GROUP_CONCAT(i.item_key, '|') AS keys FROM orders o JOIN order_items i ON i.order_id = o.id
+       WHERE o.store_id = ? AND o.claim IS NOT NULL AND o.status NOT IN ('CANCELED','RETURNED')
+       GROUP BY o.id ORDER BY o.updated_at, o.id`,
+      storeId
+    );
+    return rows.map((r) => ({ group_key: r.group_key, item_keys: (r.keys || '').split('|') }));
+  }
+
   upsertItem(orderId, storeId, it, ts) {
     const existing = this.db.get('SELECT id, order_id FROM order_items WHERE store_id = ? AND item_key = ?', storeId, it.itemKey);
     if (it.partial) {

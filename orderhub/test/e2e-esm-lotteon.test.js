@@ -248,6 +248,35 @@ test('G마켓·옥션·롯데ON: 수집 → 알림 → 주문확인 → 발송�
     assert.equal((await call('GET', '/api/orders?tab=all&q=LO2026112200003')).orders.length, 1, '회수지시 행이 새 주문으로 생기지 않음');
   });
 
+  await t.test('롯데ON: 배송완료 뒤 반품요청 → 스토어센터에서 반품완료하면 오래된 주문이어도 반품완료로 (요청 표시가 남지 않음)', async () => {
+    const tenDaysAgo = new Date(Date.now() - 10 * 86400000);
+    // 배송완료된 주문 2건에 회수지시(반품요청)
+    lotteonAddItem(mock.state, { odNo: 'LO2026112900077', name: '노해숙', product: '방한장갑', step: '14' });
+    lotteonAddItem(mock.state, { odNo: 'LO2026112900078', name: '반품진행', product: '머플러', step: '14' });
+    for (const no of ['LO2026112900077', 'LO2026112900078']) mock.state.lotteon.items.get(`${no}-1`).returnInstructed = true;
+    await call('POST', '/api/sync', {});
+    for (const no of ['LO2026112900077', 'LO2026112900078']) {
+      const o = await byNo(no);
+      assert.equal(o.status, 'DELIVERED');
+      assert.equal(o.claim, 'RETURN');
+    }
+    // 시간이 지나 최근 수집 기간 밖으로 → 한쪽은 스토어센터에서 반품완료(27), 다른 쪽은 아직 배송완료 단계로만 보임
+    for (const no of ['LO2026112900077', 'LO2026112900078']) mock.state.lotteon.items.get(`${no}-1`).instructAt = tenDaysAgo;
+    mock.state.lotteon.items.get('LO2026112900077-1').step = '27';
+    const before = mock.state.lotteon.calls.progressBodies?.length || 0;
+    await call('POST', '/api/sync', {});
+    const done = await byNo('LO2026112900077');
+    assert.equal(done.status, 'RETURNED', '반품완료로');
+    assert.equal(done.claim, null, '요청 표시 없음');
+    const waiting = await byNo('LO2026112900078');
+    assert.equal(waiting.claim, 'RETURN', '배송 단계로만 보이면 요청 표시는 그대로');
+    // 요청이 열린 주문은 주문번호로 따로 확인
+    assert.ok(mock.state.lotteon.calls.progressBodies.slice(before).some((b) => b.odNo === 'LO2026112900077'));
+    // 처리할 요청 목록에서도 빠짐
+    const ct = await call('GET', '/api/orders?tab=claim');
+    assert.ok(!ct.orders.find((o) => o.id === done.id && o.claim));
+  });
+
   await t.test('롯데ON 취소완료(21) 반영 + 알림', async () => {
     const it = mock.state.lotteon.items.get('LO2026112200001-1');
     it.step = '21';

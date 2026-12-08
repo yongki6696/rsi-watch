@@ -303,6 +303,7 @@ async function handleLotteon(state, req, res, url) {
   }
   if (url.pathname === '/v1/openapi/delivery/v1/SellerDeliveryProgressStateSearch' && req.method === 'POST') {
     state.lotteon.calls.progress++;
+    (state.lotteon.calls.progressBodies ||= []).push(body);
     if (!trOk) return trFail();
     let items = [...state.lotteon.items.values()];
     if (body.odNo) items = items.filter((i) => i.data.odNo === String(body.odNo));

@@ -297,7 +297,7 @@ function progressIndex(rows) {
 }
 
 // 출고지시 행 + 배송상태 행 → 주문 묶음
-function toGroups(rows, progRows = [], open = []) {
+function toGroups(rows, progRows = [], open = [], claims = []) {
   const prog = progressIndex(progRows);
   const map = new Map();
   const claimRows = [];
@@ -363,6 +363,28 @@ function toGroups(rows, progRows = [], open = []) {
     });
     if (items.length) out.push({ groupKey: og.group_key, partial: true, items });
   }
+  // 반품·취소 요청이 열려 있는 주문(배송완료 뒤 요청이라 위 미처리 주문엔 없음):
+  //   회수 단계·회수확정·반품완료·취소로 바뀌었으면 반영. 배송 단계로만 보이면 요청 표시는 그대로 둠
+  for (const cg of claims) {
+    if (map.has(cg.group_key)) continue;
+    const progs = prog.get(cg.group_key);
+    if (!progs?.length) continue;
+    const keys = cg.item_keys || [];
+    const items = [];
+    keys.forEach((k, idx) => {
+      const [, spdNo = '', sitmNo = ''] = String(k).split('-');
+      const pseudo = { itemKey: k, extra: { spdNo, sitmNo } };
+      const siblings = keys.map((x, i) => (i === idx ? pseudo : { itemKey: x }));
+      const p = matchProgress(pseudo, progs, siblings);
+      const st = p && STEP[Number(stepOf(p))];
+      if (!st || !(st.claim || st.state === 'RETURNED' || st.state === 'CANCELED')) return;
+      const it = { itemKey: k, marketState: st.state, marketStatus: st.label, claim: st.claim || null };
+      const info = claimInfoOf(p, st.state, st.claim);
+      if (info) it.claimInfo = info;
+      items.push(it);
+    });
+    if (items.length) out.push({ groupKey: cg.group_key, partial: true, items });
+  }
   return out;
 }
 
@@ -414,11 +436,13 @@ async function collect(ctx, days, diag) {
     warnings.push(`배송상태 조회 실패(주문은 정상 수집): ${e.message}`);
     if (diag) diag.progress = `실패: ${e.message}`;
   }
-  // 이번 기간 밖의 미처리 주문은 주문번호로 현재 단계 확인 (최대 30건)
+  // 이번 기간 밖의 미처리 주문 + 반품·취소 요청이 열려 있는 주문은 주문번호로 현재 단계 확인 (최대 40건)
   const open = ctx.openGroups ? ctx.openGroups() : [];
+  const openKeys = new Set(open.map((g) => g.group_key));
+  const claims = (ctx.claimGroups ? ctx.claimGroups() : []).filter((g) => !openKeys.has(g.group_key));
   if (!warnings.length) {
     const seen = new Set([...rows.map(odNoOf), ...progRows.map(odNoOf)]);
-    for (const og of open.filter((g) => !seen.has(g.group_key)).slice(0, 30)) {
+    for (const og of [...open, ...claims].filter((g) => !seen.has(g.group_key)).slice(0, 40)) {
       try {
         progRows.push(...(await fetchProgress(ctx, { odNo: og.group_key })));
       } catch (e) {
@@ -427,7 +451,7 @@ async function collect(ctx, days, diag) {
       }
     }
   }
-  return { groups: toGroups(rows, progRows, open), rows, warnings };
+  return { groups: toGroups(rows, progRows, open, claims), rows, warnings };
 }
 
 async function inform(ctx, items, step, extraFields = {}) {

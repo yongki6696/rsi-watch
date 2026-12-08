@@ -76,6 +76,7 @@ class SyncEngine {
       store,
       initialDays: getAppSettings(this.db).initialDays,
       openGroups: () => this.orders.openGroups(store.id),
+      claimGroups: () => this.orders.claimGroups(store.id),
       log: (message) => this.db.addEvent({ storeId: store.id, level: 'warn', type: 'sync', message }),
       ...extra,
     };
