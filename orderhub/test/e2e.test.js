@@ -32,6 +32,7 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     backfillGapMs: 0,
     productGapMs: 0,
     elevenstProductPage: 2,
+    coupangRetryMs: 0,
     telegramApiBase: `${mock.url}/tg`,
     disableScheduler: true,
   });
@@ -374,6 +375,54 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     assert.equal(res.results[0].canceled, true);
     assert.match(res.results[0].message, /고객이 취소한 주문/);
     assert.equal((await orderByNo('9200000983')).status, 'CANCELED');
+  });
+
+  await t.test('쿠팡 주문 목록이 일부 안 돼도 계속 수집: 하루씩 나눠 다시 · 배송 단계 목록은 건너뜀 · 원인은 방식별로', async () => {
+    const cpStore = async () => (await call('GET', '/api/stores')).stores.find((s) => s.type === 'coupang');
+    const cp = await cpStore();
+    const E400 = (message) => ({ status: 400, body: { code: 400, message } });
+    try {
+      // (1) 7일을 한 번에 조회하면 2쪽에서 거절되지만 하루씩은 됨 → 신규주문 정상 수집
+      coupangAddSheet(mock.state, { shipmentBoxId: '700000000991', orderId: '9200000991', vendorItemId: '991', name: '나눠조회1' });
+      coupangAddSheet(mock.state, { shipmentBoxId: '700000000992', orderId: '9200000992', vendorItemId: '992', name: '나눠조회2' });
+      mock.state.coupang.listHook = (q) => (q.status === 'ACCEPT' && q.from !== q.to && q.page ? E400('startTime/endTime not valid, please follow format: yyyy-MM-dd.') : null);
+      await call('POST', '/api/sync', { storeId: cp.id });
+      assert.equal((await cpStore()).lastError, null);
+      assert.ok(await orderByNo('9200000991'));
+      assert.ok(await orderByNo('9200000992'));
+      assert.ok(mock.state.coupang.calls.list.some((c) => c.status === 'ACCEPT' && c.from === c.to && !c.failed), '하루씩 다시 조회');
+
+      // (2) 배송완료 목록이 안 돼도 수집은 정상 (경고만 한 번)
+      const st = JSON.parse(app.db.get('SELECT state FROM stores WHERE id = ?', cp.id).state);
+      st.runCount = 6; // 다음 수집(7번째)에 배송 단계 목록도 확인
+      app.db.run('UPDATE stores SET state = ? WHERE id = ?', JSON.stringify(st), cp.id);
+      mock.state.coupang.listHook = (q) => (q.status === 'FINAL_DELIVERY' ? E400('일시적인 오류') : null);
+      await call('POST', '/api/sync', { storeId: cp.id });
+      assert.equal((await cpStore()).lastError, null, '배송완료 목록 실패로 수집 실패가 되지 않음');
+      const ev = app.db.all("SELECT message FROM events WHERE store_id = ? ORDER BY id DESC LIMIT 20", cp.id).map((e) => e.message);
+      assert.ok(ev.some((m) => /쿠팡 주문 목록 일부 조회 실패/.test(m) && /배송완료/.test(m)), ev.join('\n'));
+
+      // (3) 결제완료 목록이 어떤 방식으로도 안 되면 수집 실패 + 방식별 원인 (마지막 방식 오류만 보이지 않게)
+      mock.state.coupang.listHook = (q) => (q.status !== 'ACCEPT' ? null : q.version === 'v5' && q.tz ? E400('v5 문서 형식도 거절') : E400('startTime/endTime not valid, please follow format: yyyy-MM-dd.'));
+      await call('POST', '/api/sync', { storeId: cp.id });
+      const err = (await cpStore()).lastError;
+      assert.match(err, /쿠팡 발주서 목록\(결제완료 /);
+      assert.match(err, /v5\(\+09:00\): HTTP 400 v5 문서 형식도 거절/);
+      assert.match(err, /v4: HTTP 400 startTime\/endTime not valid/);
+      // 다시 되면 정상화
+      mock.state.coupang.listHook = null;
+      await call('POST', '/api/sync', { storeId: cp.id });
+      assert.equal((await cpStore()).lastError, null);
+
+      // (4) 쿠팡 문의 목록이 잠깐 'Request timed out'(504)이면 다시 시도해서 정상
+      mock.state.coupang.flaky = { onlineInquiries: 1, callCenterInquiries: 1 };
+      await call('POST', '/api/sync', { storeId: cp.id });
+      assert.equal((await cpStore()).inquiryError, null);
+      assert.deepEqual(mock.state.coupang.flaky, { onlineInquiries: 0, callCenterInquiries: 0 });
+    } finally {
+      mock.state.coupang.listHook = null; // 다음 테스트에 영향 없게
+      mock.state.coupang.flaky = {};
+    }
   });
 
   await t.test('11번가: 발주확인(reqpackaging) → 발송처리(reqdelivery)', async () => {

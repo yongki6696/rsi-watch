@@ -73,7 +73,7 @@ function jsonRawIds(obj) {
 function createState() {
   return {
     naver: { tokens: new Set(), orders: new Map(), changes: [], inquiries: [], qnas: [], products: [], failInquiries: false, calls: { confirm: [], dispatch: [], token: 0, answers: [], qnaAnswers: [], claimApprove: [], productSearch: [], productStatus: [], productDelete: [] } },
-    coupang: { sheets: new Map(), inquiries: [], callCenter: [], returns: [], cancels: [], singleFail: new Set(), products: [], calls: { ack: [], invoices: [], list: [], single: [], inquiries: [], callCenter: [], replies: [], returnLists: [], returnActions: [], productList: [], itemStop: [], productDelete: [] }, rejectAuth: false },
+    coupang: { sheets: new Map(), inquiries: [], callCenter: [], returns: [], cancels: [], singleFail: new Set(), listHook: null, flaky: {}, products: [], calls: { ack: [], invoices: [], list: [], single: [], inquiries: [], callCenter: [], replies: [], returnLists: [], returnActions: [], productList: [], itemStop: [], productDelete: [] }, rejectAuth: false },
     eleven: { orders: new Map(), cancelReq: [], canceled: [], qnas: [], returns: [], products: [], calls: { pack: [], deliver: [], qna: [], answers: [], returns: [], productList: [], stopDisplay: [] } },
     telegram: { messages: [] },
     ntfy: { messages: [] },
@@ -355,6 +355,15 @@ async function handleCoupang(state, req, res, url) {
     if (m[2] !== COUPANG.vendorId) return send(403, { code: 'ERROR', message: 'vendor mismatch' });
     const from = url.searchParams.get('createdAtFrom');
     const to = url.searchParams.get('createdAtTo');
+    if (state.coupang.listHook) {
+      const tz = /\+09:00$/.test(from || '');
+      const q = { version: m[1], status: url.searchParams.get('status'), from: String(from || '').slice(0, 10), to: String(to || '').slice(0, 10), page: url.searchParams.get('nextToken') || '', tz };
+      const hit = state.coupang.listHook(q);
+      if (hit) {
+        state.coupang.calls.list.push({ ...q, failed: true });
+        return send(hit.status, hit.body);
+      }
+    }
     if (!/^\d{4}-\d{2}-\d{2}\+09:00$/.test(from || '') || !/^\d{4}-\d{2}-\d{2}\+09:00$/.test(to || '')) return send(400, { code: 'ERROR', message: 'invalid createdAt format' });
     const status = url.searchParams.get('status');
     state.coupang.calls.list.push({ version: m[1], status, from: from.slice(0, 10), to: to.slice(0, 10), page: url.searchParams.get('nextToken') || '' });
@@ -398,6 +407,15 @@ async function handleCoupang(state, req, res, url) {
       return { shipmentBoxId: `#${boxId}`, succeed: ok, resultCode: ok ? 'OK' : 'FAIL', retryRequired: false, resultMessage: ok ? '' : `상품준비중 상태가 아님/택배사 오류 (${s?.status})` };
     });
     return send(200, { code: 200, message: 'OK', data: { responseCode: list.every((x) => x.succeed) ? 0 : 99, responseMessage: 'done', responseList: list } });
+  }
+  for (const [key, re] of [
+    ['onlineInquiries', /\/onlineInquiries$/],
+    ['callCenterInquiries', /\/callCenterInquiries$/],
+  ]) {
+    if (req.method === 'GET' && re.test(url.pathname) && state.coupang.flaky[key] > 0) {
+      state.coupang.flaky[key]--;
+      return send(504, { code: 'ERROR', message: 'Request timed out, if the situation continues consider applying timeout extension.' });
+    }
   }
   if ((m = url.pathname.match(/^\/v2\/providers\/openapi\/apis\/api\/v5\/vendors\/([^/]+)\/onlineInquiries$/)) && req.method === 'GET') {
     const s = url.searchParams;

@@ -77,6 +77,11 @@ async function api(ctx, method, path, { query, body } = {}, attempt = 0) {
     await sleep(1200 * (attempt + 1));
     return api(ctx, method, path, { query, body }, attempt + 1);
   }
+  // 쿠팡 서버가 잠깐 응답을 못 할 때(502·503·504 'Request timed out'): 조회(GET)는 조금 뒤 두 번까지 다시
+  if (method === 'GET' && [502, 503, 504].includes(res.status) && attempt < 2) {
+    await sleep((ctx.config.coupangRetryMs ?? 2000) * (attempt + 1));
+    return api(ctx, method, path, { query, body }, attempt + 1);
+  }
   const bizError = typeof json?.code === 'string' && json.code.toUpperCase() === 'ERROR';
   if (!res.ok || bizError) {
     const err = new Error(friendlyError(res.status, json, text.slice(0, 300)));
@@ -163,48 +168,101 @@ function normalizeSheet(s) {
   };
 }
 
-// 발주서 목록 (v5 → 실패 시 v4, 날짜형식 yyyy-MM-dd+09:00 → 실패 시 yyyy-MM-dd)
-async function listSheets(ctx, state, status, fromDate, toDate) {
-  const variants = [];
-  const preferred = state.listVariant;
-  const all = [
-    { v: 'v5', tz: true },
-    { v: 'v5', tz: false },
-    { v: 'v4', tz: true },
-    { v: 'v4', tz: false },
-  ];
-  if (preferred) variants.push(preferred);
-  for (const a of all) if (!preferred || a.v !== preferred.v || a.tz !== preferred.tz) variants.push(a);
+// 발주서 목록 조회 방식: 쿠팡 문서 형식(v5, 날짜 yyyy-MM-dd+09:00)이 먼저, 안 되면 예전 방식들
+const LIST_VARIANTS = [
+  { v: 'v5', tz: true },
+  { v: 'v5', tz: false },
+  { v: 'v4', tz: false },
+  { v: 'v4', tz: true },
+];
+const sameVariant = (a, b) => a && b && a.v === b.v && !!a.tz === !!b.tz;
+const fatal = (e) => e.status === 401 || e.status === 403 || e.status === 429 || !e.status;
+const shortMsg = (e) => String(e.message || e).replace(/^쿠팡 API 오류 \(HTTP (\d+)[^)]*\):\s*/, 'HTTP $1 ').slice(0, 160);
 
-  let lastErr;
+// 한 가지 방식으로 끝까지(페이지 넘김) 조회 - 실패하면 몇 쪽에서 실패했는지 붙여서
+async function listSheetsWith(ctx, variant, status, fromDate, toDate) {
+  const sheets = [];
+  let nextToken = '';
+  for (let page = 1; page <= 100; page++) {
+    let r;
+    try {
+      r = await api(ctx, 'GET', `${vendorPath(variant.v, ctx.creds.vendorId)}/ordersheets`, {
+        query: {
+          createdAtFrom: variant.tz ? `${fromDate}+09:00` : fromDate,
+          createdAtTo: variant.tz ? `${toDate}+09:00` : toDate,
+          status,
+          maxPerPage: 50,
+          nextToken: nextToken || undefined,
+        },
+      });
+    } catch (e) {
+      e.page = page;
+      throw e;
+    }
+    sheets.push(...(Array.isArray(r?.data) ? r.data : []));
+    nextToken = str(r?.nextToken);
+    if (!nextToken) break;
+  }
+  return sheets;
+}
+
+// 발주서 목록 (지난번에 된 방식 → 문서 형식 → 예전 방식). 다 실패하면 방식별 오류를 모두 보여줌
+async function listSheets(ctx, state, status, fromDate, toDate) {
+  const preferred = state.listVariant;
+  const variants = preferred ? [preferred, ...LIST_VARIANTS.filter((v) => !sameVariant(v, preferred))] : LIST_VARIANTS;
+  const errs = [];
+  let first = null;
   for (const variant of variants) {
     try {
-      const sheets = [];
-      let nextToken = '';
-      let guard = 0;
-      do {
-        const r = await api(ctx, 'GET', `${vendorPath(variant.v, ctx.creds.vendorId)}/ordersheets`, {
-          query: {
-            createdAtFrom: variant.tz ? `${fromDate}+09:00` : fromDate,
-            createdAtTo: variant.tz ? `${toDate}+09:00` : toDate,
-            status,
-            maxPerPage: 50,
-            nextToken: nextToken || undefined,
-          },
-        });
-        const data = Array.isArray(r?.data) ? r.data : [];
-        sheets.push(...data);
-        nextToken = r?.nextToken || '';
-      } while (nextToken && guard++ < 100);
-      state.listVariant = variant;
+      const sheets = await listSheetsWith(ctx, variant, status, fromDate, toDate);
+      state.listVariant = { v: variant.v, tz: !!variant.tz };
       return sheets;
     } catch (e) {
-      lastErr = e;
-      // 인증/IP 문제는 형식을 바꿔도 소용없음
-      if (e.status === 401 || e.status === 403 || e.status === 429 || !e.status) throw e;
+      if (fatal(e)) throw e; // 인증·IP·호출 한도 문제는 방식을 바꿔도 소용없음
+      first ||= e;
+      errs.push(`${variant.v}${variant.tz ? '(+09:00)' : ''}${e.page > 1 ? ` ${e.page}쪽` : ''}: ${shortMsg(e)}`);
     }
   }
-  throw lastErr;
+  const err = new Error(`쿠팡 발주서 목록(${STATUS_LABEL[status] || status} ${fromDate}~${toDate}) 조회 실패 - ${errs.join(' / ')}`);
+  err.status = first.status;
+  throw err;
+}
+
+// 'YYYY-MM-DD' 부터 'YYYY-MM-DD' 까지 날짜들
+function daysBetween(fromDate, toDate) {
+  const out = [];
+  for (let t = Date.parse(`${fromDate}T00:00:00Z`); t <= Date.parse(`${toDate}T00:00:00Z`) && out.length < 40; t += 86400000) out.push(new Date(t).toISOString().slice(0, 10));
+  return out;
+}
+
+// 한 단계의 발주서 목록. 기간 전체로 안 되면 하루씩 나눠 다시 (한 번에 너무 많거나 특정 날짜만 문제일 때)
+//   하루씩도 첫날부터 안 되면 그 오류 그대로 (헛걸음 줄이기), 일부 날짜만 안 되면 받은 것(partial)과 함께 오류
+async function listStatus(ctx, state, status, fromDate, toDate) {
+  try {
+    return await listSheets(ctx, state, status, fromDate, toDate);
+  } catch (e) {
+    if (fatal(e) || fromDate === toDate) throw e;
+    const out = [];
+    const failed = [];
+    let okDays = 0;
+    let lastErr = e;
+    for (const day of daysBetween(fromDate, toDate)) {
+      try {
+        out.push(...(await listSheets(ctx, state, status, day, day)));
+        okDays++;
+      } catch (e2) {
+        if (fatal(e2)) throw e2;
+        failed.push(day);
+        lastErr = e2;
+        if (!okDays && failed.length >= 2) throw e; // 앞의 이틀이 다 안 됨 → 날짜 문제가 아님 (헛걸음 줄이기)
+      }
+    }
+    if (!failed.length) return out;
+    const err = new Error(`${lastErr.message} (안 된 날짜: ${failed.join(', ')})`);
+    err.status = lastErr.status;
+    err.partial = out;
+    throw err;
+  }
 }
 
 async function getSheet(ctx, state, shipmentBoxId) {
@@ -721,10 +779,22 @@ module.exports = {
     // 30분마다(6회에 1번) 배송 단계 상태도 동기화
     if (runCount % 6 === 1) statuses.push('DEPARTURE', 'DELIVERING', 'FINAL_DELIVERY');
     const sheets = new Map();
+    const listWarns = [];
     for (const st of statuses) {
       const fromForStatus = st === 'FINAL_DELIVERY' || st === 'DELIVERING' ? kstDate(new Date(now.getTime() - 14 * 86400000)) : from;
-      for (const s of await listSheets(ctx, state, st, fromForStatus, to)) sheets.set(str(s.shipmentBoxId), s);
+      try {
+        for (const s of await listStatus(ctx, state, st, fromForStatus, to)) sheets.set(str(s.shipmentBoxId), s);
+      } catch (e) {
+        for (const s of e.partial || []) sheets.set(str(s.shipmentBoxId), s);
+        // 신규주문(결제완료)·상품준비중이 통째로 안 되면 수집 실패로 알림. 일부 날짜만 안 되거나 배송 단계 목록이면 계속
+        if (e.network || fatal(e) || ((st === 'ACCEPT' || st === 'INSTRUCT') && !e.partial)) throw e;
+        listWarns.push(e.message);
+      }
     }
+    const lw = listWarns.join(' / ').slice(0, 600);
+    if (lw && state.listWarn !== lw) ctx.log?.(`쿠팡 주문 목록 일부 조회 실패 (나머지는 정상 수집): ${lw}`);
+    if (lw) state.listWarn = lw;
+    else delete state.listWarn;
 
     // 목록에서 사라진 미처리 주문(고객 취소 등)은 단건 조회로 최신 상태 확인
     const open = ctx.openGroups ? ctx.openGroups() : [];
