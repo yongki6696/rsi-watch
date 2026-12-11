@@ -277,6 +277,40 @@ test('G마켓·옥션·롯데ON: 수집 → 알림 → 주문확인 → 발송�
     assert.ok(!ct.orders.find((o) => o.id === done.id && o.claim));
   });
 
+  await t.test('롯데ON 앞단 보안(Imperva): 받은 쿠키를 기억해서 통과 · 보안 확인 페이지면 원인과 할 일 안내', async () => {
+    const lstore = async () => (await call('GET', '/api/stores')).stores.find((s) => s.type === 'lotteon');
+    const l = await lstore();
+    try {
+      // 쿠키를 주며 같은 주소로 돌려보내는 보안(307) → 쿠키를 들고 다시 가서 정상 수집 (예전엔 'redirect count exceeded')
+      lotteon._internal.cookieJar.clear();
+      mock.state.lotteon.incap = 'cookie';
+      mock.state.lotteon.incapHits = [];
+      lotteonAddItem(mock.state, { odNo: 'LO2026121100001', name: '보안통과' });
+      await call('POST', '/api/sync', { storeId: l.id });
+      assert.equal((await lstore()).lastError, null);
+      assert.ok(await byNo('LO2026121100001'), '주문 수집');
+      assert.equal(mock.state.lotteon.incapHits.filter((h) => h === 'no-cookie').length, 1, '처음 한 번만 돌려보내고 그 뒤로는 쿠키로 바로 통과');
+      // 연결 테스트도 통과
+      const tr = await call('POST', `/api/stores/${l.id}/test`, {}).catch((e) => e);
+      assert.ok(!(tr instanceof Error) || !/redirect/.test(tr.message), String(tr.message || ''));
+
+      // 쿠키를 들고 가도 보안 확인 페이지(403)면 수집 실패 + 롯데ON에 요청할 내용 안내
+      lotteon._internal.cookieJar.clear();
+      mock.state.lotteon.incap = 'challenge';
+      await call('POST', '/api/sync', { storeId: l.id });
+      const err = (await lstore()).lastError;
+      assert.match(err, /롯데ON 보안 시스템\(Imperva\)이 이 서버의 API 접속을 막았습니다 \(HTTP 403\)/);
+      assert.match(err, /1:1 문의/);
+      assert.doesNotMatch(err, /redirect count exceeded/);
+    } finally {
+      mock.state.lotteon.incap = null;
+      lotteon._internal.cookieJar.clear();
+    }
+    // 보안이 풀리면 정상화
+    await call('POST', '/api/sync', { storeId: l.id });
+    assert.equal((await lstore()).lastError, null);
+  });
+
   await t.test('롯데ON 취소완료(21) 반영 + 알림', async () => {
     const it = mock.state.lotteon.items.get('LO2026112200001-1');
     it.step = '21';

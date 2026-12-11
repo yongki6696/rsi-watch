@@ -135,11 +135,12 @@ async function requestViaProxy(url, { method = 'GET', headers = {}, body, timeou
   });
 }
 
-async function request(url, { method = 'GET', headers = {}, body, timeoutMs = 30000, proxy } = {}) {
+// redirect: 'follow'(기본) / 'manual'(3xx 응답을 그대로 돌려받음 - 쿠키를 기억해서 직접 따라갈 때)
+async function request(url, { method = 'GET', headers = {}, body, timeoutMs = 30000, proxy, redirect = 'follow' } = {}) {
   if (proxy) return requestViaProxy(url, { method, headers, body, timeoutMs, proxy });
   let res;
   try {
-    res = await fetch(url, { method, headers, body, signal: AbortSignal.timeout(timeoutMs) });
+    res = await fetch(url, { method, headers, body, redirect, signal: AbortSignal.timeout(timeoutMs) });
   } catch (e) {
     const reason = e?.cause?.code || e?.cause?.message || e?.name || e?.message;
     const err = new Error(`마켓 서버에 연결하지 못했습니다 (${reason})`);
@@ -147,7 +148,7 @@ async function request(url, { method = 'GET', headers = {}, body, timeoutMs = 30
     throw err;
   }
   const buffer = Buffer.from(await res.arrayBuffer());
-  return { status: res.status, ok: res.ok, headers: res.headers, buffer };
+  return { status: res.status, ok: res.ok, headers: res.headers, buffer, setCookies: res.headers.getSetCookie?.() || [] };
 }
 
 // fetch 대신 쓰는 기본 HTTP 요청: 브라우저용 Sec-Fetch 헤더 없이, User-Agent 를 직접 정해서 보냄
@@ -163,9 +164,11 @@ function requestRaw(url, { method = 'GET', headers = {}, body, timeoutMs = 30000
       res.on('error', reject);
       res.on('end', () => {
         const h = res.headers;
+        const sc = h['set-cookie'];
         resolve({
           status: res.statusCode,
           ok: res.statusCode >= 200 && res.statusCode < 300,
+          setCookies: Array.isArray(sc) ? sc : sc ? [sc] : [],
           headers: {
             get: (k) => {
               const v = h[String(k).toLowerCase()];

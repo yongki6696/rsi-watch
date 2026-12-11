@@ -17,6 +17,7 @@ const { kstParts, toIso, toInt, str, sleep } = require('../util');
 const { courierCode } = require('../couriers');
 const { isNoData, dateRanges, compact, plainText } = require('./inquiry-util');
 const { faultFromText } = require('../claims');
+const { cachedPublicIp } = require('../publicip');
 
 // 주문진행단계(odPrgsStepCd)
 const STEP = {
@@ -84,14 +85,59 @@ const UA = `Mozilla/5.0 (compatible; OrderHub/${require('../../package.json').ve
 const rawMode = new Set(); // 인증키별: Node 기본 요청이 막히고 일반 HTTP 요청이 통한 경우
 
 // 롯데ON 방화벽이 Node 기본 요청을 막는 경우(403)에 대비해 한 번은 일반 HTTP 요청으로 다시 시도
-async function send(url, opts, key) {
+async function sendOnce(url, opts, key) {
   const raw = () => requestRaw(url, { ...opts, headers: { ...opts.headers, 'User-Agent': UA } });
   if (rawMode.has(key)) return raw();
-  const res = await request(url, opts);
+  const res = await request(url, { ...opts, redirect: 'manual' });
   if (res.status !== 403) return res;
   const alt = await raw();
   if (alt.status !== 403) rawMode.add(key);
   return alt;
+}
+
+// 롯데ON 앞단 보안(Imperva/Incapsula, 2026-12): 처음엔 쿠키를 주면서 같은 주소로 돌려보냄(307)
+//   → 그 쿠키를 들고 다시 와야 통과. fetch 는 쿠키를 기억하지 않아 같은 주소를 계속 돌다 'redirect count exceeded'.
+//   일반 HTTP 클라이언트처럼 받은 쿠키를 기억했다가 보내고, 돌려보내면 직접 따라감 (보안 확인 페이지를 우회하지는 않음)
+const cookieJar = new Map(); // host → Map(이름 → 값)
+
+function rememberCookies(host, setCookies) {
+  if (!setCookies?.length) return;
+  const jar = cookieJar.get(host) || new Map();
+  for (const sc of setCookies) {
+    const first = String(sc).split(';')[0];
+    const i = first.indexOf('=');
+    if (i > 0) jar.set(first.slice(0, i).trim(), first.slice(i + 1).trim());
+  }
+  cookieJar.set(host, jar);
+}
+
+function cookieHeader(host) {
+  const jar = cookieJar.get(host);
+  return jar?.size ? [...jar].map(([k, v]) => `${k}=${v}`).join('; ') : '';
+}
+
+async function send(url, opts, key) {
+  let target = url;
+  let o = opts;
+  for (let hop = 0; hop <= 5; hop++) {
+    const host = new URL(target).host;
+    const cookie = cookieHeader(host);
+    const res = await sendOnce(target, { ...o, headers: { ...o.headers, ...(cookie ? { Cookie: cookie } : {}) } }, key);
+    rememberCookies(host, res.setCookies);
+    const loc = res.status >= 300 && res.status < 400 ? res.headers?.get?.('location') : null;
+    if (!loc) return res;
+    const next = new URL(loc, target).toString();
+    // 307·308 은 그대로, 같은 주소로 돌려보내면(보안 쿠키 확인) 그대로, 그 밖의 다른 주소는 GET 으로
+    if (![307, 308].includes(res.status) && next !== target) o = { ...o, method: 'GET', body: undefined };
+    target = next;
+  }
+  throw Object.assign(new Error('롯데ON 서버가 같은 주소로 계속 돌려보냅니다 (보안 확인이 끝나지 않음). 잠시 뒤 다시 시도합니다'), { network: true });
+}
+
+// 롯데ON 보안(Imperva/Incapsula) 확인 페이지가 돌아왔는지
+function securityPage(res, text) {
+  if (/^\s*[{[]/.test(text)) return false;
+  return !!(res.headers?.get?.('x-iinfo') || /_Incapsula_Resource|Incapsula incident|Request unsuccessful\. Incapsula/i.test(text));
 }
 
 // 원인 파악용: 어느 단계(방화벽/게이트웨이/앱)에서 막혔는지 알 수 있는 응답 헤더
@@ -120,6 +166,15 @@ async function api(ctx, path, body) {
   try {
     json = text ? parseJsonBig(text) : null;
   } catch {}
+  if (securityPage(res, text)) {
+    const ip = cachedPublicIp();
+    throw Object.assign(
+      new Error(
+        `롯데ON 보안 시스템(Imperva)이 이 서버의 API 접속을 막았습니다 (HTTP ${res.status}). 롯데ON이 OpenAPI 앞에 새 보안 장치를 붙인 것으로 보여요. 롯데ON 스토어센터 1:1 문의로 'OpenAPI(openapi.lotteon.com) 호출이 Imperva 보안 확인 페이지로 막힌다'고 알리고, OpenAPI 관리에 등록한 서버 IP${ip ? `(${ip})` : ''}의 접속을 허용해달라고 요청해주세요.`
+      ),
+      { status: res.status, network: true, blocked: true }
+    );
+  }
   if (res.status === 401 || res.status === 403) {
     const detail = [`HTTP ${res.status}`, resultMessage(json) || text.trim().slice(0, 120) || '응답 내용 없음', headerHint(res)].filter(Boolean).join(' · ');
     const msg =
@@ -801,5 +856,5 @@ module.exports = {
     return inform(ctx, items, '13', { invcNbr: '1', dvCoCd: code, invcNo: String(trackingNo).trim() });
   },
 
-  _internal: { productWindows, normalizeItem, toGroups, dttm, dayWindows, lineKey, matchProgress, STEP, rawMode, unescapeHtml, normalizeProductQna, normalizeSellerInquiry, claimInfoOf },
+  _internal: { cookieJar, productWindows, normalizeItem, toGroups, dttm, dayWindows, lineKey, matchProgress, STEP, rawMode, unescapeHtml, normalizeProductQna, normalizeSellerInquiry, claimInfoOf },
 };

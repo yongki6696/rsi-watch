@@ -256,6 +256,25 @@ async function handleLotteon(state, req, res, url) {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(obj));
   };
+  // 앞단 보안(Imperva/Incapsula) 흉내: 'cookie' = 쿠키 없으면 같은 주소로 307 + 쿠키,
+  //   'challenge' = 쿠키를 들고 와도 보안 확인 페이지(403)
+  if (state.lotteon.incap) {
+    const cookie = String(req.headers.cookie || '');
+    (state.lotteon.incapHits ||= []).push(cookie ? 'with-cookie' : 'no-cookie');
+    if (!/(^|; )incap_ses_1=ok(;|$)/.test(cookie) || !/visid_incap_1=v1/.test(cookie)) {
+      res.writeHead(307, {
+        Location: req.url,
+        'Set-Cookie': ['visid_incap_1=v1; expires=Sat, 11 Dec 2027 07:26:40 GMT; HttpOnly; path=/; Domain=.lotteon.com', 'incap_ses_1=ok; path=/; Domain=.lotteon.com'],
+        'X-Iinfo': '31-11294527-0 0NNN',
+        'Content-Type': 'text/html',
+      });
+      return res.end('<html><body>redirect</body></html>');
+    }
+    if (state.lotteon.incap === 'challenge') {
+      res.writeHead(403, { 'Content-Type': 'text/html', 'X-Iinfo': '31-11294527-0 0NNN' });
+      return res.end('<html><head><script src="/_Incapsula_Resource?SWJIYLWA=abc"></script></head><body>Request unsuccessful. Incapsula incident ID: 123</body></html>');
+    }
+  }
   // 방화벽 흉내: 'node' = Node 기본 요청만 차단, 'all' = IP 미등록처럼 전부 차단 (빈 응답 403)
   const ua = req.headers['user-agent'] || '';
   const blocked = state.lotteon.block === 'all' || (state.lotteon.block === 'node' && (ua === 'node' || req.headers['sec-fetch-mode']));
