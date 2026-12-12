@@ -3,7 +3,7 @@
 // 인증: CEA HMAC-SHA256  message = signedDate + METHOD + path + query
 // 주문 수집: 발주서 목록(ordersheets) ACCEPT(결제완료) / INSTRUCT(상품준비중) …
 const crypto = require('node:crypto');
-const { request, parseJsonBig, stringifyBig, BIG } = require('./http');
+const { request, parseJsonBig, stringifyBig, BIG, htmlNotice, maintenanceError } = require('./http');
 const { kstDate, kstDateWindows, toIso, toInt, str, chunk, sleep } = require('../util');
 const { courierCode } = require('../couriers');
 const { COUPANG_FAULT, faultFromText, money } = require('../claims');
@@ -83,6 +83,10 @@ async function api(ctx, method, path, { query, body } = {}, attempt = 0) {
     return api(ctx, method, path, { query, body }, attempt + 1);
   }
   const bizError = typeof json?.code === 'string' && json.code.toUpperCase() === 'ERROR';
+  if (!res.ok && !json) {
+    const page = htmlNotice(text);
+    if (page?.maintenance) throw maintenanceError('쿠팡', res.status);
+  }
   if (!res.ok || bizError) {
     const err = new Error(friendlyError(res.status, json, text.slice(0, 300)));
     err.status = res.status;

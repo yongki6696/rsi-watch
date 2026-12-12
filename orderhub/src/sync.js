@@ -5,6 +5,9 @@ const { detectPublicIp, cachedPublicIp } = require('./publicip');
 // 주문 자동 수집 스케줄러 (기본 5분 간격) + 신규주문/취소요청 알림
 const { getConnector } = require('./connectors');
 const { coverageStart } = require('./coverage');
+
+// 마켓 시스템 점검 오류 문구 (connectors/http.js maintenanceError)
+const MAINTENANCE_RE = /시스템 점검 중입니다/;
 const { getAppSettings } = require('./settings');
 const { safeJson, nowIso, kstDate } = require('./util');
 const { CLAIM } = require('./orders');
@@ -301,7 +304,8 @@ class SyncEngine {
         if (imported) this.db.addEvent({ storeId: store.id, type: 'sync', message: `첫 연결: 최근 주문 ${imported}건을 불러왔습니다` });
       }
       if (store.last_error) {
-        alerts.recovered.push({ store });
+        // 마켓 점검으로 멈췄던 것은 오류 알림을 안 보냈으니 정상화 알림도 생략 (기록만)
+        if (!MAINTENANCE_RE.test(store.last_error)) alerts.recovered.push({ store });
         this.db.addEvent({ storeId: store.id, type: 'sync', message: '수집이 정상화되었습니다' });
       }
       // 정상 수집 때의 서버 IP (나중에 접속이 막히면 IP 가 바뀌었는지 비교)
@@ -322,7 +326,8 @@ class SyncEngine {
         this.db.addEvent({ storeId: store.id, level: 'error', type: 'sync', message: `지난 주문 불러오기 실패: ${e.message}` });
         return result;
       }
-      const firstError = !store.last_error;
+      // 마켓 시스템 점검은 할 수 있는 게 없어서 휴대폰 알림 없이 화면에만 표시 (점검 뒤 다른 오류가 나면 그때 알림)
+      const firstError = !store.last_error || (MAINTENANCE_RE.test(store.last_error) && !e.maintenance);
       this.db.run('UPDATE stores SET last_sync_at = ?, last_error = ? WHERE id = ?', ts, e.message, store.id);
       // 연결 끊김(방화벽 차단 등)이 계속되면 자동 수집 간격을 5→10→20→40→60분으로 늘림
       if (e.network) {
@@ -334,7 +339,7 @@ class SyncEngine {
       if (firstError || store.last_error !== e.message) {
         this.db.addEvent({ storeId: store.id, level: 'error', type: 'sync', message: `수집 실패: ${e.message}` });
       }
-      if (firstError) alerts.errors.push({ store, message: e.message });
+      if (firstError && !e.maintenance) alerts.errors.push({ store, message: e.message });
       if (!e.network) console.error(`[sync] ${store.name}:`, e.message);
     }
     return result;

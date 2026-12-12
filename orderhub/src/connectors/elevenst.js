@@ -6,7 +6,7 @@
 const net = require('node:net');
 const tls = require('node:tls');
 const nodeHttp = require('node:http');
-const { request, decodeText, openTunnel, parseProxy } = require('./http');
+const { request, decodeText, openTunnel, parseProxy, htmlNotice, maintenanceError } = require('./http');
 const { kstCompact, toIso, toInt, str, sleep } = require('../util');
 const { courierCode } = require('../couriers');
 const { isNoData, dateRanges, compact, plainText } = require('./inquiry-util');
@@ -124,6 +124,10 @@ async function api(ctx, path, opts = {}, attempt = 0) {
     return api(ctx, path, opts, attempt + 1);
   }
   if (!res.ok) {
+    // XML 대신 HTML 안내 페이지: 시스템 점검이면 점검 안내, 아니면 페이지 글자만 짧게
+    const page = htmlNotice(xml);
+    if (page?.maintenance) throw maintenanceError('11번가', res.status);
+    if (page) throw Object.assign(new Error(`11번가 서버 오류 (HTTP ${res.status}): ${page.text} - 잠시 뒤 자동으로 다시 시도합니다`), { status: res.status });
     const r = resultOf(xml);
     const hint = res.status === 401 || res.status === 403 ? ' (API Key 또는 등록된 서버 IP를 확인해주세요)' : '';
     throw new Error(`11번가 API 오류 (HTTP ${res.status})${hint}: ${r.text || xml.slice(0, 200)}`);

@@ -590,6 +590,16 @@ function elevenXml(orders, { minimal = false, noDlvNo = false } = {}) {
 function handleEleven(state, req, res, url) {
   // 등록되지 않은 IP처럼: 응답 없이 연결을 끊음
   if (state.eleven.reset) return req.socket.destroy();
+  // 시스템 점검: 실제처럼 charset 없는 text/html 503 + UTF-8 안내 페이지
+  if (state.eleven.maintenance) {
+    res.writeHead(503, { 'Content-Type': 'text/html' });
+    return res.end(
+      Buffer.from(
+        '<!DOCTYPE html>\n<html lang="ko">\n<head>\n    <meta name="viewport" content="width=device-width,initial-scale=0.8">\n    <meta charset="utf-8">\n    <meta http-equiv="X-UA-Compatible" content="IE=edge">\n</head><body><div class="system_title"><h2>지금은 <span id="service-name"></span> 시스템 점검중입니다.</h2><p>We\'re checking the system right now!</p></div></body></html>',
+        'utf8'
+      )
+    );
+  }
   const sendXml = (status, buf) => {
     res.writeHead(status, { 'Content-Type': 'text/xml' }); // charset 없음 → XML 선언(euc-kr)으로 판단해야 함
     res.end(buf);

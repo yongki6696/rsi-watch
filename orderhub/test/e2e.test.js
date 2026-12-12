@@ -1101,6 +1101,40 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     assert.ok(mock.state.telegram.messages.slice(before).some((m) => /정상화/.test(m.text)));
   });
 
+  await t.test('11번가 시스템 점검(503 안내 페이지): 점검 안내만 보이고 휴대폰 알림 없음, 끝나면 조용히 정상화', async () => {
+    const st = async () => (await call('GET', '/api/stores')).stores.find((s) => s.type === 'elevenst');
+    const before = mock.state.telegram.messages.length;
+    mock.state.eleven.maintenance = true;
+    try {
+      await call('POST', '/api/sync', {});
+      const err = (await st()).lastError;
+      assert.match(err, /^11번가가 지금 시스템 점검 중입니다 \(HTTP 503\)/);
+      assert.doesNotMatch(err, /DOCTYPE|<html|<meta/, 'HTML 원문을 그대로 보여주지 않음');
+      await call('POST', '/api/sync', {});
+      // 연결 테스트도 점검 안내
+      await assert.rejects(call('POST', '/api/stores/test', { type: 'elevenst', credentials: ELEVEN }), /시스템 점검 중/);
+    } finally {
+      mock.state.eleven.maintenance = false;
+    }
+    await call('POST', '/api/sync', {});
+    assert.equal((await st()).lastError, null);
+    const sent = mock.state.telegram.messages.slice(before).map((m) => m.text);
+    assert.ok(!sent.some((x) => /수집 오류/.test(x) && /11번가/.test(x)), `점검으로 오류 알림을 보내지 않음: ${sent.join(' | ')}`);
+    assert.ok(!sent.some((x) => /정상화/.test(x)), '정상화 알림도 없음');
+    // 점검이 끝난 뒤 진짜 오류가 나면 그때는 알림
+    mock.state.eleven.maintenance = true;
+    await call('POST', '/api/sync', {});
+    mock.state.eleven.maintenance = false;
+    mock.state.eleven.reset = true;
+    try {
+      await call('POST', '/api/sync', {});
+    } finally {
+      mock.state.eleven.reset = false;
+    }
+    assert.ok(mock.state.telegram.messages.slice(before).some((m) => /수집 오류/.test(m.text) && /11번가/.test(m.text)), '점검 뒤 다른 오류는 알림');
+    await call('POST', '/api/sync', {});
+  });
+
   await t.test('되돌리기 / 이력 / 비밀번호 변경', async () => {
     naverAddOrder(mock.state, { productOrderId: '2026112200000401', orderId: '2026112290000031', name: '되돌림' });
     await call('POST', '/api/sync', {});

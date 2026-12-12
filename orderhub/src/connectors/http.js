@@ -190,14 +190,42 @@ function requestRaw(url, { method = 'GET', headers = {}, body, timeoutMs = 30000
   });
 }
 
+// 마켓이 API 응답 대신 HTML 안내 페이지(시스템 점검·게이트웨이 오류 등)를 보냈을 때: 글자만 짧게 + 점검인지
+function htmlNotice(text) {
+  const t = String(text || '');
+  if (!/^\s*(<!doctype html|<html)/i.test(t)) return null;
+  const title = ((t.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '').trim();
+  const body = t
+    .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { maintenance: /시스템\s*점검|점검\s*중|maintenance|checking the system/i.test(`${title} ${body}`), text: (title || body).slice(0, 120) };
+}
+
+// 마켓 점검 중 오류 문구 (화면·알림에서 점검인지 알아보는 표시: '시스템 점검 중')
+// '11번가가' / '쿠팡이' / '롯데ON이'
+function iGa(word) {
+  const w = String(word);
+  if (/on$/i.test(w)) return `${w}이`;
+  const c = w.charCodeAt(w.length - 1);
+  if (c >= 0xac00 && c <= 0xd7a3) return `${w}${(c - 0xac00) % 28 ? '이' : '가'}`;
+  return `${w}이(가)`;
+}
+
+function maintenanceError(label, status) {
+  return Object.assign(new Error(`${iGa(label)} 지금 시스템 점검 중입니다 (HTTP ${status}). 점검이 끝나면 자동으로 다시 수집하고, 그동안 들어온 주문도 그때 함께 가져옵니다.`), { status, maintenance: true });
+}
+
 function decodeText(buffer, headers, fallbackCharset = 'utf-8') {
   const ct = headers?.get?.('content-type') || '';
   const m = ct.match(/charset=([^;]+)/i);
   let charset = (m ? m[1] : '').trim().toLowerCase();
   if (!charset) {
-    // XML 선언에서 인코딩 확인
-    const head = buffer.subarray(0, 200).toString('latin1');
-    const x = head.match(/encoding=["']([^"']+)["']/i);
+    // XML 선언 → HTML <meta charset> 순서로 인코딩 확인 (점검 안내 페이지 등)
+    const head = buffer.subarray(0, 1024).toString('latin1');
+    const x = head.match(/encoding=["']([^"']+)["']/i) || head.match(/<meta[^>]+charset=["']?([\w-]+)/i);
     charset = x ? x[1].toLowerCase() : fallbackCharset;
   }
   if (charset === 'ks_c_5601-1987' || charset === 'cp949' || charset === 'ms949') charset = 'euc-kr';
@@ -208,4 +236,4 @@ function decodeText(buffer, headers, fallbackCharset = 'utf-8') {
   }
 }
 
-module.exports = { request, requestRaw, openTunnel, parseProxy, parseJsonBig, stringifyBig, BIG, decodeText };
+module.exports = { request, requestRaw, openTunnel, parseProxy, parseJsonBig, stringifyBig, BIG, decodeText, htmlNotice, maintenanceError };

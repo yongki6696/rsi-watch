@@ -11,7 +11,7 @@
 // 발주확인/발송처리: 배송상태 통보 SellerDeliveryProgressStateInform (apiNo 137) - 12 상품준비 / 13 발송완료(+택배사·송장)
 // ※ 주문정보 조회(getOrderList)는 일반 판매자 키로는 403(접근 거부)이라 쓰지 않음
 // 문의: 상품 Q&A (apiNo 99) + 판매자 문의 (apiNo 179) - 답변은 스토어센터에서
-const { request, requestRaw, parseJsonBig } = require('./http');
+const { request, requestRaw, parseJsonBig, htmlNotice, maintenanceError } = require('./http');
 const { pick, findArray, findCustomsCode, shape } = require('./fields');
 const { kstParts, toIso, toInt, str, sleep } = require('../util');
 const { courierCode } = require('../couriers');
@@ -183,7 +183,11 @@ async function api(ctx, path, body) {
         : '롯데ON 접속 거부(403): 스토어센터 > 판매자정보 > OpenAPI 관리에서 연동방법 [직접입력]이 체크돼 있는지, 서버 IP 칸에 [스토어] 화면 맨 위의 서버 IP가 있는지 확인하고 [저장하기]를 눌러주세요.';
     throw Object.assign(new Error(`${msg} (${detail})`), { status: res.status });
   }
-  if (!res.ok) throw Object.assign(new Error(`롯데ON API 오류 (HTTP ${res.status}) ${path}: ${resultMessage(json) || text.slice(0, 200)}`), { status: res.status });
+  if (!res.ok) {
+    const page = json ? null : htmlNotice(text);
+    if (page?.maintenance) throw maintenanceError('롯데ON', res.status);
+    throw Object.assign(new Error(`롯데ON API 오류 (HTTP ${res.status}) ${path}: ${resultMessage(json) || page?.text || text.slice(0, 200)}`), { status: res.status });
+  }
   const code = resultCode(json);
   if (code !== null && !OK_CODES.includes(code.toUpperCase())) {
     let hint = '';
