@@ -8,7 +8,7 @@
   "d1_databases": [{ "binding": "DB", "database_name": "price-radar", "database_id": "64e7f258-16bd-4ed7-abf3-6db657658978" }],
   "triggers": { "crons": ["*/5 * * * *"] },
   "vars": {
-    "APP_NAME": "최저가 레이더",
+    "APP_NAME": "쿠팡 가격추적",
     "API_HOURLY_LIMIT": "20",
     "CHECK_INTERVAL_MIN": "60",
     "MAX_WATCHES_PER_USER": "30",

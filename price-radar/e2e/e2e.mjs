@@ -96,7 +96,7 @@ test('실제 런타임: 설정과 화면 파일', async () => {
   assert.equal(cfg.data.push, true);
   const page = await fetch(`${base}/`);
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /최저가 레이더/);
+  assert.match(await page.text(), /쿠팡 가격추적/);
   const share = await fetch(`${base}/share?text=abc`);
   assert.equal(share.status, 200, '공유 받기 주소도 앱 화면으로');
   assert.match(share.headers.get('content-type'), /text\/html/);

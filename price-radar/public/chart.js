@@ -146,12 +146,13 @@ export class PriceChart {
     this._ensure(type);
     const data = buildSeries(item, range);
     const hist = item.history || [];
+    const loading = !Array.isArray(item.history); // 목록에서 막 넘어와 기록을 아직 받지 못한 상태
     const tooShort = !hist.length || data.end - hist[0].t < 30 * MIN;
     if (this.empty) {
       this.empty.hidden = !tooShort;
-      this.empty.textContent = hist.length
-        ? `첫 가격 ${won(hist[0].p)}을 기록했어요. 다음 확인부터 변동이 차트에 쌓여요.`
-        : '아직 가격을 확인하지 못했어요. 첫 확인을 기다리는 중…';
+      this.empty.textContent = loading ? '가격 기록을 불러오는 중…'
+        : hist.length ? `첫 가격 ${won(hist[0].p)}을 기록했어요. 다음 확인부터 변동이 차트에 쌓여요.`
+          : '아직 가격을 확인하지 못했어요. 첫 확인을 기다리는 중…';
     }
     const line = tooShort ? [] : data.line;
     const candles = tooShort ? [] : data.candles;

@@ -1,4 +1,4 @@
-// 최저가 레이더 — Cloudflare Worker
+// 쿠팡 가격추적 — Cloudflare Worker
 //  - /api/* : 앱 API
 //  - 그 밖의 주소 : public/ 폴더의 화면 파일
 //  - 10분마다 : 가격 확인 (checker.js)
@@ -158,7 +158,7 @@ async function route(request, env, url) {
   if (m === 'GET' && pathname === '/api/config') {
     const keys = await vapidKeys(env);
     return json({
-      appName: env.APP_NAME || '최저가 레이더',
+      appName: env.APP_NAME || '쿠팡 가격추적',
       mode: partnersConfigured(env) ? 'live' : 'mock',
       push: Boolean(keys),
       pushKeys: keys ? keys.source : null,

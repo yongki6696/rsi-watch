@@ -1,4 +1,4 @@
-/* 최저가 레이더 — 휴대폰 화면 */
+/* 쿠팡 가격추적 — 휴대폰 화면 */
 import { $, h, add, fill, won, dir, arrow, absWon, pctStr, fmtDate, fmtShort, ago, minutesText, toast, stats } from './lib.js';
 import { PriceChart, RANGES, hoverText } from './chart.js';
 
@@ -71,7 +71,15 @@ async function poll() {
 }
 
 // ---------- 공통 조각 ----------
-const disclosure = () => h('p', { class: 'fine', text: (S.config && S.config.disclosure) || '' });
+const disclosure = () => h('p', { class: 'fine', text: `${(S.config && S.config.disclosure) || ''} 쿠팡 가격추적은 쿠팡이 운영하는 공식 서비스가 아니에요.` });
+const buyAttrs = (url) => ({ href: url, target: '_blank', rel: 'sponsored noopener noreferrer' });
+const chartIcon = () => {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24');
+  s.setAttribute('aria-hidden', 'true');
+  s.innerHTML = '<path d="M3 17l5-5 4 4 8-8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>';
+  return s;
+};
 const badge = (text, cls = '') => h('span', { class: `badge ${cls}`, text });
 const displayName = (w) => (w.kind === 'keyword' ? `‘${w.name}’ 최저가` : w.name || `상품 ${w.ref}`);
 
@@ -97,7 +105,7 @@ function badgesFor(w, st) {
     w.kind === 'keyword' ? badge('키워드', 'kw') : null,
     st.atTarget ? badge('목표가 도달', 'target') : null,
     st.atLow ? badge('역대 최저', 'low') : null,
-    w.isRocket ? badge('로켓') : null,
+    w.isRocket ? h('span', { class: 'rocket', text: '로켓배송' }) : null,
     w.status === 'pending' ? badge('가격 찾는 중') : null,
     w.status === 'not_found' ? badge('검색에서 못 찾음', 'err') : null,
   ];
@@ -175,15 +183,25 @@ function renderStatusLine() {
   fill(el, h('span', { text: parts.join(' · ') }), st.pausedUntil > Date.now() ? badge('쿠팡 조회 잠시 멈춤', 'err') : null);
 }
 
+// 상품을 누르면 바로 쿠팡 구매 링크(파트너스)로, 오른쪽 '차트'를 누르면 가격 차트로
 function rowEl(w) {
   const st = stats(w);
   const sub = w.kind === 'keyword' && w.bestName
     ? `최저: ${w.bestName.replace(/^\[데모\]\s*/, '').slice(0, 30)}`
     : w.changedAt && st.prevPrice ? `${ago(w.changedAt)} 변동` : w.lastFoundAt ? `${ago(w.lastFoundAt)} 확인` : '';
-  return h('a', { class: 'row', href: `#/w/${w.id}` },
-    thumb(w.image, w.name),
-    h('div', { class: 'row-main' }, h('div', { class: 'name', text: displayName(w) }), h('div', { class: 'meta' }, ...badgesFor(w, st), sub ? h('span', { text: sub }) : null)),
-    h('div', { class: 'px' }, h('div', { class: 'px-now', text: won(st.price) }), changeEl(st)));
+  const body = [
+    thumb(w.image, w.name, 'lg'),
+    h('div', { class: 'pinfo' },
+      h('div', { class: 'name', text: displayName(w) }),
+      h('div', { class: 'pprice' }, h('span', { class: 'px-now', text: won(st.price) }), changeEl(st)),
+      h('div', { class: 'pmeta' }, ...badgesFor(w, st)),
+      sub ? h('div', { class: 'psub', text: sub }) : null),
+  ];
+  const main = w.url
+    ? h('a', { class: 'pcard-link', ...buyAttrs(w.url), 'aria-label': `${displayName(w)} 쿠팡에서 보기` }, ...body)
+    : h('a', { class: 'pcard-link', href: `#/w/${w.id}` }, ...body);
+  return h('div', { class: 'pcard' }, main,
+    h('a', { class: 'chart-btn', href: `#/w/${w.id}`, 'aria-label': `${displayName(w)} 가격 차트` }, chartIcon(), h('span', { text: '차트' })));
 }
 
 function showHome() {
@@ -198,7 +216,7 @@ function showHome() {
     pushCard(),
     installCard(),
     h('div', { class: 'status-line', id: 'status-line', 'aria-live': 'polite' }),
-    S.watches.length ? h('section', { class: 'card list', 'aria-label': '내 알림' }, ...S.watches.map(rowEl)) : empty,
+    S.watches.length ? h('section', { class: 'plist', 'aria-label': '내 알림' }, ...S.watches.map(rowEl)) : empty,
     S.watches.length ? h('p', { class: 'muted center', text: `${S.watches.length} / ${S.config ? S.config.maxWatches : 30}개` }) : null,
     disclosure());
   renderStatusLine();
@@ -216,13 +234,27 @@ async function addWatch(body, close) {
   } catch (e) { toast(e.message, { ms: 6000 }); }
 }
 
-function itemRow(it, actions) {
-  return h('div', { class: 'item' },
+function itemRow(it, actions, { link = false } = {}) {
+  const parts = [
     thumb(it.image, it.name, 'sm'),
     h('div', { class: 'row-main' },
       h('div', { class: 'name small', text: it.name }),
-      h('div', { class: 'meta' }, h('b', { class: 'price', text: won(it.price) }), it.isRocket ? badge('로켓') : null)),
+      h('div', { class: 'meta' }, h('b', { class: 'price', text: won(it.price) }), it.isRocket ? h('span', { class: 'rocket', text: '로켓배송' }) : null)),
+  ];
+  return h('div', { class: 'item' },
+    link && it.url ? h('a', { class: 'item-main', ...buyAttrs(it.url) }, ...parts) : h('div', { class: 'item-main' }, ...parts),
     h('div', { class: 'item-actions' }, ...actions));
+}
+
+// 특가 목록: 2열 상품 카드. 사진·이름·가격을 누르면 바로 쿠팡 구매 링크로
+function dealCard(it, feedKey) {
+  return h('div', { class: 'gcard' },
+    h('a', { class: 'gcard-link', ...buyAttrs(it.url) },
+      thumb(it.image, it.name, 'sq'),
+      h('div', { class: 'name', text: it.name }),
+      h('div', { class: 'gprice', text: won(it.price) }),
+      it.isRocket ? h('span', { class: 'rocket', text: '로켓배송' }) : null),
+    h('button', { class: 'btn ghost small galarm', type: 'button', text: '🔔 가격 알림', onclick: () => addWatch({ kind: 'product', productId: it.productId, vendorItemId: it.vendorItemId, keyword: it.name, feedKey }) }));
 }
 
 export function openAdd(prefill = '', auto = false) {
@@ -442,20 +474,20 @@ function updateDetail(fit) {
   E.err.hidden = w.status !== 'not_found';
   E.err.textContent = w.status === 'not_found' ? '쿠팡 검색 결과에서 이 상품을 여러 번 찾지 못했어요. 하루에 한 번만 다시 찾아봐요. 판매가 끝났거나 이름이 바뀌었을 수 있어요.' : '';
   drawChart(fit);
-  fill(E.buy, buyLink(w.url, w.kind === 'keyword' ? '최저가 상품 쿠팡에서 보기' : '쿠팡에서 보기'), w.url ? disclosure() : null);
+  fill(E.buy, buyLink(w.url, w.kind === 'keyword' ? '최저가 상품 쿠팡에서 구매하기' : '쿠팡에서 구매하기'), w.url ? disclosure() : null);
   updateStats();
   if (document.activeElement !== E.target) E.target.value = w.targetPrice ? String(w.targetPrice) : '';
   E.targetClear.hidden = !w.targetPrice;
   E.notify.checked = w.notifyDrop;
+  const loading = !Array.isArray(w.history); // 목록에서 막 넘어와 상세 정보를 아직 받지 못한 상태
   if (w.kind === 'keyword') {
     E.results.hidden = false;
     fill(E.results, h('h3', { text: '지금 검색 결과' }),
       (w.results && w.results.length)
         ? h('div', { class: 'items' }, ...w.results.map((it) => itemRow(it, [
-          h('a', { class: 'btn ghost small', href: it.url, target: '_blank', rel: 'sponsored noopener noreferrer', text: '보기' }),
           h('button', { class: 'btn small', type: 'button', text: '알림', onclick: () => addWatch({ kind: 'product', productId: it.productId, vendorItemId: it.vendorItemId, keyword: w.name }) }),
-        ])))
-        : h('p', { class: 'muted', text: '다음 확인 때 검색 결과가 보여요.' }));
+        ], { link: true })))
+        : h('p', { class: 'muted', text: loading ? '불러오는 중…' : '다음 확인 때 검색 결과가 보여요.' }));
   } else E.results.hidden = true;
   const rows = (w.history || []).slice().reverse();
   fill(E.table,
@@ -466,7 +498,7 @@ function updateDetail(fit) {
       return h('tr', null, h('td', { text: fmtShort(pt.t) }), h('td', { class: 'r', text: won(pt.p) }),
         h('td', { class: `r ${diff === null ? 'flat' : dir(diff)}`, text: diff === null ? '처음' : diff === 0 ? '–' : `${arrow(diff)} ${absWon(diff)}` }));
     })));
-  if (!rows.length) fill(E.table, h('caption', { class: 'muted', text: '아직 기록이 없어요.' }));
+  if (!rows.length) fill(E.table, h('caption', { class: 'muted', text: loading ? '불러오는 중…' : '아직 기록이 없어요.' }));
   E.more.hidden = rows.length <= D.histLimit;
   E.more.textContent = `더 보기 (${rows.length - D.histLimit}개 더)`;
 }
@@ -496,7 +528,7 @@ async function removeWatch() {
 async function showDeals() {
   S.view = 'deals';
   const feeds = (S.config && S.config.feeds) || [{ key: 'goldbox', label: '오늘의 특가' }];
-  const list = h('section', { class: 'card list', 'aria-live': 'polite' }, h('p', { class: 'muted pad', text: '불러오는 중…' }));
+  const list = h('section', { class: 'grid', 'aria-live': 'polite' }, h('p', { class: 'muted pad', text: '불러오는 중…' }));
   const chips = h('div', { class: 'chips', role: 'tablist' }, ...feeds.map((f) => h('button', {
     class: 'chip', type: 'button', role: 'tab', 'aria-selected': String(f.key === S.feedKey), text: f.label,
     onclick: () => { S.feedKey = f.key; showDeals(); },
@@ -508,10 +540,8 @@ async function showDeals() {
   }
   if (S.view !== 'deals') return;
   if (!feed.items.length) { fill(list, h('p', { class: 'muted pad', text: feed.note || '아직 목록이 없어요.' })); return; }
-  fill(list, ...feed.items.map((it) => itemRow(it, [
-    h('a', { class: 'btn ghost small', href: it.url, target: '_blank', rel: 'sponsored noopener noreferrer', text: '보기' }),
-    h('button', { class: 'btn small', type: 'button', text: '알림', onclick: () => addWatch({ kind: 'product', productId: it.productId, vendorItemId: it.vendorItemId, keyword: it.name, feedKey: feed.key }) }),
-  ])), feed.fetchedAt ? h('p', { class: 'muted center pad', text: `${ago(feed.fetchedAt)} 기준` }) : null);
+  fill(list, ...feed.items.map((it) => dealCard(it, feed.key)));
+  if (feed.fetchedAt) list.after(h('p', { class: 'muted center pad', text: `${ago(feed.fetchedAt)} 기준` }));
 }
 
 // ---------- 알림(푸시) ----------
@@ -597,7 +627,7 @@ function showSettings() {
         h('button', { class: 'btn ghost small', type: 'button', text: '다른 기기 코드 입력', onclick: enterCode }))),
     h('section', { class: 'card section' },
       h('h3', { text: '이 서비스' }),
-      h('p', { class: 'fine', text: `${(S.config && S.config.appName) || '최저가 레이더'}는 쿠팡이 운영하는 서비스가 아니에요. 가격은 쿠팡 파트너스 API로 확인한 시점의 값이라 실제 결제 금액(쿠폰·카드 할인 등)과 다를 수 있어요.` }),
+      h('p', { class: 'fine', text: `${(S.config && S.config.appName) || '쿠팡 가격추적'}은 쿠팡이 운영하는 공식 서비스가 아니에요. 가격은 쿠팡 파트너스 API로 확인한 시점의 값이라 실제 결제 금액(쿠폰·카드 할인 등)과 다를 수 있어요.` }),
       S.config && S.config.mode === 'mock' ? h('p', { class: 'fine', text: '지금은 데모 모드예요 (가상 가격).' }) : null,
       disclosure(),
       h('p', null, h('a', { href: '/privacy.html', text: '개인정보 처리방침' })),
@@ -667,6 +697,7 @@ window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); S.in
 window.addEventListener('hashchange', route);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 $('#fab').addEventListener('click', () => openAdd());
+$('#searchbar').addEventListener('click', () => openAdd());
 
 (async () => {
   if ('serviceWorker' in navigator) {

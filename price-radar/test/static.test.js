@@ -14,7 +14,7 @@ test('묶어 넣은 화면 파일을 알맞은 종류로 내보낸다', async ()
   const home = await get('/');
   assert.equal(home.status, 200);
   assert.match(home.headers.get('content-type'), /text\/html/);
-  assert.match(await home.text(), /최저가 레이더/);
+  assert.match(await home.text(), /쿠팡 가격추적/);
   const sw = await get('/sw.js');
   assert.match(sw.headers.get('content-type'), /javascript/);
   assert.equal(sw.headers.get('cache-control'), 'no-cache');
@@ -27,7 +27,7 @@ test('묶어 넣은 화면 파일을 알맞은 종류로 내보낸다', async ()
 test('앱 화면 주소는 첫 화면으로, 없는 파일은 404, 같은 파일은 304', async () => {
   const share = await get('/share?text=abc');
   assert.equal(share.status, 200);
-  assert.match(await share.text(), /<title>최저가 레이더<\/title>/);
+  assert.match(await share.text(), /<title>쿠팡 가격추적<\/title>/);
   assert.equal((await get('/nope.js')).status, 404);
   const first = await get('/app.js');
   const again = await get('/app.js', { 'If-None-Match': first.headers.get('etag') });
