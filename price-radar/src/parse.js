@@ -48,12 +48,12 @@ export function cleanName(text) {
  */
 export function parseInput(text) {
   const raw = String(text || '').trim().slice(0, 1000);
-  const out = { productId: null, shortUrl: null, url: null, name: null };
+  const out = { productId: null, itemId: null, vendorItemId: null, shortUrl: null, url: null, name: null };
   if (!raw) return out;
   const urls = raw.match(URL_RE) || [];
   for (const u of urls) {
     const p = parseProductUrl(u.replace(/[)\].,]+$/, ''));
-    if (p) { out.productId = p.productId; out.url = p.url; break; }
+    if (p) { out.productId = p.productId; out.itemId = p.itemId; out.vendorItemId = p.vendorItemId; out.url = p.url; break; }
   }
   if (!out.productId) {
     const short = urls.find((u) => isShortLink(u));

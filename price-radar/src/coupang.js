@@ -54,13 +54,29 @@ export function buildQuery(params) {
     .join('&');
 }
 
+/** 같은 상품 번호라도 옵션(용량·수량)마다 가격이 다르므로, 옵션까지 포함한 키로 구분한다 */
+export const itemKey = (i) => (i.vendorItemId ? `${i.productId}:${i.vendorItemId}` : String(i.productId));
+const digitsOrNull = (v) => (v !== undefined && v !== null && /^\d{1,20}$/.test(String(v)) ? String(v) : null);
+
 function normalizeItem(x) {
   if (!x) return null;
   const productId = x.productId !== undefined && x.productId !== null ? String(x.productId) : null;
   const price = toInt(x.productPrice);
   if (!productId || !price) return null;
+  // 파트너스 링크 안에 옵션 번호(itemId, vendorItemId)가 들어 있다
+  let itemId = digitsOrNull(x.itemId);
+  let vendorItemId = digitsOrNull(x.vendorItemId);
+  if (x.productUrl && (!itemId || !vendorItemId)) {
+    try {
+      const u = new URL(x.productUrl);
+      itemId = itemId || digitsOrNull(u.searchParams.get('itemId'));
+      vendorItemId = vendorItemId || digitsOrNull(u.searchParams.get('vendorItemId'));
+    } catch { /* 링크 형식이 다르면 상품 번호만 쓴다 */ }
+  }
   return {
     productId,
+    itemId,
+    vendorItemId,
     name: String(x.productName || '').slice(0, 200),
     price,
     image: x.productImage || null,
@@ -198,10 +214,14 @@ function mockItem(seed, name, t, idOverride = null) {
 
 export class MockPartners {
   constructor() { this.mock = true; this.budget = null; }
-  async search(keyword, { hintProductId = null } = {}) {
+  async search(keyword, { hintProductId = null, hintVendorItemId = null } = {}) {
     const t = Date.now();
     const label = String(keyword).trim() || '상품';
-    return VARIANTS.map((v, i) => ({ ...mockItem(`${label}:${i}`, `${label} ${v}`, t, i === 0 ? hintProductId : null), rank: i + 1 }));
+    return VARIANTS.map((v, i) => ({
+      ...mockItem(`${label}:${i}`, `${label} ${v}`, t, i === 0 ? hintProductId : null),
+      ...(i === 0 && hintProductId && hintVendorItemId ? { vendorItemId: hintVendorItemId } : {}),
+      rank: i + 1,
+    }));
   }
   async goldbox() { const t = Date.now(); return GOLDBOX.map((n, i) => ({ ...mockItem(`gold:${n}`, n, t), rank: i + 1 })); }
   async best(categoryId) {

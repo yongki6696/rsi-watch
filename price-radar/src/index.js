@@ -3,7 +3,7 @@
 //  - 그 밖의 주소 : public/ 폴더의 화면 파일
 //  - 10분마다 : 가격 확인 (checker.js)
 import { ensureSchema, getMeta, setMeta, hitLimit, refreshWatchers, history, countingDb } from './db.js';
-import { makeApi, partnersConfigured, Budget, ApiError } from './coupang.js';
+import { makeApi, partnersConfigured, Budget, ApiError, itemKey } from './coupang.js';
 import { parseInput, parseProductUrl, isShortLink, normalizeKeyword, keywordFromName, cleanName } from './parse.js';
 import { runChecks, searchCached, applyResults, refreshFeed, FEEDS, budgetPlan, sendToUser } from './checker.js';
 import { vapidKeys, validEndpoint } from './push.js';
@@ -122,8 +122,13 @@ async function statusInfo(env) {
 }
 
 function itemCard(x) {
-  return { productId: x.productId, name: x.name, price: x.price, image: x.image, url: x.url, isRocket: x.isRocket };
+  return { productId: x.productId, vendorItemId: x.vendorItemId || null, name: x.name, price: x.price, image: x.image, url: x.url, isRocket: x.isRocket };
 }
+
+const productLink = (productId, itemId, vendorItemId) => {
+  const q = [itemId ? `itemId=${itemId}` : null, vendorItemId ? `vendorItemId=${vendorItemId}` : null].filter(Boolean).join('&');
+  return `https://www.coupang.com/vp/products/${productId}${q ? `?${q}` : ''}`;
+};
 
 async function resolveShortLink(shortUrl) {
   let current = shortUrl;
@@ -138,7 +143,7 @@ async function resolveShortLink(shortUrl) {
     if (!loc) return null;
     current = new URL(loc, current).href;
     const p = parseProductUrl(current);
-    if (p) return p.productId;
+    if (p) return p;
   }
   return null;
 }
@@ -206,13 +211,18 @@ async function route(request, env, url) {
     const body = await readJson(request);
     const parsed = parseInput(body.text);
     let productId = parsed.productId;
+    let vendorItemId = parsed.vendorItemId;
     let name = cleanName(body.name) || parsed.name;
     if (!productId && parsed.shortUrl) {
-      try { productId = await resolveShortLink(parsed.shortUrl); } catch { /* 이름 검색으로 진행 */ }
+      try {
+        const p = await resolveShortLink(parsed.shortUrl);
+        if (p) { productId = p.productId; vendorItemId = p.vendorItemId; }
+      } catch { /* 이름 검색으로 진행 */ }
     }
-    const known = productId ? await db.prepare('SELECT * FROM products WHERE id = ?').bind(productId).first() : null;
+    const key = productId ? (vendorItemId ? `${productId}:${vendorItemId}` : productId) : null;
+    const known = key ? await db.prepare('SELECT * FROM products WHERE id = ?').bind(key).first() : null;
     if (known && known.price && known.status === 'ok' && now - (known.last_found_at || 0) < 6 * HOUR) {
-      return json({ productId, keyword: known.search_keyword, match: itemCard({ productId, name: known.name, price: known.price, image: known.image, url: known.partner_url, isRocket: Boolean(known.is_rocket) }), results: [] });
+      return json({ productId, vendorItemId, keyword: known.search_keyword, match: itemCard({ productId, vendorItemId, name: known.name, price: known.price, image: known.image, url: known.partner_url, isRocket: Boolean(known.is_rocket) }), results: [] });
     }
     if (!name && known && known.name) name = known.name;
     if (!name) return json({ productId, needName: true, shortLink: Boolean(parsed.shortUrl) });
@@ -224,18 +234,21 @@ async function route(request, env, url) {
         maxAgeMs: 30 * MIN,
         now,
         hintProductId: productId,
+        hintVendorItemId: vendorItemId,
         beforeCall: async () => {
           if (!(await hitLimit(db, `search:${user.id}`, 12, HOUR, now))) throw new HttpError(429, '검색을 너무 자주 했어요. 잠시 후 다시 시도해 주세요.');
         },
       });
     } catch (e) {
-      if (e && e.budget) return json({ productId, keyword, results: [], budget: true, unavailable: true, message: e.message });
-      if (e instanceof ApiError) return json({ productId, keyword, results: [], unavailable: true, message: '지금은 쿠팡에서 가격을 가져오지 못했어요. 잠시 후 다시 시도해 주세요.' });
+      if (e && e.budget) return json({ productId, vendorItemId, keyword, results: [], budget: true, unavailable: true, message: e.message });
+      if (e instanceof ApiError) return json({ productId, vendorItemId, keyword, results: [], unavailable: true, message: '지금은 쿠팡에서 가격을 가져오지 못했어요. 잠시 후 다시 시도해 주세요.' });
       throw e;
     }
     await applyResults(env, keyword, res.items, now);
-    const match = productId ? res.items.find((i) => i.productId === productId) : null;
-    return json({ productId, keyword, match: match ? itemCard(match) : null, results: res.items.slice(0, 10).map(itemCard), mock: Boolean(api.mock) });
+    // 링크에 옵션이 있으면 정확히 그 옵션만, 없으면 같은 상품의 첫 결과를 맞는 상품으로 본다
+    const optionInfo = res.items.some((i) => i.vendorItemId); // 결과에 옵션 번호가 아예 없으면 상품 번호로 맞춘다
+    const match = productId ? res.items.find((i) => (vendorItemId && optionInfo ? itemKey(i) === key : i.productId === productId)) : null;
+    return json({ productId, vendorItemId, keyword, match: match ? itemCard(match) : null, results: res.items.slice(0, 10).map(itemCard), mock: Boolean(api.mock) });
   }
 
   if (m === 'POST' && pathname === '/api/watches') {
@@ -261,37 +274,47 @@ async function route(request, env, url) {
     } else {
       const productId = String(body.productId || '');
       if (!/^\d{1,20}$/.test(productId)) throw new HttpError(400, '상품 번호가 올바르지 않아요.');
-      kind = 'product'; ref = productId;
+      const vendorItemId = body.vendorItemId === undefined || body.vendorItemId === null || body.vendorItemId === '' ? null : String(body.vendorItemId);
+      if (vendorItemId !== null && !/^\d{1,20}$/.test(vendorItemId)) throw new HttpError(400, '옵션 번호가 올바르지 않아요.');
+      kind = 'product';
       const keyword = body.keyword ? keywordFromName(cleanName(body.keyword)) : null;
+      // 서버가 받아 둔 검색/특가 결과에서 그 상품(옵션)을 찾는다 (사용자가 보낸 가격·이름은 믿지 않음)
+      const pick = (list) => {
+        const exact = vendorItemId && list.some((i) => i.vendorItemId);
+        return list.find((i) => i.productId === productId && (!exact || i.vendorItemId === vendorItemId)) || null;
+      };
       let item = null;
       if (keyword) {
         const cached = await db.prepare('SELECT results FROM search_cache WHERE keyword = ?').bind(normalizeKeyword(keyword)).first();
-        if (cached) item = JSON.parse(cached.results).find((i) => i.productId === productId) || null;
+        if (cached) item = pick(JSON.parse(cached.results));
       }
       if (!item && body.feedKey && FEEDS.some(([k]) => k === body.feedKey)) {
-        // 특가/베스트 목록에서 바로 등록한 경우: 서버가 받아 둔 목록에서 정보를 가져온다 (사용자가 보낸 값은 믿지 않음)
         const feed = await db.prepare('SELECT data FROM feed_cache WHERE key = ?').bind(body.feedKey).first();
-        if (feed) item = JSON.parse(feed.data).find((i) => i.productId === productId) || null;
+        if (feed) item = pick(JSON.parse(feed.data));
       }
-      const existing = await db.prepare('SELECT id, search_keyword, partner_url FROM products WHERE id = ?').bind(productId).first();
-      if (!keyword && !(existing && existing.search_keyword)) throw new HttpError(400, '상품 이름을 함께 알려주세요. 이름으로 쿠팡에서 가격을 찾아요.');
+      ref = item ? itemKey(item) : vendorItemId ? `${productId}:${vendorItemId}` : productId;
+      // 앞으로의 확인은 그 옵션의 정확한 이름으로 검색해야 같은 옵션이 잘 잡힌다
+      const searchKeyword = item ? keywordFromName(item.name) || keyword : keyword;
+      const existing = await db.prepare('SELECT id, search_keyword, partner_url FROM products WHERE id = ?').bind(ref).first();
+      if (!searchKeyword && !(existing && existing.search_keyword)) throw new HttpError(400, '상품 이름을 함께 알려주세요. 이름으로 쿠팡에서 가격을 찾아요.');
+      const link = productLink(productId, item ? item.itemId : null, item ? item.vendorItemId : vendorItemId);
       if (!existing) {
         const interval = intEnv(env, 'CHECK_INTERVAL_MIN', 60, 10, 1440) * MIN;
         const stmts = [db.prepare(`INSERT INTO products (id, name, image, partner_url, source_url, search_keyword, price, min_price, max_price, changed_at,
             is_rocket, status, created_at, last_found_at, last_checked_at, next_check_at, mock) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-          .bind(productId, item ? item.name : (keyword || null), item ? item.image : null, item ? item.url : null,
-            `https://www.coupang.com/vp/products/${productId}`, keyword, item ? item.price : null, item ? item.price : null, item ? item.price : null, item ? now : null,
+          .bind(ref, item ? item.name : (keyword || null), item ? item.image : null, item ? item.url : null,
+            link, searchKeyword, item ? item.price : null, item ? item.price : null, item ? item.price : null, item ? now : null,
             item && item.isRocket ? 1 : 0, item ? 'ok' : 'pending', now, item ? now : null, item ? now : null, item ? now + interval : 0, mock)];
-        if (item) stmts.push(db.prepare('INSERT OR REPLACE INTO prices (kind, ref, t, price) VALUES (?, ?, ?, ?)').bind('product', productId, now, item.price));
+        if (item) stmts.push(db.prepare('INSERT OR REPLACE INTO prices (kind, ref, t, price) VALUES (?, ?, ?, ?)').bind('product', ref, now, item.price));
         await db.batch(stmts);
-      } else if (keyword && !existing.search_keyword) {
-        await db.prepare('UPDATE products SET search_keyword = ?, next_check_at = 0 WHERE id = ?').bind(keyword, productId).run();
+      } else if (searchKeyword && !existing.search_keyword) {
+        await db.prepare('UPDATE products SET search_keyword = ?, next_check_at = 0 WHERE id = ?').bind(searchKeyword, ref).run();
       }
       // 수익 링크가 없으면 일반 링크를 파트너스 링크로 바꿔 둔다 (가능할 때만)
       if (!mock && !(item && item.url) && !(existing && existing.partner_url)) {
         try {
-          const [d] = await makeApi(env).deeplink([`https://www.coupang.com/vp/products/${productId}`]);
-          if (d && d.shortenUrl) await db.prepare('UPDATE products SET partner_url = ? WHERE id = ?').bind(d.shortenUrl, productId).run();
+          const [d] = await makeApi(env).deeplink([link]);
+          if (d && d.shortenUrl) await db.prepare('UPDATE products SET partner_url = ? WHERE id = ?').bind(d.shortenUrl, ref).run();
         } catch { /* 다음에 다시 */ }
       }
     }

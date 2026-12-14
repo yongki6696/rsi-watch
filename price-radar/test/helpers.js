@@ -110,7 +110,18 @@ export function startFakePartners({ accessKey = 'test-access', secretKey = 'test
     const bad = verifyCoupangSignature(req, accessKey, secretKey);
     if (bad) return send(401, { rCode: '401', rMessage: `Unauthorized: ${bad}` });
     if (state.failWith) return send(state.failWith.status, state.failWith.body);
-    const item = ([id, p]) => ({ productId: Number(id), productName: p.name, productPrice: p.price, productImage: `https://img.test/${id}.jpg`, productUrl: `https://link.coupang.com/re/AFFSDP?pid=${id}`, isRocket: true, isFreeShipping: true, categoryName: '테스트' });
+    // 실제 파트너스 링크처럼 옵션 번호(itemId, vendorItemId)와 매번 바뀌는 추적값(traceid)을 넣는다.
+    // 카탈로그 키는 '상품번호' 또는 '상품번호:옵션번호'
+    const item = ([key, p]) => {
+      const [pid, vidFromKey] = String(key).split(':');
+      const vid = p.vid || vidFromKey || `${pid}2`;
+      const itemId = p.itemId || `${pid}1`;
+      return {
+        productId: Number(pid), productName: p.name, productPrice: p.price, productImage: `https://img.test/${pid}.jpg`,
+        productUrl: `https://link.coupang.com/re/AFFSDP?lptag=AFTEST&pageKey=${pid}&itemId=${itemId}&vendorItemId=${vid}&traceid=${Math.random().toString(36).slice(2)}`,
+        isRocket: true, isFreeShipping: true, categoryName: '테스트',
+      };
+    };
     if (req.method === 'GET' && u.pathname === `${API_PATH}/products/search`) {
       const kw = (u.searchParams.get('keyword') || '').toLowerCase();
       const limit = Number(u.searchParams.get('limit') || 10);

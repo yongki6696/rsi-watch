@@ -39,7 +39,7 @@ async function call(method, p, { token, body, headers = {} } = {}) {
 before(async () => {
   fake = await startFakePartners({
     catalog: {
-      7335597976: { name: '탐사 샘물 2L 12개', price: 9900, keywords: ['샘물', '생수'] },
+      7335597976: { name: '탐사 샘물 2L 12개', price: 9900, keywords: ['샘물', '생수'], itemId: '1', vid: '2' },
       7000000002: { name: '다른 생수 2L 6개', price: 5900, keywords: ['생수'] },
     },
   });

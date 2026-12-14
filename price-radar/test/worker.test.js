@@ -56,7 +56,7 @@ async function newUser(env) {
 before(async () => {
   fake = await startFakePartners({
     catalog: {
-      111: { name: '테스트 샘물 2L 12개', price: 9900, keywords: ['샘물', '생수'] },
+      111: { name: '테스트 샘물 2L 12개', price: 9900, keywords: ['샘물', '생수'], itemId: '1', vid: '2' },
       112: { name: '다른 생수 2L 6개', price: 5900, keywords: ['생수'] },
       222: { name: '무선 이어폰 프로', price: 129000, keywords: ['이어폰'] },
     },
@@ -165,8 +165,9 @@ test('키워드 최저가 알림과 한 번의 검색으로 여러 상품 갱신
   fake.state.catalog[111].price = 7500;
   const before = fake.calls.length;
   const s = await runChecks(env, { now: Date.now() + 2 * HOUR });
-  const searches = fake.calls.slice(before).filter((c) => c.path.endsWith('/products/search'));
-  assert.equal(searches.length, 1, '같은 검색어("생수")는 한 번만 부른다');
+  const searches = fake.calls.slice(before).filter((c) => c.path.endsWith('/products/search')).map((c) => c.query.keyword);
+  // 상품은 그 옵션의 정확한 이름으로, 키워드 알림은 '생수'로 — 검색어마다 한 번씩만
+  assert.deepEqual(searches.slice().sort(), ['생수', '테스트 샘물 2L 12개'].sort(), JSON.stringify(searches));
   assert.equal(s.changes, 2);
   const me = await call(env, 'GET', '/api/me', { token });
   const byKind = Object.fromEntries(me.data.watches.map((w) => [w.kind, w]));
@@ -357,4 +358,36 @@ test('알림 키를 안 넣어도 서버가 한 번 만들어 계속 쓰고, 그
   assert.equal(p.path, '/push/auto');
   assert.equal(p.payload.title, '🔔 알림이 잘 와요');
   assert.ok(p.auth.endsWith(`k=${c1.data.vapidPublicKey}`), '자동으로 만든 공개키로 서명');
+});
+
+test('같은 상품 번호의 다른 옵션(용량·수량)은 따로 추적해서 잘못된 알림이 가지 않는다', async () => {
+  fake.state.catalog['333:31'] = { name: '순창샘물 생수 무라벨, 24개, 1L', price: 9960, keywords: ['순창'], itemId: '30' };
+  fake.state.catalog['333:32'] = { name: '순창샘물 무라벨, 60개, 330ml', price: 12800, keywords: ['순창'], itemId: '30' };
+  const env = makeEnv();
+  const token = await newUser(env);
+  await call(env, 'PATCH', '/api/me', { token, body: { nightOk: true } });
+  await call(env, 'POST', '/api/push/subscribe', { token, body: { endpoint: `${pushBase}/push/options`, keys: { p256dh: subKeys.p256dh, auth: subKeys.auth } } });
+  // 공유 링크에 옵션 번호가 있으면 정확히 그 옵션을 찾는다
+  const r = await call(env, 'POST', '/api/resolve', { token, body: { text: '순창샘물 https://www.coupang.com/vp/products/333?itemId=30&vendorItemId=31' } });
+  assert.equal(r.data.match.vendorItemId, '31');
+  assert.equal(r.data.match.price, 9960);
+  const w = await call(env, 'POST', '/api/watches', { token, body: { kind: 'product', productId: '333', vendorItemId: '31', keyword: r.data.keyword } });
+  assert.equal(w.status, 201, JSON.stringify(w.data));
+  assert.equal(w.data.watch.ref, '333:31');
+  assert.equal(w.data.watch.price, 9960);
+  // 다른 옵션 가격만 바뀌면: 내 알림 가격은 그대로, 알림도 없음
+  fake.state.catalog['333:32'].price = 9000;
+  const before = pushes.length;
+  let t = Date.now() + 2 * HOUR;
+  const s1 = await runChecks(env, { now: t });
+  assert.equal(s1.changes, 0, JSON.stringify(s1));
+  assert.equal(pushes.filter((p, i) => i >= before && p.path === '/push/options').length, 0);
+  // 내 옵션 가격이 내리면 알림
+  fake.state.catalog['333:31'].price = 8960;
+  t += 2 * HOUR;
+  const s2 = await runChecks(env, { now: t });
+  assert.equal(s2.changes, 1, JSON.stringify(s2));
+  assert.match(pushes.at(-1).payload.body, /순창샘물 생수 무라벨, 24개, 1L\n9,960원 → 8,960원/);
+  const me = await call(env, 'GET', '/api/me', { token });
+  assert.equal(me.data.watches[0].price, 8960);
 });

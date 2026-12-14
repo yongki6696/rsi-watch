@@ -266,7 +266,7 @@ export function openAdd(prefill = '', auto = false) {
           h('p', { class: 'ok-text', text: '이 상품이 맞나요?' }),
           itemRow(r.match, []),
           h('div', { class: 'inline' }, target, h('span', { class: 'muted', text: '원 이하면 알림' })),
-          h('button', { class: 'btn wide', type: 'button', text: '이 상품 알림 받기', onclick: () => addWatch({ kind: 'product', productId: r.match.productId, keyword: r.keyword, targetPrice: target.value.replace(/[^\d]/g, '') || null }, close) }),
+          h('button', { class: 'btn wide', type: 'button', text: '이 상품 알림 받기', onclick: () => addWatch({ kind: 'product', productId: r.match.productId, vendorItemId: r.match.vendorItemId, keyword: r.keyword, targetPrice: target.value.replace(/[^\d]/g, '') || null }, close) }),
           keywordButton(r.keyword));
         return;
       }
@@ -274,12 +274,12 @@ export function openAdd(prefill = '', auto = false) {
       if (r.unavailable) parts.push(h('p', { class: 'err-box', text: r.message || '지금은 쿠팡에서 찾지 못했어요.' }));
       if (r.productId && !r.unavailable) parts.push(h('p', { class: 'muted', text: '링크의 상품이 검색 결과에 바로 보이지 않아요. 아래에서 고르거나, 그대로 등록하면 다음 확인 때 다시 찾아볼게요.' }));
       if (r.productId && r.keyword) {
-        parts.push(h('button', { class: 'btn wide', type: 'button', text: '링크의 상품 그대로 등록', onclick: () => addWatch({ kind: 'product', productId: r.productId, keyword: r.keyword }, close) }));
+        parts.push(h('button', { class: 'btn wide', type: 'button', text: '링크의 상품 그대로 등록', onclick: () => addWatch({ kind: 'product', productId: r.productId, vendorItemId: r.vendorItemId, keyword: r.keyword }, close) }));
       }
       if (r.results && r.results.length) {
         parts.push(h('p', { class: 'list-title', text: r.productId ? '비슷한 상품' : '이 중에 찾는 상품이 있나요?' }));
         parts.push(h('div', { class: 'items' }, ...r.results.map((it) => itemRow(it, [
-          h('button', { class: 'btn small', type: 'button', text: '이거예요', onclick: () => addWatch({ kind: 'product', productId: it.productId, keyword: r.keyword }, close) }),
+          h('button', { class: 'btn small', type: 'button', text: '이거예요', onclick: () => addWatch({ kind: 'product', productId: it.productId, vendorItemId: it.vendorItemId, keyword: r.keyword }, close) }),
         ]))));
       } else if (!r.unavailable && !r.productId) {
         parts.push(h('p', { class: 'muted', text: '검색 결과가 없어요. 다른 이름으로 찾아보세요.' }));
@@ -453,7 +453,7 @@ function updateDetail(fit) {
       (w.results && w.results.length)
         ? h('div', { class: 'items' }, ...w.results.map((it) => itemRow(it, [
           h('a', { class: 'btn ghost small', href: it.url, target: '_blank', rel: 'sponsored noopener noreferrer', text: '보기' }),
-          h('button', { class: 'btn small', type: 'button', text: '알림', onclick: () => addWatch({ kind: 'product', productId: it.productId, keyword: w.name }) }),
+          h('button', { class: 'btn small', type: 'button', text: '알림', onclick: () => addWatch({ kind: 'product', productId: it.productId, vendorItemId: it.vendorItemId, keyword: w.name }) }),
         ])))
         : h('p', { class: 'muted', text: '다음 확인 때 검색 결과가 보여요.' }));
   } else E.results.hidden = true;
@@ -510,7 +510,7 @@ async function showDeals() {
   if (!feed.items.length) { fill(list, h('p', { class: 'muted pad', text: feed.note || '아직 목록이 없어요.' })); return; }
   fill(list, ...feed.items.map((it) => itemRow(it, [
     h('a', { class: 'btn ghost small', href: it.url, target: '_blank', rel: 'sponsored noopener noreferrer', text: '보기' }),
-    h('button', { class: 'btn small', type: 'button', text: '알림', onclick: () => addWatch({ kind: 'product', productId: it.productId, keyword: it.name, feedKey: feed.key }) }),
+    h('button', { class: 'btn small', type: 'button', text: '알림', onclick: () => addWatch({ kind: 'product', productId: it.productId, vendorItemId: it.vendorItemId, keyword: it.name, feedKey: feed.key }) }),
   ])), feed.fetchedAt ? h('p', { class: 'muted center pad', text: `${ago(feed.fetchedAt)} 기준` }) : null);
 }
 

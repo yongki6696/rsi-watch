@@ -4,7 +4,7 @@
 //  - 가격이 내리거나 목표가에 닿으면 푸시 알림 (밤 9시~아침 8시는 모아 두었다가 아침에)
 //  - Cloudflare 무료 플랜 한도(요청당 D1 쿼리 50개, CPU 10ms)를 넘지 않도록 일을 나눠서 한다
 import { ensureSchema, getMeta, setMeta, purgeMock, countingDb, priceChange } from './db.js';
-import { makeApi, partnersConfigured, CATEGORIES } from './coupang.js';
+import { makeApi, partnersConfigured, CATEGORIES, itemKey } from './coupang.js';
 import { normalizeKeyword, keywordFromName } from './parse.js';
 import { intEnv, isNight } from './util.js';
 import { sendPush, vapidKeys } from './push.js';
@@ -40,7 +40,7 @@ const cacheUpsert = (db, key, items, now) => db.prepare('INSERT INTO search_cach
  * 검색 결과를 잠깐 저장해 같은 검색어는 다시 부르지 않는다.
  * @returns {{items:Array, cached:boolean, fetchedAt:number, write:object|null}} write: 캐시에 저장할 문장 (applyResults 와 한 번에 실행)
  */
-export async function searchCached(env, api, keyword, { maxAgeMs = 15 * MIN, minRemaining = 1, hintProductId = null, now = Date.now(), beforeCall = null, deferWrite = false } = {}) {
+export async function searchCached(env, api, keyword, { maxAgeMs = 15 * MIN, minRemaining = 1, hintProductId = null, hintVendorItemId = null, now = Date.now(), beforeCall = null, deferWrite = false } = {}) {
   const key = normalizeKeyword(keyword);
   if (!key) return { items: [], cached: true, fetchedAt: now, write: null };
   const row = await env.DB.prepare('SELECT results, fetched_at FROM search_cache WHERE keyword = ?').bind(key).first();
@@ -48,7 +48,7 @@ export async function searchCached(env, api, keyword, { maxAgeMs = 15 * MIN, min
     return { items: JSON.parse(row.results), cached: true, fetchedAt: row.fetched_at, write: null };
   }
   if (beforeCall) await beforeCall();
-  const items = await api.search(keyword, { minRemaining, hintProductId });
+  const items = await api.search(keyword, { minRemaining, hintProductId, hintVendorItemId });
   const write = cacheUpsert(env.DB, key, items, now);
   if (!deferWrite) await env.DB.batch([write]);
   return { items, cached: false, fetchedAt: now, write: deferWrite ? write : null };
@@ -64,23 +64,34 @@ export async function applyResults(env, keyword, items, now = Date.now(), extra 
   const changes = [];
   const stmts = [...extra.filter(Boolean)];
   if (items.length) {
-    const byId = new Map(items.map((i) => [i.productId, i]));
-    const ids = [...byId.keys()].slice(0, 90);
+    // 추적 키: "상품번호:옵션번호" (옵션을 모를 때는 상품번호만 — 그때는 그 상품의 첫 결과를 쓴다)
+    const byKey = new Map();
+    const firstByPid = new Map();
+    for (const it of items) {
+      const k = itemKey(it);
+      if (!byKey.has(k)) byKey.set(k, it);
+      if (!firstByPid.has(it.productId)) firstByPid.set(it.productId, it);
+    }
+    const ids = [...new Set([...byKey.keys(), ...firstByPid.keys()])].slice(0, 90);
     // 아무도 안 보는 상품은 건너뛴다 (다시 누가 등록하면 그때 갱신)
     const { results: rows } = await db.prepare(`SELECT id, name, image, partner_url, is_rocket, status, price, min_price, max_price FROM products WHERE id IN ${IN_JSON} AND watchers > 0`).bind(JSON.stringify(ids)).all();
+    const seen = [];
     for (const row of rows) {
-      const it = byId.get(row.id);
-      if (row.price !== it.price) {
+      const it = byKey.get(row.id) || (!row.id.includes(':') ? firstByPid.get(row.id) : undefined);
+      if (!it) continue;
+      seen.push(row.id);
+      const priceChanged = row.price !== it.price;
+      if (priceChanged) {
         stmts.push(...priceChange(db, 'product', row.id, row, it.price, now));
         if (row.price !== null) changes.push({ kind: 'product', ref: row.id, prev: row.price, price: it.price, name: it.name });
       }
-      if (row.name !== it.name || (it.image && row.image !== it.image) || (it.url && row.partner_url !== it.url) || Boolean(row.is_rocket) !== it.isRocket) {
+      // 링크에는 검색할 때마다 바뀌는 추적값이 붙어 있어서, 링크는 비어 있거나 가격이 바뀔 때만 새로 저장한다 (쿼리 절약)
+      if (priceChanged || !row.partner_url || row.name !== it.name || (it.image && row.image !== it.image) || Boolean(row.is_rocket) !== it.isRocket) {
         stmts.push(db.prepare('UPDATE products SET name = ?, image = COALESCE(?, image), partner_url = COALESCE(?, partner_url), is_rocket = ? WHERE id = ?')
           .bind(it.name || null, it.image || null, it.url || null, it.isRocket ? 1 : 0, row.id));
       }
     }
-    if (rows.length) {
-      const seen = rows.map((r) => r.id);
+    if (seen.length) {
       stmts.push(db.prepare(`UPDATE products SET status = 'ok', miss_count = 0, last_checked_at = ?, last_found_at = ? WHERE id IN ${IN_JSON}`).bind(now, now, JSON.stringify(seen)));
     }
   }
@@ -111,13 +122,15 @@ const DUE_SQL = `
 
 async function checkTarget(env, api, target, now, { interval, minRemaining, fresh = false }) {
   const db = env.DB;
+  const [pid, vid] = String(target.ref).split(':');
   const r = await searchCached(env, api, target.keyword, {
-    maxAgeMs: fresh ? 0 : 10 * MIN, minRemaining, now, deferWrite: true, hintProductId: target.kind === 'product' ? target.ref : null,
+    maxAgeMs: fresh ? 0 : 10 * MIN, minRemaining, now, deferWrite: true,
+    hintProductId: target.kind === 'product' ? pid : null, hintVendorItemId: target.kind === 'product' ? vid || null : null,
   });
   const jitter = Math.floor(Math.random() * 10 * MIN);
   const extra = [r.write];
   if (target.kind === 'product') {
-    if (r.items.some((i) => i.productId === target.ref)) {
+    if (r.items.some((i) => (vid ? itemKey(i) === target.ref : i.productId === pid))) {
       extra.push(db.prepare('UPDATE products SET next_check_at = ? WHERE id = ?').bind(now + interval + jitter, target.ref));
     } else {
       const miss = (target.miss_count || 0) + 1;
