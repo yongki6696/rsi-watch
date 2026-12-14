@@ -58,7 +58,6 @@ a { color: inherit; }
 .topbar { position: sticky; top: 0; z-index: 20; background: #fff; padding-top: env(safe-area-inset-top); border-bottom: 1px solid var(--line); }
 .topbar-in { display: flex; align-items: center; height: 50px; }
 .brand { display: flex; align-items: center; gap: 8px; font-size: 22px; text-decoration: none; }
-.logo { width: 28px; height: 28px; border-radius: 7px; }
 .searchbar {
   width: 100%; display: flex; align-items: center; gap: 8px; height: 42px; margin: 0 0 10px; padding: 0 12px;
   border: 2px solid var(--blue); border-radius: 8px; background: #fff; color: var(--text-3); font-size: 14px; cursor: pointer; text-align: left;
@@ -117,6 +116,7 @@ a { color: inherit; }
 .pinfo { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .pprice { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
 .pprice .px-now { font-size: 19px; font-weight: 800; letter-spacing: -0.4px; }
+.pprice .plabel { font-size: 12px; color: var(--text-3); margin-right: -4px; }
 .pmeta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--text-2); }
 .psub { font-size: 12px; color: var(--text-3); }
 .chart-btn {
@@ -172,7 +172,8 @@ a { color: inherit; }
 .hero { padding: 16px 0 6px; border: 0; }
 .hero-head { display: flex; gap: 12px; align-items: flex-start; }
 .hero-name { font-size: 16px; font-weight: 600; margin: 0 0 2px; word-break: break-all; }
-.hero-price { font-size: 30px; font-weight: 800; letter-spacing: -0.8px; margin-top: 14px; line-height: 1.15; }
+.hero-label { font-size: 12px; color: var(--text-3); margin-top: 14px; }
+.hero-price { font-size: 30px; font-weight: 800; letter-spacing: -0.8px; margin-top: 2px; line-height: 1.15; }
 .hero-chg { font-size: 15px; font-weight: 700; margin-top: 4px; }
 .hero-when { font-size: 13px; color: var(--text-2); margin-top: 2px; min-height: 19px; }
 .hero-target { font-size: 13px; font-weight: 700; margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: var(--surface-2); }
@@ -221,3 +222,11 @@ table.hist tr:last-child td { border-bottom: 0; }
 .toasts { position: fixed; left: 0; right: 0; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 84px); z-index: 60; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; padding: 0 16px; }
 .toast { pointer-events: auto; max-width: 520px; width: 100%; background: #222; color: #fff; border-radius: 10px; padding: 12px 14px; font-size: 14px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25); animation: toastIn 0.25s ease-out; cursor: pointer; }
 @keyframes toastIn { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* ---------- 가격 기준 안내 ---------- */
+.price-note { font-size: 12px; color: var(--text-2); margin: 0 2px 6px; line-height: 1.5; }
+.linkish { background: none; border: 0; padding: 0; margin: 0; font: inherit; color: var(--blue); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.why-ex { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 12px 0; display: grid; gap: 6px; font-size: 14px; }
+.why-ex > div { display: flex; justify-content: space-between; gap: 8px; }
+.why-k { color: var(--text-2); }
+.why-red { color: var(--up); }

@@ -119,7 +119,7 @@ test('공유 문구 → 상품 찾기 → 알림 등록 → 가격이 내리면 
   assert.equal(p1.encoding, 'aes128gcm');
   assert.match(p1.auth, /^vapid t=.+, k=/);
   assert.equal(p1.payload.title, '▼ 1,000원 내렸어요 · 8,900원');
-  assert.match(p1.payload.body, /테스트 샘물 2L 12개\n9,900원 → 8,900원/);
+  assert.match(p1.payload.body, /테스트 샘물 2L 12개\n판매가 9,900원 → 8,900원/);
   assert.equal(p1.payload.url, `/#/w/${w.data.watch.id}`);
 
   // 4시간 뒤: 또 내렸고 목표가 아래 → 6시간 이내라도 목표가 알림은 보냄
@@ -387,7 +387,7 @@ test('같은 상품 번호의 다른 옵션(용량·수량)은 따로 추적해�
   t += 2 * HOUR;
   const s2 = await runChecks(env, { now: t });
   assert.equal(s2.changes, 1, JSON.stringify(s2));
-  assert.match(pushes.at(-1).payload.body, /순창샘물 생수 무라벨, 24개, 1L\n9,960원 → 8,960원/);
+  assert.match(pushes.at(-1).payload.body, /순창샘물 생수 무라벨, 24개, 1L\n판매가 9,960원 → 8,960원/);
   const me = await call(env, 'GET', '/api/me', { token });
   assert.equal(me.data.watches[0].price, 8960);
 });

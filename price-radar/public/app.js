@@ -81,6 +81,25 @@ const chartIcon = () => {
   return s;
 };
 const badge = (text, cls = '') => h('span', { class: `badge ${cls}`, text });
+
+// 쿠팡 파트너스가 주는 가격은 와우·쿠폰·카드 할인 전 판매가다. 쿠팡 앱에는 회원·쿠폰마다 다른 할인가가 크게 보여서 차이가 난다.
+const PRICE_BASIS = '와우·쿠폰·카드 할인 전 쿠팡 판매가';
+const priceWhy = (text = '왜 쿠팡 앱과 다른가요?') => h('button', { class: 'linkish', type: 'button', text, onclick: () => openPriceInfo() });
+function openPriceInfo() {
+  openSheet((sheet, close) => {
+    add(sheet,
+      sheetHead('쿠팡 앱 가격과 왜 다른가요?', close),
+      h('p', { text: '이 앱의 가격은 쿠팡 파트너스(쿠팡의 공식 제휴 API)가 알려 주는 판매가예요.' }),
+      h('p', { text: '쿠팡 앱에는 와우회원 쿠폰(와우쿠폰할인), 쿠폰할인, 카드 즉시할인을 적용한 가격이 크게 보여요. 이런 할인은 와우회원인지, 어떤 쿠폰과 카드가 있는지에 따라 사람마다 달라서 파트너스로는 알 수 없어요.' }),
+      h('div', { class: 'why-ex' },
+        h('div', null, h('span', { class: 'why-k', text: '이 앱 (판매가)' }), h('b', { text: '100,000원' })),
+        h('div', null, h('span', { class: 'why-k', text: '와우쿠폰할인' }), h('span', { text: '−5,000원' })),
+        h('div', null, h('span', { class: 'why-k', text: '쿠팡 앱 표시 가격' }), h('b', { class: 'why-red', text: '95,000원' }))),
+      h('p', { text: '그래서 이 앱은 모두에게 같은 기준인 판매가로 가격 변동을 기록하고, 판매가가 내리거나 목표가에 닿으면 알려 드려요. 실제 결제 금액은 쿠팡에서 확인해 주세요.' }),
+      h('p', { class: 'fine', text: `가격은 약 ${minutesText((S.status && S.status.cycleMin) || 60)}마다 확인해요. 그사이 바뀐 가격은 다음 확인 때 반영돼요.` }),
+      h('button', { class: 'btn wide', type: 'button', text: '확인', onclick: close }));
+  });
+}
 const displayName = (w) => (w.kind === 'keyword' ? `‘${w.name}’ 최저가` : w.name || `상품 ${w.ref}`);
 
 function thumb(src, label, size = '') {
@@ -193,7 +212,7 @@ function rowEl(w) {
     thumb(w.image, w.name, 'lg'),
     h('div', { class: 'pinfo' },
       h('div', { class: 'name', text: displayName(w) }),
-      h('div', { class: 'pprice' }, h('span', { class: 'px-now', text: won(st.price) }), changeEl(st)),
+      h('div', { class: 'pprice' }, st.price !== null ? h('span', { class: 'plabel', text: '판매가' }) : null, h('span', { class: 'px-now', text: won(st.price) }), changeEl(st)),
       h('div', { class: 'pmeta' }, ...badgesFor(w, st)),
       sub ? h('div', { class: 'psub', text: sub }) : null),
   ];
@@ -216,6 +235,7 @@ function showHome() {
     pushCard(),
     installCard(),
     h('div', { class: 'status-line', id: 'status-line', 'aria-live': 'polite' }),
+    S.watches.length ? h('p', { class: 'price-note' }, `표시 가격은 ${PRICE_BASIS}예요. `, priceWhy()) : null,
     S.watches.length ? h('section', { class: 'plist', 'aria-label': '내 알림' }, ...S.watches.map(rowEl)) : empty,
     S.watches.length ? h('p', { class: 'muted center', text: `${S.watches.length} / ${S.config ? S.config.maxWatches : 30}개` }) : null,
     disclosure());
@@ -297,7 +317,7 @@ export function openAdd(prefill = '', auto = false) {
         fill(out,
           h('p', { class: 'ok-text', text: '이 상품이 맞나요?' }),
           itemRow(r.match, []),
-          h('div', { class: 'inline' }, target, h('span', { class: 'muted', text: '원 이하면 알림' })),
+          h('div', { class: 'inline' }, target, h('span', { class: 'muted', text: '원 이하면 알림 (판매가 기준)' })),
           h('button', { class: 'btn wide', type: 'button', text: '이 상품 알림 받기', onclick: () => addWatch({ kind: 'product', productId: r.match.productId, vendorItemId: r.match.vendorItemId, keyword: r.keyword, targetPrice: target.value.replace(/[^\d]/g, '') || null }, close) }),
           keywordButton(r.keyword));
         return;
@@ -324,6 +344,7 @@ export function openAdd(prefill = '', auto = false) {
       sheetHead('알림 추가', close),
       h('form', { class: 'add-form', onsubmit: (e) => { e.preventDefault(); resolve(); } }, ta, h('div', { class: 'btn-row' }, pasteBtn, findBtn)),
       out,
+      h('p', { class: 'fine', text: `표시 가격은 ${PRICE_BASIS}라서 쿠팡 앱에 보이는 와우쿠폰 할인가보다 높을 수 있어요.` }),
       h('p', { class: 'fine', text: '안드로이드: 쿠팡 앱의 "공유"에서 이 앱(설치했다면)을 바로 고를 수 있어요.' }),
       disclosure());
     if (auto && prefill) resolve(); else setTimeout(() => ta.focus(), 50);
@@ -363,6 +384,7 @@ function buildDetail() {
   E.name = h('h1', { class: 'hero-name' });
   E.badges = h('div', { class: 'meta' });
   E.price = h('div', { class: 'hero-price' });
+  E.priceLabel = h('div', { class: 'hero-label' }, `${PRICE_BASIS} · `, priceWhy('왜 다른가요?'));
   E.chg = h('div', { class: 'hero-chg' });
   E.when = h('div', { class: 'hero-when' });
   E.targetInfo = h('div', { class: 'hero-target' });
@@ -389,7 +411,7 @@ function buildDetail() {
     h('div', { class: 'detail-top' }, h('a', { class: 'btn ghost small', href: '#/', text: '← 목록' })),
     h('section', { class: 'card hero' },
       h('div', { class: 'hero-head' }, E.thumb, h('div', { class: 'row-main' }, E.name, E.badges)),
-      E.price, E.chg, E.when, E.targetInfo, E.err,
+      E.priceLabel, E.price, E.chg, E.when, E.targetInfo, E.err,
       h('div', { class: 'ctrl' },
         seg(RANGES.map(([k, l]) => [k, l]), S.range, (k) => { S.range = k; setPref('range', k); drawChart(true); updateStats(); }, '기간'),
         seg([['area', '라인'], ['candle', '캔들']], S.ctype, (k) => { S.ctype = k; setPref('ctype', k); drawChart(true); }, '차트 종류')),
@@ -401,7 +423,7 @@ function buildDetail() {
       h('form', { class: 'inline', onsubmit: (e) => { e.preventDefault(); saveWatch({ targetPrice: E.target.value.replace(/[^\d]/g, '') || null }); } },
         E.target, h('span', { class: 'muted', text: '원 이하' }), h('button', { class: 'btn small', type: 'submit', text: '저장' }), E.targetClear),
       h('label', { class: 'switch' }, E.notify, '가격이 내릴 때마다 알림 (같은 상품은 6시간에 한 번)'),
-      h('p', { class: 'fine', text: '목표가에 닿으면 항상 알려드려요. 차트에 점선으로 표시돼요.' })),
+      h('p', { class: 'fine', text: '판매가가 목표가 이하로 내려가면 항상 알려드려요 (와우·쿠폰 할인 전 가격 기준). 차트에 점선으로 표시돼요.' })),
     E.results,
     h('section', { class: 'card section' }, h('h3', { text: '가격 기록' }), E.table, E.more),
     h('div', { class: 'center' }, h('button', { class: 'btn danger small', type: 'button', text: '이 알림 삭제', onclick: removeWatch })),
@@ -533,7 +555,7 @@ async function showDeals() {
     class: 'chip', type: 'button', role: 'tab', 'aria-selected': String(f.key === S.feedKey), text: f.label,
     onclick: () => { S.feedKey = f.key; showDeals(); },
   })));
-  fill($('#view'), chips, h('p', { class: 'fine top', text: (S.config && S.config.disclosure) || '' }), list);
+  fill($('#view'), chips, h('p', { class: 'price-note' }, `표시 가격은 ${PRICE_BASIS}예요. `, priceWhy()), h('p', { class: 'fine top', text: (S.config && S.config.disclosure) || '' }), list);
   let feed = S.feeds[S.feedKey];
   if (!feed || Date.now() - feed.loadedAt > 5 * 60 * 1000) {
     try { feed = { ...(await api('GET', `/api/feed?key=${encodeURIComponent(S.feedKey)}`)), loadedAt: Date.now() }; S.feeds[S.feedKey] = feed; } catch (e) { fill(list, h('p', { class: 'err-box pad', text: e.message })); return; }

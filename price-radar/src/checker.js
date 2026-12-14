@@ -157,7 +157,7 @@ export function alertPayload(ch, watchId, hitTarget) {
   const diff = ch.prev - ch.price;
   return {
     title: hitTarget ? `🎯 목표가 도달 · ${won(ch.price)}` : `▼ ${won(diff)} 내렸어요 · ${won(ch.price)}`,
-    body: ch.kind === 'keyword' ? `'${name}' 최저가 ${won(ch.prev)} → ${won(ch.price)}` : `${name}\n${won(ch.prev)} → ${won(ch.price)}`,
+    body: ch.kind === 'keyword' ? `'${name}' 최저 판매가 ${won(ch.prev)} → ${won(ch.price)}` : `${name}\n판매가 ${won(ch.prev)} → ${won(ch.price)}`,
     url: `/#/w/${watchId}`,
     tag: `w${watchId}`,
   };
