@@ -193,9 +193,15 @@ const VISITS_BACKFILL = `INSERT INTO visits (day, n)
 const PLUS_ONE = 'ON CONFLICT(day) DO UPDATE SET n = n + 1';
 /** 오늘 방문자 +1 (새 기기. 이때는 아직 운영자일 수 없다) */
 export const countVisit = (db, now) => db.prepare(`INSERT INTO visits (day, n) VALUES (?, 1) ${PLUS_ONE}`).bind(kstDay(now));
-/** 이 사람이 오늘 처음 왔으면 +1 (운영자는 빼고). last_seen_at 을 바꾸는 문장과 같은 batch 에서, 그보다 먼저 실행한다 (동시에 와도 한 번만 센다) */
+// 세기 시작한 시각(meta.visits_from). 누적을 0부터 다시 시작할 때 이 값을 지금으로 바꾼다
+const COUNT_FROM = "COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'visits_from'), 0)";
+/**
+ * 이 사람이 오늘(또는 세기 시작한 뒤) 처음 왔으면 +1 (운영자는 빼고).
+ * last_seen_at 을 바꾸는 문장과 같은 batch 에서, 그보다 먼저 실행한다 (동시에 와도 한 번만 센다)
+ */
 export const countFirstVisit = (db, userId, now) => db.prepare(`INSERT INTO visits (day, n)
-  SELECT ?, 1 FROM users WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < ?) AND ${NOT_OPERATOR} ${PLUS_ONE}`).bind(kstDay(now), userId, kstDayStart(now));
+  SELECT ?, 1 FROM users WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < MAX(?, ${COUNT_FROM})) AND ${NOT_OPERATOR}
+  ${PLUS_ONE}`).bind(kstDay(now), userId, kstDayStart(now));
 
 const DAY = 24 * 3600 * 1000;
 /** 오늘·어제·누적 방문자와 최근 며칠 (없는 날은 0) */

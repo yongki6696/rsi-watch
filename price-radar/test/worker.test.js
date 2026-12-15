@@ -6,6 +6,7 @@ import http from 'node:http';
 import worker from '../src/index.js';
 import { runChecks, flushPending } from '../src/checker.js';
 import { notifyAdmins, notifyMentioned } from '../src/chat.js';
+import { countFirstVisit } from '../src/db.js';
 import { createD1, startFakePartners, makeSubscriptionKeys, decryptPush, makeVapidKeys, LINK_PAGE } from './helpers.js';
 import { sha256Hex, kstDay, kstDayStart } from '../src/util.js';
 
@@ -1036,4 +1037,24 @@ test('방문자 수: 한 사람(기기)은 하루에 한 번만 세고, 누적�
   assert.equal((await call(env, 'GET', '/api/admin/stats', { headers: ADMIN_HDR })).data.visitors.total, 5);
   // 누가 왔는지는 남기지 않고 날짜별 합계만 둔다
   assert.deepEqual(env.DB._sqlite.prepare("SELECT name FROM pragma_table_info('visits')").all().map((x) => x.name), ['day', 'n']);
+});
+
+test('방문자 누적을 0부터 다시 시작하면(visits_from) 그 뒤에 처음 온 기기부터 센다 — 그날 먼저 왔던 기기도 다시 오면 센다', async () => {
+  const env = makeEnv();
+  const token = await newUser(env);
+  const db = env.DB._sqlite;
+  const id = db.prepare('SELECT id FROM users WHERE token_hash = ?').get(await sha256Hex(token)).id;
+  const visits = () => Object.fromEntries(db.prepare('SELECT day, n FROM visits ORDER BY day').all().map((x) => [x.day, x.n]));
+  const come = (t) => env.DB.batch([countFirstVisit(env.DB, id, t), env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(t, id)]);
+  const noon = Date.UTC(2026, 11, 20, 3); // 12월 20일 낮 12시 (한국 시간)
+
+  // 10시에 왔고, 11시에 누적을 0부터 다시 시작
+  db.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').run(noon - 2 * HOUR, id);
+  db.exec('DELETE FROM visits');
+  db.prepare("UPDATE meta SET value = ? WHERE key = 'visits_from'").run(String(noon - HOUR));
+  await come(noon); // 다시 시작한 뒤 처음 → +1
+  await come(noon + 2 * HOUR); // 같은 날 또 → 그대로
+  assert.deepEqual(visits(), { '2026-12-20': 1 });
+  await come(noon + 22 * HOUR); // 다음 날 → +1
+  assert.deepEqual(visits(), { '2026-12-20': 1, '2026-12-21': 1 });
 });
