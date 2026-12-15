@@ -66,7 +66,7 @@
 .lq-split i{display:block;height:100%;border-radius:4px;min-width:0}
 .lq-split i.L,.lq-bar i.L{background:var(--lq-long)}
 .lq-split i.S,.lq-bar i.S{background:var(--lq-short)}
-.lq-split.empty{background:var(--lq-card2)}
+.lq-split.lq-nodata{background:var(--lq-card2)}
 .lq-cov{margin-top:12px;font-size:12px;color:var(--lq-text2);line-height:1.5}
 .lq-cov b{color:var(--lq-text);font-weight:600}
 .lq-covbar{height:4px;background:var(--lq-card2);border-radius:2px;margin-top:6px;overflow:hidden}

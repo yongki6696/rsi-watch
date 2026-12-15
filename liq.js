@@ -127,9 +127,29 @@
       return a && a.length >= 6 ? { t: a[0], x: a[1], c: a[2], s: a[3], u: a[4], p: a[5], r: a[0] } : null;
     }).filter(Boolean) : [];
   }
+  // 저장 공간 아끼기: 브라우저 저장소(사이트당 약 5MB)를 라이징타임 본 기능(관심 종목·RSI 알림 기록)과 같이 써요.
+  // 본 기능의 저장이 실패하지 않도록, 끝난 5분 칸은 금액 큰 코인 COIN_CAP개만 따로 두고 나머지는 REST('_')에 합쳐요.
+  // 합계·차트는 그대로이고, 코인별 순위만 칸마다 상위 코인 기준이에요.
+  var COIN_CAP = 25, REST = '_', STORE_MAX = 300000;   // 청산 칸 데이터는 최대 약 30만 글자
+  function capCoins(c, max) {
+    var ks = Object.keys(c).filter(function (k) { return k !== REST; });
+    if (ks.length <= max) return c;
+    ks.sort(function (p, q) { return (c[q][0] + c[q][1]) - (c[p][0] + c[p][1]); });
+    var out = {}, r = c[REST] ? c[REST].slice() : [0, 0, 0, 0];
+    ks.forEach(function (k, i) {
+      var v = c[k];
+      if (i < max) out[k] = v;
+      else { r[0] += v[0]; r[1] += v[1]; r[2] += v[2]; r[3] += v[3]; }
+    });
+    out[REST] = r;
+    return out;
+  }
   function prune() {
-    var lim = now() - KEEP;
-    st.buckets.forEach(function (b, t) { if (t < lim) st.buckets.delete(t); });
+    var lim = now() - KEEP, cur = Math.floor(now() / BKT) * BKT;
+    st.buckets.forEach(function (b, t) {
+      if (t < lim) st.buckets.delete(t);
+      else if (t < cur) b.c = capCoins(b.c, COIN_CAP);   // 끝난 칸은 메모리에서도 줄여 둠
+    });
     XS.forEach(function (x) {
       st.cov[x] = st.cov[x].filter(function (iv) { return iv[1] >= lim; });
       if (st.cov[x].length && st.cov[x][0][0] < lim) st.cov[x][0][0] = lim;
@@ -139,13 +159,8 @@
   function packBuckets(maxCoins) {
     var arr = [];
     st.buckets.forEach(function (b, t) {
-      var cs = Object.keys(b.c);
-      if (maxCoins && cs.length > maxCoins) {
-        cs.sort(function (p, q) { return (b.c[q][0] + b.c[q][1]) - (b.c[p][0] + b.c[p][1]); });
-        cs = cs.slice(0, maxCoins);
-      }
-      var c = {};
-      cs.forEach(function (k) { var v = b.c[k]; c[k] = [Math.round(v[0]), Math.round(v[1]), v[2], v[3]]; });
+      var src = capCoins(b.c, maxCoins), c = {};
+      Object.keys(src).forEach(function (k) { var v = src[k]; c[k] = [Math.round(v[0]), Math.round(v[1]), v[2], v[3]]; });
       var x = {};
       Object.keys(b.x).forEach(function (k) { x[k] = [Math.round(b.x[k][0]), Math.round(b.x[k][1])]; });
       arr.push([t, c, x]);
@@ -155,9 +170,13 @@
   function saveState(force) {
     if (!st.loaded || (!st.dirty && !force)) return;
     prune();
-    if (!lsSet(K.b, packBuckets(0))) {
-      if (!lsSet(K.b, packBuckets(40))) lsSet(K.b, packBuckets(15));
+    var caps = [COIN_CAP, 10, 4, 1], json = '[]';
+    for (var i = 0; i < caps.length; i++) {
+      json = JSON.stringify(packBuckets(caps[i]));
+      if (json.length <= STORE_MAX) break;
     }
+    try { localStorage.setItem(K.b, json); }
+    catch (e) { try { localStorage.removeItem(K.b); } catch (e2) {} }   // 그래도 꽉 차 있으면 청산 기록을 비워 본 기능 자리를 남김
     lsSet(K.cov, st.cov);
     lsSet(K.feed, st.feed.slice(0, 150).map(function (e) { return [e.t, e.x, e.c, e.s, Math.round(e.u), e.p]; }));
     st.dirty = false; st.lastSave = now();
@@ -466,6 +485,7 @@
         var v = b.c[c];
         L += v[0]; S += v[1]; nL += v[2]; nS += v[3];
         bar.L += v[0]; bar.S += v[1];
+        if (c === REST) return;   // 합쳐 둔 작은 코인들: 합계에는 넣고 순위에서는 뺌
         var cc = coins[c] || (coins[c] = [0, 0, 0]);
         cc[0] += v[0]; cc[1] += v[1]; cc[2] += v[2] + v[3];
       });
@@ -630,6 +650,7 @@
             '<p>· 합계는 이 기기에서 라이징타임이 켜져 있던 시간에 모은 데이터예요. 꺼져 있던 시간의 청산은 빠져 있어요.</p>' +
             '<p>· 바이낸스는 코인마다 1초에 가장 큰 청산 1건만 보내줘서, 급락·급등 때는 실제보다 적게 잡혀요.</p>' +
             '<p>· 금액은 청산 수량 × 청산 가격(달러)이에요. 바이빗·OKX는 파산 가격 기준이에요.</p>' +
+            '<p>· 저장 공간을 아끼려고 지난 시간은 5분마다 금액 큰 코인 25개만 따로 남겨요. 합계에는 모든 코인이 들어가요.</p>' +
           '</div>' +
         '</section>' +
 
@@ -740,7 +761,7 @@
     $('#lq-kLs').textContent = s.T ? Math.round(s.L / s.T * 100) + '%' : '—';
     $('#lq-kSs').textContent = s.T ? Math.round(s.S / s.T * 100) + '%' : '—';
     var sp = $('#lq-split');
-    sp.classList.toggle('empty', !s.T);
+    sp.classList.toggle('lq-nodata', !s.T);
     sp.innerHTML = s.T ? ((s.L > 0 ? '<i class="L" style="flex:' + s.L + ' 1 0"></i>' : '') + (s.S > 0 ? '<i class="S" style="flex:' + s.S + ' 1 0"></i>' : '')) : '';
     sp.setAttribute('aria-label', s.T ? '롱 ' + Math.round(s.L / s.T * 100) + '%, 숏 ' + Math.round(s.S / s.T * 100) + '%' : '데이터 없음');
     // 수집 시간
@@ -1011,7 +1032,18 @@
   }
 
   // ═══ 열기 · 닫기 · 잠금 ═══
-  var prevOverflow = '', openedAt = 0;
+  var prevOverflow = '', openedAt = 0, prevToast = null;
+  // 라이징타임 본 알림(RSI 경보 토스트, z-index 999)이 이 화면(10000) 뒤에 가려지지 않게, 열려 있는 동안만
+  // 위로 올리고 이 화면의 상단 바(닫기·잠금) 아래에 놓음. 닫으면 원래대로 되돌림.
+  function mainToasts(up) {
+    var el = document.getElementById('toasts'); if (!el) return;
+    if (up) {
+      if (prevToast === null) prevToast = { z: el.style.zIndex, top: el.style.top };
+      el.style.zIndex = '10030'; el.style.top = 'calc(env(safe-area-inset-top, 0px) + 76px)';
+    } else if (prevToast !== null) {
+      el.style.zIndex = prevToast.z; el.style.top = prevToast.top; prevToast = null;
+    }
+  }
   function open() {
     build();
     startCollect();
@@ -1020,6 +1052,7 @@
     st.open = true; root.hidden = false; openedAt = now();
     prevOverflow = document.documentElement.style.overflow;
     document.documentElement.style.overflow = 'hidden';
+    mainToasts(true);
     renderSettings();
     setTab(cfg.tab);
     lastFeedTop = null;
@@ -1030,6 +1063,7 @@
     st.open = false; st.hi = -1;
     root.hidden = true;
     document.documentElement.style.overflow = prevOverflow;
+    mainToasts(false);
     stockStop();
     if (!cfg.bg) stopCollect(); else saveState(true);
   }
