@@ -186,3 +186,53 @@ test('실제 런타임: 특가 목록은 파트너스 링크', async () => {
   assert.ok(f.data.items.length > 0);
   assert.match(f.data.items[0].url, /link\.coupang\.com/);
 });
+
+test('실제 런타임: 문의·대화방 (실제 D1 의 UNIQUE·RETURNING·json_each, 운영자 답글 푸시)', async () => {
+  const tk = async () => (await call('POST', '/api/session', { body: {} })).data.token;
+  const [a, b, c] = [await tk(), await tk(), await tk()];
+  // 같은 대화명을 동시에 정해도 한 사람만 (대소문자만 다른 이름도 같은 이름)
+  const both = await Promise.all([
+    call('POST', '/api/chat/profile', { token: a, body: { nick: 'Haru' } }),
+    call('POST', '/api/chat/profile', { token: b, body: { nick: 'haru' } }),
+  ]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 409], JSON.stringify(both.map((r) => r.data)));
+  const [winner, loser] = both[0].status === 200 ? [a, b] : [b, a];
+  assert.equal((await call('POST', '/api/chat/profile', { token: loser, body: { nick: '봄비' } })).status, 200);
+  assert.equal((await call('POST', '/api/chat/profile', { token: c, body: { nick: '가게주인' } })).status, 200);
+  // 운영자 지정 (관리자 토큰)
+  const op = await call('POST', '/api/admin/chat', { body: { nick: '가게주인', role: 'admin' }, headers: { 'X-Admin-Token': ADMIN } });
+  assert.equal(op.status, 200, JSON.stringify(op.data));
+  // 글쓰기 → 다른 사람은 새 글만 받아 간다
+  const m1 = await call('POST', '/api/chat', { token: winner, body: { text: '알림이 안 와요' } });
+  assert.equal(m1.status, 201, JSON.stringify(m1.data));
+  const first = await call('GET', '/api/chat', { token: c });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.deepEqual(first.data.messages.map((x) => [x.nick, x.body, x.mine]), [[both[0].status === 200 ? 'Haru' : 'haru', '알림이 안 와요', false]]);
+  assert.equal(first.data.me.admin, true);
+  // 운영자가 @대화명 으로 답하면 그 사람 기기로 푸시
+  await call('POST', '/api/push/subscribe', { token: winner, body: { endpoint: `http://127.0.0.1:${pushSrv.address().port}/push/chat`, keys: { p256dh: subKeys.p256dh, auth: subKeys.auth } } });
+  await call('PATCH', '/api/me', { token: winner, body: { nightOk: true } });
+  const nick = first.data.messages[0].nick;
+  const reply = await call('POST', '/api/chat', { token: c, body: { text: `@${nick}님 설정에서 알림을 다시 켜 보세요` } });
+  assert.equal(reply.status, 201, JSON.stringify(reply.data));
+  const p = await waitFor(async () => pushes.find((x) => x.path === '/push/chat'), 10000, '답글 푸시');
+  assert.equal(p.payload.title, '💬 운영자가 답했어요');
+  assert.equal(p.payload.url, '/#/chat');
+  const news = await call('GET', `/api/chat?after=${m1.data.message.id}&delv=${first.data.delv}`, { token: winner });
+  assert.deepEqual(news.data.messages.map((x) => [x.nick, x.admin]), [['가게주인', true]]);
+  assert.equal((await call('GET', '/api/me', { token: winner })).data.user.chatLast, reply.data.message.id);
+  // 지우기·차단
+  const m2 = await call('POST', '/api/chat', { token: loser, body: { text: '광고글' } });
+  assert.equal((await call('DELETE', `/api/chat/${m2.data.message.id}`, { token: winner })).status, 403);
+  const blk = await call('POST', `/api/chat/${m2.data.message.id}/block`, { token: c });
+  assert.equal(blk.status, 200, JSON.stringify(blk.data));
+  assert.equal(blk.data.removed, 1);
+  assert.equal((await call('POST', '/api/chat', { token: loser, body: { text: '다시' } })).status, 403);
+  const gone = await call('GET', `/api/chat?after=${reply.data.message.id}&delv=${news.data.delv}`, { token: winner });
+  assert.deepEqual(gone.data.deleted, [m2.data.message.id]);
+  // 탈퇴하면 대화명과 글이 지워진다
+  assert.equal((await call('DELETE', '/api/me', { token: winner })).status, 200);
+  const after = await call('GET', '/api/chat', { token: c });
+  assert.deepEqual(after.data.messages.map((x) => x.nick), ['가게주인']);
+  for (const t of [loser, c]) await call('DELETE', '/api/me', { token: t });
+});

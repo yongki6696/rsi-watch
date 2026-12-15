@@ -20,6 +20,7 @@ const QUERY_STOP_STATS = 30; // 평소 가격 다시 계산은 그 실행에 쿼
 const STATS_BATCH = 40; // 한 번에 평소 가격을 다시 계산하는 상품 수
 const STATS_MAX_AGE = 3 * HOUR; // 이보다 오래된 통계부터 다시 계산
 const ALERT_KEEP = 30 * DAY; // 받은 알림 보관 기간
+const CHAT_KEEP = 365 * DAY; // 대화방 글 보관 기간 (개인정보 처리방침과 같게)
 // 사람 수와 상관없이 문장 하나로 처리하려고 목록을 JSON 하나로 넘긴다 (SQLite json_each)
 const IN_JSON = "(SELECT value FROM json_each(?))";
 
@@ -346,7 +347,8 @@ export async function refreshStats(env, now = Date.now(), { limit = STATS_BATCH,
 export async function flushPending(env, now = Date.now(), { maxPush = 8 } = {}) {
   if (isNight(now)) return 0;
   const db = env.DB;
-  const { results } = await db.prepare('SELECT user_id, COUNT(*) AS n, MAX(id) AS last_id FROM pending_alerts GROUP BY user_id ORDER BY MIN(id) LIMIT 20').all();
+  const { results } = await db.prepare(`SELECT user_id, COUNT(*) AS n, MAX(id) AS last_id, SUM(json_extract(payload, '$.tag') LIKE 'chat%') AS chats
+      FROM pending_alerts GROUP BY user_id ORDER BY MIN(id) LIMIT 20`).all();
   if (!results.length) return 0;
   const singles = results.filter((r) => r.n === 1).map((r) => r.last_id);
   const single = new Map();
@@ -354,9 +356,14 @@ export async function flushPending(env, now = Date.now(), { maxPush = 8 } = {}) 
     const { results: rows } = await db.prepare(`SELECT id, payload FROM pending_alerts WHERE id IN ${IN_JSON}`).bind(JSON.stringify(singles)).all();
     for (const r of rows) single.set(r.id, JSON.parse(r.payload));
   }
-  const perUser = new Map(results.map((r) => [r.user_id, r.n === 1 && single.has(r.last_id)
-    ? single.get(r.last_id)
-    : { title: `🌙 가격 알림 ${r.n}건`, body: '가격이 내린 상품을 확인해 보세요.', url: '/#/', tag: 'digest' }]));
+  // 여러 건이면 하나로 묶는다: 가격 알림만 / 대화방 소식만 / 둘 다
+  const digest = (r) => {
+    const chats = r.chats || 0;
+    if (chats >= r.n) return { title: `💬 대화방 새 소식 ${r.n}건`, body: '앱에서 확인해 보세요.', url: '/#/chat', tag: 'chat-digest' };
+    if (chats > 0) return { title: `🌙 밤사이 알림 ${r.n}건`, body: '가격 알림과 대화방 소식을 확인해 보세요.', url: '/#/', tag: 'digest' };
+    return { title: `🌙 가격 알림 ${r.n}건`, body: '가격이 내린 상품을 확인해 보세요.', url: '/#/', tag: 'digest' };
+  };
+  const perUser = new Map(results.map((r) => [r.user_id, r.n === 1 && single.has(r.last_id) ? single.get(r.last_id) : digest(r)]));
   const res = await sendMany(env, perUser, { maxPush });
   const done = results.filter((r) => res.done.has(r.user_id));
   if (done.length) {
@@ -457,7 +464,7 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
   summary.deferred = n.deferred;
   summary.queued = n.queued;
 
-  // 한 시간에 한 번, 정리와 다른 실행에서: 평소 가격·30일 최저가 다시 계산, 오래된 받은 알림 정리
+  // 한 시간에 한 번, 정리와 다른 실행에서: 평소 가격·30일 최저가 다시 계산, 오래된 받은 알림·대화 정리
   const statsDue = !hourly && (!last || !last.statsAt || now - last.statsAt >= HOUR);
   if (statsDue && db.used <= QUERY_STOP_STATS) {
     try {
@@ -465,6 +472,7 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
       await db.batch([
         db.prepare('DELETE FROM alerts WHERE created_at < ?').bind(now - ALERT_KEEP),
         db.prepare('DELETE FROM price_stats WHERE at < ?').bind(now - 30 * DAY), // 아무도 안 보게 된 상품의 통계
+        db.prepare('DELETE FROM chat_messages WHERE created_at < ?').bind(now - CHAT_KEEP),
       ]);
       summary.statsAt = now;
     } catch (e) {

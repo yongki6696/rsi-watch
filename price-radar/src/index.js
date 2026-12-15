@@ -8,6 +8,7 @@ import { parseInput, parseProductUrl, isShortLink, idsFromLinkPage, normalizeKey
 import { runChecks, searchCached, applyResults, refreshFeed, FEEDS, budgetPlan, sendToUser, ALERT_RULES } from './checker.js';
 import { verdict, roundUsual } from '../public/verdict.js';
 import { vapidKeys, validEndpoint } from './push.js';
+import { chatRoute, rememberDeleted } from './chat.js';
 import { json, HttpError, randomToken, sha256Hex, intEnv, toInt } from './util.js';
 
 const MIN = 60 * 1000;
@@ -25,7 +26,7 @@ export default {
     try {
       await ensureSchema(env.DB);
       await rememberOrigin(env, url);
-      return await route(request, env, url);
+      return await route(request, env, url, ctx);
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.message, ...e.extra }, e.status);
       if (e && e.budget) return json({ error: e.message, budget: true }, 429);
@@ -190,11 +191,17 @@ async function followShortLink(shortUrl, diag) {
 }
 
 // ---------------- 라우터 ----------------
-async function route(request, env, url) {
+async function route(request, env, url, ctx) {
   const db = env.DB;
   const { pathname } = url;
   const m = request.method;
   const now = Date.now();
+
+  // 문의·대화방 (src/chat.js)
+  if (pathname.startsWith('/api/chat') || pathname === '/api/admin/chat') {
+    const res = await chatRoute({ request, env, url, ctx, auth, adminAuth, readJson });
+    if (res) return res;
+  }
 
   if (m === 'GET' && pathname === '/api/config') {
     const keys = await vapidKeys(env);
@@ -226,8 +233,12 @@ async function route(request, env, url) {
       const watches = results.map(shapeWatch);
       for (const w of watches) delete w.results;
       const counts = await db.prepare(`SELECT (SELECT COUNT(*) FROM subscriptions WHERE user_id = ?1) AS devices,
-          (SELECT COUNT(*) FROM alerts WHERE user_id = ?1 AND created_at > ?2) AS unread`).bind(user.id, user.alerts_seen_at || 0).first();
-      return json({ user: { id: user.id, nightOk: Boolean(user.night_ok), devices: counts.devices, unread: counts.unread }, watches, status: await statusInfo(env), serverTime: now });
+          (SELECT COUNT(*) FROM alerts WHERE user_id = ?1 AND created_at > ?2) AS unread,
+          (SELECT MAX(id) FROM chat_messages) AS chat_last`).bind(user.id, user.alerts_seen_at || 0).first();
+      return json({
+        user: { id: user.id, nightOk: Boolean(user.night_ok), devices: counts.devices, unread: counts.unread, chatLast: counts.chat_last || 0 },
+        watches, status: await statusInfo(env), serverTime: now,
+      });
     }
     if (m === 'PATCH') {
       const body = await readJson(request);
@@ -236,14 +247,19 @@ async function route(request, env, url) {
     }
     if (m === 'DELETE') {
       const { results: refs } = await db.prepare('SELECT kind, ref FROM watches WHERE user_id = ?').bind(user.id).all();
+      const { results: said } = await db.prepare('SELECT id FROM chat_messages WHERE user_id = ?').bind(user.id).all();
       await db.batch([
         db.prepare('DELETE FROM watches WHERE user_id = ?').bind(user.id),
         db.prepare('DELETE FROM subscriptions WHERE user_id = ?').bind(user.id),
         db.prepare('DELETE FROM pending_alerts WHERE user_id = ?').bind(user.id),
         db.prepare('DELETE FROM alerts WHERE user_id = ?').bind(user.id),
+        // 대화방: 내가 쓴 글과 대화명도 지운다 (대화명은 다른 사람이 다시 쓸 수 있게 됨)
+        db.prepare('DELETE FROM chat_messages WHERE user_id = ?').bind(user.id),
+        db.prepare('DELETE FROM chat_profiles WHERE user_id = ?').bind(user.id),
         db.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
       ]);
       await refreshWatchers(db, refs);
+      await rememberDeleted(db, said.map((r) => r.id), now);
       return json({ ok: true });
     }
   }

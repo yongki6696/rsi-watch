@@ -1,7 +1,8 @@
 /* 쿠팡 가격추적 — 휴대폰 화면 */
-import { $, h, add, fill, won, dir, arrow, absWon, pctStr, fmtDate, fmtShort, ago, minutesText, toast, stats } from './lib.js';
+import { $, h, add, fill, won, dir, arrow, absWon, pctStr, pad, fmtDate, fmtShort, ago, minutesText, toast, stats } from './lib.js';
 import { PriceChart, RANGES, hoverText } from './chart.js';
 import { priceStats, verdict, verdictText, roundUsual, MIN_DAYS, LOW_DAYS, USUAL_DAYS } from './verdict.js';
+import { NICK_MIN, NICK_MAX, MSG_MAX, nickProblem, cleanMessage, MENTION_RE } from './chat-rules.js';
 
 const S = {
   token: null,
@@ -42,6 +43,7 @@ async function api(method, path, body, retried = false) {
   if (!res.ok) {
     const e = new Error((data && data.error) || `요청이 실패했어요 (${res.status})`);
     e.status = res.status;
+    e.data = data;
     throw e;
   }
   return data;
@@ -58,6 +60,7 @@ function applyMe(d) {
   S.user = d.user;
   S.status = d.status;
   renderBell();
+  renderChatDot();
 }
 
 async function loadMe() {
@@ -829,6 +832,7 @@ function showSettings() {
   night.addEventListener('change', async () => { try { await api('PATCH', '/api/me', { nightOk: night.checked }); S.user.nightOk = night.checked; toast(night.checked ? '밤에도 바로 알려드릴게요.' : '밤 알림은 아침 8시에 모아서 보내요.'); } catch (e) { toast(e.message); } });
   const codeBox = h('code', { class: 'code', text: '••••••••' });
   fill($('#view'),
+    chatCard(),
     h('section', { class: 'card section' },
       h('h3', { text: '알림' }),
       h('p', null, '상태: ', h('b', { text: pushLine }), S.user && S.user.devices ? ` · 등록 기기 ${S.user.devices}대` : ''),
@@ -891,6 +895,363 @@ async function deleteAll() {
   } catch (e) { toast(e.message); }
 }
 
+// ---------- 문의·대화방 ----------
+// 설정 화면의 카드에서 들어간다. 몇 초마다 새 글만 받아 오고(화면이 꺼져 있으면 쉼), 글이 없으면 점점 느리게 확인한다
+const CHAT_FAST = 3000;
+const CHAT_SLOW = 15000;
+const C = { msgs: [], lastId: 0, delv: '', more: false, me: null, timer: 0, delay: CHAT_FAST, busy: false, els: null, draft: '', ro: null };
+
+const chatSeen = () => Number(pref('chatSeen', '0')) || 0;
+// 아래 메뉴 '설정'의 빨간 점: 마지막으로 본 뒤 대화방에 새 글이 있으면
+function renderChatDot() {
+  const dot = $('#chat-dot');
+  if (!dot) return;
+  const last = (S.user && S.user.chatLast) || 0;
+  if (pref('chatSeen', null) === null) setPref('chatSeen', String(last)); // 이 기기에서 처음: 지난 글은 새 글로 치지 않는다
+  const fresh = last > chatSeen() && S.view !== 'chat';
+  dot.hidden = !fresh;
+  const tab = dot.closest('a');
+  if (tab) tab.setAttribute('aria-label', fresh ? '설정 (대화방에 새 글)' : '설정');
+}
+function markChatSeen(id) {
+  if (id > chatSeen()) setPref('chatSeen', String(id));
+  renderChatDot();
+}
+
+const opBadge = () => h('span', { class: 'op-badge', text: '운영자' });
+const oneLine = (t) => String(t).replace(/\s+/g, ' ');
+const hm = (t) => { const d = new Date(t); const hh = d.getHours(); return `${hh < 12 ? '오전' : '오후'} ${hh % 12 || 12}:${pad(d.getMinutes())}`; };
+// 받침에 맞는 조사: ‘철수’로 / ‘민준’으로
+function josaRo(w) {
+  const c = w.charCodeAt(w.length - 1);
+  if (c >= 0xac00 && c <= 0xd7a3) { const jong = (c - 0xac00) % 28; return jong === 0 || jong === 8 ? '로' : '으로'; }
+  return '(으)로';
+}
+
+function chatCard() {
+  const preview = h('div', { class: 'chat-peek' }, h('p', { class: 'muted', text: '불러오는 중…' }));
+  const fresh = ((S.user && S.user.chatLast) || 0) > chatSeen();
+  api('GET', '/api/chat?limit=3').then((d) => {
+    if (!preview.isConnected) return;
+    fill(preview, d.messages.length
+      ? d.messages.map((x) => h('div', { class: 'peek' }, h('b', { text: x.nick }), x.admin ? opBadge() : null, h('span', { class: 'peek-text', text: oneLine(x.body) })))
+      : h('p', { class: 'muted', text: '아직 글이 없어요. 첫 글을 남겨 주세요!' }));
+  }).catch(() => fill(preview));
+  return h('section', { class: 'card section chat-card' },
+    h('div', { class: 'chat-card-head' }, h('h3', { text: '💬 문의·대화방' }), fresh ? h('span', { class: 'new-tag', text: 'NEW' }) : null),
+    h('p', { class: 'fine top', text: '궁금한 점, 불편한 점, 바라는 기능을 자유롭게 남겨 주세요. 운영자가 보고 답해요. 다른 사용자와 이야기도 나눌 수 있어요.' }),
+    preview,
+    h('a', { class: 'btn wide', href: '#/chat', text: '대화방 들어가기' }));
+}
+
+async function showChat() {
+  S.view = 'chat';
+  clearTimeout(C.timer);
+  Object.assign(C, { msgs: [], lastId: 0, delv: '', more: false, delay: CHAT_FAST, busy: false });
+  const list = h('div', { class: 'chat-list', role: 'log', 'aria-label': '대화 내용' }, h('p', { class: 'muted pad center', text: '불러오는 중…' }));
+  const older = h('button', { class: 'btn ghost small chat-older', type: 'button', text: '이전 대화 더 보기', hidden: true, onclick: loadOlder });
+  const who = h('div', { class: 'chat-who' });
+  const pill = h('button', { class: 'chat-pill', type: 'button', hidden: true, text: '새 글 보기 ↓', onclick: () => scrollChatEnd(true) });
+  const composer = h('div', { class: 'composer' });
+  C.els = { list, older, who, pill, composer, ta: null };
+  fill($('#view'),
+    h('div', { class: 'chat-head' },
+      h('a', { class: 'chat-back', href: '#/settings', 'aria-label': '설정으로 돌아가기', text: '‹' }),
+      h('div', { class: 'chat-title' }, h('h2', { text: '문의·대화방' }), who)),
+    h('p', { class: 'chat-notice', text: '누구나 볼 수 있는 대화방이에요. 문의와 개선 의견은 운영자가 보고 답해요. 전화번호·주소 같은 개인정보는 올리지 마세요.' }),
+    older, list, pill, composer);
+  if (C.ro) C.ro.disconnect();
+  if (window.ResizeObserver) {
+    // 글쓰는 칸 높이만큼 아래 여백을 둔다 (마지막 글이 가려지지 않게)
+    C.ro = new ResizeObserver(() => {
+      const atEnd = nearEnd();
+      document.documentElement.style.setProperty('--composer-h', `${composer.offsetHeight}px`);
+      if (atEnd) window.scrollTo(0, document.documentElement.scrollHeight);
+    });
+    C.ro.observe(composer);
+  }
+  renderComposer();
+  fitComposer();
+  renderChatDot();
+  try {
+    const d = await api('GET', '/api/chat');
+    if (S.view !== 'chat') return;
+    applyChat(d, { initial: true });
+  } catch (e) {
+    fill(list, h('p', { class: 'err-box pad', text: e.message }));
+  }
+  scheduleChat();
+}
+
+function leaveChat() {
+  clearTimeout(C.timer);
+  if (C.ro) { C.ro.disconnect(); C.ro = null; }
+  C.els = null;
+}
+
+function nearEnd() {
+  const el = document.documentElement;
+  return window.innerHeight + window.scrollY >= el.scrollHeight - 160;
+}
+function scrollChatEnd(smooth) {
+  window.scrollTo({ top: document.documentElement.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+  if (C.els) C.els.pill.hidden = true;
+}
+// 휴대폰 자판이 올라오면 글쓰는 칸을 자판 바로 위로 (자판이 화면을 가리기만 하는 브라우저용)
+function fitComposer() {
+  const vv = window.visualViewport;
+  if (!vv || !C.els) return;
+  const gap = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+  C.els.composer.style.bottom = gap > 1 ? `${gap}px` : '';
+}
+
+function scheduleChat(ms = C.delay) {
+  clearTimeout(C.timer);
+  if (S.view !== 'chat') return;
+  C.timer = setTimeout(chatTick, ms);
+}
+
+async function chatTick() {
+  if (S.view !== 'chat' || document.hidden || C.busy) return; // 화면이 다시 보이면 visibilitychange 에서 이어 간다
+  C.busy = true;
+  let next = C.delay;
+  try {
+    const d = await api('GET', `/api/chat?after=${C.lastId}&delv=${encodeURIComponent(C.delv)}`);
+    if (S.view !== 'chat') return;
+    applyChat(d);
+    C.delay = d.messages.some((x) => !x.mine) ? CHAT_FAST : Math.min(CHAT_SLOW, Math.round(C.delay * 1.5));
+    next = d.more ? 200 : C.delay;
+  } catch {
+    next = C.delay = Math.min(30000, C.delay * 2);
+  } finally {
+    C.busy = false;
+  }
+  scheduleChat(next);
+}
+
+function applyChat(d, { initial = false, older = false } = {}) {
+  if (!C.els) return;
+  const meChanged = JSON.stringify(C.me) !== JSON.stringify(d.me);
+  C.me = d.me;
+  if (d.delv !== undefined) C.delv = String(d.delv);
+  let changed = initial;
+  if (d.deleted && d.deleted.length) {
+    const gone = new Set(d.deleted);
+    const n = C.msgs.length;
+    C.msgs = C.msgs.filter((x) => !gone.has(x.id));
+    changed = changed || C.msgs.length !== n;
+  }
+  const known = new Set(C.msgs.map((x) => x.id));
+  const fresh = d.messages.filter((x) => !known.has(x.id));
+  if (fresh.length) { C.msgs.push(...fresh); C.msgs.sort((a, b) => a.id - b.id); changed = true; }
+  if (initial || older) C.more = d.more; // 더 오래된 글이 있는지
+  if (!older) for (const x of d.messages) if (x.id > C.lastId) C.lastId = x.id;
+  if (initial) {
+    renderChatList();
+    scrollChatEnd(false);
+  } else if (older) {
+    const h0 = document.documentElement.scrollHeight;
+    const y0 = window.scrollY;
+    renderChatList();
+    window.scrollTo(0, y0 + document.documentElement.scrollHeight - h0); // 읽던 자리를 그대로
+  } else if (changed) {
+    const atEnd = nearEnd();
+    renderChatList();
+    if (atEnd) scrollChatEnd(true);
+    else if (fresh.some((x) => !x.mine)) C.els.pill.hidden = false;
+  }
+  if (meChanged || initial) renderComposer();
+  C.els.older.hidden = !C.more;
+  markChatSeen(C.lastId);
+}
+
+// @대화명 은 굵게 (글자는 모두 텍스트로만 넣는다)
+function richText(body) {
+  const out = [];
+  let i = 0;
+  for (const m of body.matchAll(MENTION_RE)) {
+    if (m.index > i) out.push(body.slice(i, m.index));
+    out.push(h('span', { class: 'mention', text: m[0] }));
+    i = m.index + m[0].length;
+  }
+  if (i < body.length) out.push(body.slice(i));
+  return out;
+}
+
+function msgEl(x, cont) {
+  const canAct = x.mine || (C.me && C.me.admin);
+  return h('div', { class: `msg${x.mine ? ' mine' : ''}${x.admin ? ' admin' : ''}${cont ? ' cont' : ''}`, 'data-id': String(x.id) },
+    !x.mine && !cont ? h('button', { class: 'msg-who', type: 'button', title: '눌러서 이 사람 부르기', onclick: () => mention(x.nick) }, x.nick, x.admin ? opBadge() : null) : null,
+    h('div', { class: 'msg-row' },
+      h('div', { class: 'bubble' }, ...richText(x.body)),
+      h('div', { class: 'msg-side' },
+        canAct ? h('button', { class: 'msg-more', type: 'button', 'aria-label': '글 메뉴 (지우기)', text: '⋯', onclick: () => openMsgMenu(x) }) : null,
+        h('time', { class: 'msg-time', datetime: new Date(x.at).toISOString(), text: hm(x.at) }))));
+}
+
+function renderChatList() {
+  if (!C.els) return;
+  if (!C.msgs.length) {
+    fill(C.els.list, h('div', { class: 'chat-empty' }, h('div', { class: 'empty-icon', text: '💬' }),
+      h('p', { text: '아직 글이 없어요. 궁금한 점이나 바라는 기능을 먼저 남겨 주세요!' })));
+    return;
+  }
+  const out = [];
+  let prev = null;
+  for (const x of C.msgs) {
+    const day = new Date(x.at).toDateString();
+    const sameDay = prev && new Date(prev.at).toDateString() === day;
+    if (!sameDay) out.push(h('div', { class: 'day-sep', role: 'separator', text: fmtDate(x.at, { time: false }) }));
+    // 같은 사람이 3분 안에 이어 쓴 글은 이름을 한 번만
+    const cont = sameDay && prev.nick === x.nick && prev.mine === x.mine && x.at - prev.at < 3 * 60 * 1000;
+    out.push(msgEl(x, cont));
+    prev = x;
+  }
+  fill(C.els.list, ...out);
+}
+
+function autoGrow(ta) {
+  ta.style.height = 'auto';
+  ta.style.height = `${Math.min(ta.scrollHeight + 2, 132)}px`;
+}
+
+function renderComposer() {
+  if (!C.els) return;
+  const { composer, who } = C.els;
+  const me = C.me;
+  fill(who, me
+    ? [h('span', { text: '내 대화명' }), h('b', { text: me.nick }), me.admin ? opBadge() : null, me.muted ? null : h('button', { class: 'linkish', type: 'button', text: '바꾸기', onclick: openNickSheet })]
+    : h('span', { text: '대화명을 정하면 글을 쓸 수 있어요' }));
+  C.els.ta = null;
+  if (me && me.muted) {
+    fill(composer, h('div', { class: 'wrap composer-in' }, h('p', { class: 'composer-note', text: '운영자가 이 대화방에서 글쓰기를 막았어요.' })));
+    return;
+  }
+  if (!me) {
+    fill(composer, h('div', { class: 'wrap composer-in' }, h('button', { class: 'btn composer-start', type: 'button', text: '✏️ 대화명 정하고 글쓰기', onclick: openNickSheet })));
+    return;
+  }
+  const ta = h('textarea', { class: 'composer-text', rows: '1', maxlength: String(MSG_MAX), placeholder: '문의나 의견을 남겨 주세요', 'aria-label': '보낼 글' });
+  ta.value = C.draft;
+  const send = h('button', { class: 'btn composer-send', type: 'submit', text: '보내기' });
+  ta.addEventListener('input', () => { C.draft = ta.value; autoGrow(ta); });
+  fill(composer, h('form', { class: 'wrap composer-in', onsubmit: (e) => { e.preventDefault(); sendChat(ta, send); } }, ta, send));
+  C.els.ta = ta;
+  autoGrow(ta);
+}
+
+async function sendChat(ta, btn) {
+  const text = cleanMessage(ta.value);
+  if (!text) { ta.focus(); return; }
+  if (text.length > MSG_MAX) { toast(`한 번에 ${MSG_MAX}자까지 보낼 수 있어요.`); return; }
+  btn.disabled = true;
+  try {
+    const r = await api('POST', '/api/chat', { text });
+    ta.value = '';
+    C.draft = '';
+    autoGrow(ta);
+    if (!C.msgs.some((x) => x.id === r.message.id)) C.msgs.push(r.message);
+    C.msgs.sort((a, b) => a.id - b.id);
+    renderChatList();
+    scrollChatEnd(true);
+    markChatSeen(r.message.id);
+    C.delay = CHAT_FAST;
+    scheduleChat(400); // 그사이 다른 사람이 쓴 글도 바로 받아 온다
+    ta.focus();
+  } catch (e) {
+    if (e.data && e.data.needNick) { C.me = null; renderComposer(); openNickSheet(); return; }
+    if (e.data && e.data.muted) { C.me = { ...(C.me || {}), muted: true }; renderComposer(); }
+    toast(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// 이름을 누르면 글쓰는 칸에 @대화명 을 넣는다 (운영자가 이렇게 답하면 그 사람에게 알림이 간다)
+function mention(nick) {
+  const ta = C.els && C.els.ta;
+  if (!ta) return;
+  const tag = `@${nick} `;
+  if (!ta.value.includes(tag)) ta.value = `${tag}${ta.value}`;
+  C.draft = ta.value;
+  autoGrow(ta);
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+
+async function loadOlder() {
+  const first = C.msgs[0];
+  if (!first || !C.els) return;
+  C.els.older.disabled = true;
+  try {
+    const d = await api('GET', `/api/chat?before=${first.id}`);
+    if (S.view === 'chat') applyChat(d, { older: true });
+  } catch (e) { toast(e.message); } finally { if (C.els) C.els.older.disabled = false; }
+}
+
+function openNickSheet() {
+  openSheet((sheet, close) => {
+    const cur = C.me ? C.me.nick : '';
+    const hint = `한글·영문·숫자 ${NICK_MIN}~${NICK_MAX}자 (띄어쓰기·기호 없이). 다른 사람과 같은 대화명은 쓸 수 없어요.`;
+    const input = h('input', { class: 'input', type: 'text', maxlength: String(NICK_MAX), autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: '예: 알뜰쇼퍼', 'aria-label': '대화명', 'aria-describedby': 'nick-msg' });
+    input.value = cur;
+    const msg = h('p', { class: 'fine', id: 'nick-msg', 'aria-live': 'polite', text: hint });
+    const ok = h('button', { class: 'btn wide', type: 'submit', text: cur ? '바꾸기' : '정하고 대화 시작하기' });
+    const show = (text, bad) => { msg.textContent = text; msg.classList.toggle('err-text', bad); };
+    input.addEventListener('input', () => { const p = input.value.trim() ? nickProblem(input.value) : null; show(p || hint, Boolean(p)); });
+    const form = h('form', { class: 'nick-form', onsubmit: async (e) => {
+      e.preventDefault();
+      const p = nickProblem(input.value);
+      if (p) { show(p, true); input.focus(); return; }
+      ok.disabled = true;
+      try {
+        const r = await api('POST', '/api/chat/profile', { nick: input.value });
+        C.me = r.me;
+        await close();
+        if (S.view === 'chat' && C.els) { renderComposer(); if (C.els.ta) C.els.ta.focus(); }
+        toast(`대화명을 ‘${r.me.nick}’${josaRo(r.me.nick)} 정했어요.`);
+      } catch (err) {
+        show(err.message, true);
+        ok.disabled = false;
+        input.focus();
+      }
+    } }, input, msg, ok);
+    add(sheet, sheetHead(cur ? '대화명 바꾸기' : '대화명 정하기', close),
+      h('p', { text: cur ? '바꾼 대화명은 예전에 쓴 글에도 보여요. 하루에 3번까지 바꿀 수 있어요.' : '대화방에서 다른 사람에게 보일 이름이에요. 처음 한 번만 정하면 돼요.' }),
+      form);
+    setTimeout(() => input.focus(), 60);
+  });
+}
+
+function removeMsgs(keep) {
+  C.msgs = C.msgs.filter(keep);
+  renderChatList();
+}
+
+function openMsgMenu(x) {
+  const admin = Boolean(C.me && C.me.admin);
+  openSheet((sheet, close) => {
+    add(sheet, sheetHead(x.mine ? '내 글' : `${x.nick}님의 글`, close),
+      h('p', { class: 'msg-quote', text: x.body.length > 160 ? `${x.body.slice(0, 160)}…` : x.body }),
+      h('button', { class: 'btn ghost wide', type: 'button', text: '글 지우기', onclick: async () => {
+        if (!confirm('이 글을 지울까요?')) return;
+        try { await api('DELETE', `/api/chat/${x.id}`); } catch (e) { if (e.status !== 404) { toast(e.message); return; } }
+        await close();
+        removeMsgs((y) => y.id !== x.id);
+        toast('글을 지웠어요.');
+      } }),
+      admin && !x.mine ? h('button', { class: 'btn danger wide', type: 'button', text: '이 사람 차단하기 (쓴 글 모두 지움)', onclick: async () => {
+        if (!confirm(`${x.nick}님이 더는 글을 쓰지 못하게 막고, 지금까지 쓴 글을 모두 지울까요?`)) return;
+        try {
+          const r = await api('POST', `/api/chat/${x.id}/block`, {});
+          await close();
+          removeMsgs((y) => y.nick !== x.nick);
+          toast(`${x.nick}님을 차단했어요 (글 ${r.removed}개 지움).`);
+        } catch (e) { toast(e.message); }
+      } }) : null);
+  });
+}
+
 // ---------- 라우팅 ----------
 function rerender() {
   if (S.view === 'home') showHome();
@@ -898,21 +1259,26 @@ function rerender() {
     const fresh = S.watches.find((x) => x.id === S.detail.id);
     if (fresh && S.detail.w && fresh.changedAt !== S.detail.w.changedAt) showDetail(S.detail.id);
   } else if (S.view === 'settings') showSettings();
+  // 대화방은 스스로 새 글을 받아 온다
 }
 
 function route() {
   const hash = location.hash || '#/';
   const m = hash.match(/^#\/w\/(\d+)/);
+  const chat = hash.startsWith('#/chat');
+  if (!chat) leaveChat();
+  document.body.classList.toggle('chat-mode', chat);
   if (m) showDetail(Number(m[1]));
   else {
     leaveDetail();
     if (hash.startsWith('#/deals')) showDeals();
     else if (hash.startsWith('#/settings')) showSettings();
     else if (hash.startsWith('#/alerts')) showAlerts();
+    else if (chat) showChat();
     else showHome();
   }
   const alerts = hash.startsWith('#/alerts');
-  const tab = m ? 'home' : hash.startsWith('#/deals') ? 'deals' : hash.startsWith('#/settings') ? 'settings' : alerts ? 'alerts' : 'home';
+  const tab = m ? 'home' : hash.startsWith('#/deals') ? 'deals' : hash.startsWith('#/settings') || chat ? 'settings' : alerts ? 'alerts' : 'home';
   for (const a of document.querySelectorAll('.tabbar a')) a.setAttribute('aria-current', a.dataset.tab === tab ? 'page' : 'false');
   $('#bell').setAttribute('aria-current', alerts ? 'page' : 'false');
   $('#fab').hidden = Boolean(m) || tab !== 'home';
@@ -921,7 +1287,16 @@ function route() {
 // ---------- 시작 ----------
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); S.installEvent = e; if (S.view === 'home') showHome(); });
 window.addEventListener('hashchange', route);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  poll();
+  if (S.view === 'chat') { C.delay = CHAT_FAST; scheduleChat(0); }
+});
+window.addEventListener('scroll', () => { if (S.view === 'chat' && C.els && !C.els.pill.hidden && nearEnd()) C.els.pill.hidden = true; }, { passive: true });
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', fitComposer);
+  window.visualViewport.addEventListener('scroll', fitComposer);
+}
 $('#fab').addEventListener('click', () => openAdd());
 $('#searchbar').addEventListener('click', () => openAdd());
 

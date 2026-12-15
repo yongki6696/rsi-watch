@@ -1,7 +1,7 @@
 // D1(SQLite) 스키마. 배포 후 첫 요청 때 스스로 테이블을 만든다 (따로 명령어를 칠 필요 없음).
 // 버전이 오르면 새 테이블은 CREATE TABLE IF NOT EXISTS 로, 새 열은 COLUMNS 의 ALTER TABLE 로 더한다 (기존 데이터는 그대로).
 
-const SCHEMA_VERSION = '2';
+const SCHEMA_VERSION = '3';
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -137,6 +137,25 @@ const DDL = [
     created_at INTEGER NOT NULL
   )`,
   'CREATE INDEX IF NOT EXISTS alerts_user ON alerts (user_id, created_at)',
+  // (v3) 문의·대화방 대화명 — 사람마다 하나, nick_key(소문자로 바꾼 대화명)가 겹치지 않게. role: user | admin(운영자)
+  `CREATE TABLE IF NOT EXISTS chat_profiles (
+    user_id TEXT PRIMARY KEY,
+    nick TEXT NOT NULL,
+    nick_key TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL DEFAULT 'user',
+    muted INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  // (v3) 대화방 글 (1년 보관)
+  `CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  'CREATE INDEX IF NOT EXISTS chat_messages_user ON chat_messages (user_id)',
+  'CREATE INDEX IF NOT EXISTS chat_messages_t ON chat_messages (created_at)',
 ];
 
 // (v2) 이미 있는 테이블에 더하는 열

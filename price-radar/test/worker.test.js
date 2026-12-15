@@ -4,12 +4,16 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import worker from '../src/index.js';
-import { runChecks } from '../src/checker.js';
+import { runChecks, flushPending } from '../src/checker.js';
+import { notifyAdmins, notifyMentioned } from '../src/chat.js';
 import { createD1, startFakePartners, makeSubscriptionKeys, decryptPush, makeVapidKeys, LINK_PAGE } from './helpers.js';
 import { sha256Hex } from '../src/util.js';
 
 const HOUR = 3600 * 1000;
-const ctx = { waitUntil: () => {} };
+// 응답 뒤에 이어지는 일(ctx.waitUntil)을 모아 두었다가 settle() 로 끝날 때까지 기다린다
+const waiting = [];
+const ctx = { waitUntil: (p) => { waiting.push(p); } };
+const settle = () => Promise.all(waiting.splice(0));
 let fake; let pushSrv; const pushes = []; let pushBase; let vapid; let subKeys;
 
 function nextKstHour(after, hour) {
@@ -616,7 +620,7 @@ test('평소 가격은 정기 확인과 다른 실행에서 계산해 두고, �
   assert.equal(cfg.data.feeds[0].key, 'drops');
 });
 
-test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 표만 더한다', async () => {
+test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 표만 더한다 (v3 대화방 표 포함)', async () => {
   const v1 = `CREATE TABLE users (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER, night_ok INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE watches (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, target_price INTEGER,
       notify_drop INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, last_notified_at INTEGER, UNIQUE (user_id, kind, ref));
@@ -635,7 +639,10 @@ test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 
   assert.equal(me.data.user.unread, 0);
   const cols = env.DB._sqlite.prepare("SELECT name FROM pragma_table_info('watches')").all().map((r) => r.name);
   assert.ok(cols.includes('alert_rule'));
-  assert.equal(env.DB._sqlite.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '2');
+  assert.equal(env.DB._sqlite.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '3');
+  const tables = env.DB._sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
+  for (const t of ['alerts', 'price_stats', 'chat_profiles', 'chat_messages']) assert.ok(tables.includes(t), t);
+  assert.equal(me.data.user.chatLast, 0);
 
   // 다른 요청이 열을 먼저 더한 뒤라도(중복 오류) 그대로 이어 간다
   const env2 = makeEnv();
@@ -645,4 +652,231 @@ test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 
   assert.equal(r.status, 200, JSON.stringify(r.data));
   const cols2 = env2.DB._sqlite.prepare("SELECT name FROM pragma_table_info('users')").all().map((x) => x.name);
   assert.ok(cols2.includes('alerts_seen_at'));
+});
+
+// ---------- 문의·대화방 ----------
+const ADMIN_HDR = { 'X-Admin-Token': 'admin-token-for-tests-1234' };
+const say = (env, token, text) => call(env, 'POST', '/api/chat', { token, body: { text } });
+const nick = (env, token, n) => call(env, 'POST', '/api/chat/profile', { token, body: { nick: n } });
+const pushesTo = (name) => pushes.filter((p) => p.path === `/push/${name}`);
+
+test('대화방: 대화명은 겹치지 않고, 새 글만 받아 가고, 내 글만 지운다', async () => {
+  const env = makeEnv();
+  const a = await newUser(env);
+  const b = await newUser(env);
+
+  let r = await call(env, 'GET', '/api/chat', { token: a });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.me, null);
+  assert.deepEqual(r.data.messages, []);
+  r = await call(env, 'GET', '/api/chat');
+  assert.equal(r.status, 401, '기기 정보 없이는 못 읽는다');
+
+  // 대화명 없이 글쓰기 → 먼저 정하라고
+  r = await say(env, a, '안녕하세요');
+  assert.equal(r.status, 400);
+  assert.equal(r.data.needNick, true);
+
+  // 규칙에 안 맞는 대화명: 길이, 띄어쓰기·기호, 운영자·쿠팡 사칭, 욕설
+  for (const bad of ['가', '띄어 쓰기', '특수!', '운영자', '쿠팡맨', 'Admin1', '가격추적팀', '열한글자를넘는대화명들', '개새끼']) {
+    r = await nick(env, a, bad);
+    assert.equal(r.status, 400, bad);
+  }
+  r = await nick(env, a, 'Saver');
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.me, { nick: 'Saver', admin: false, muted: false });
+
+  // 겹치는 대화명 (영문 대소문자만 다른 것도 같은 이름)
+  r = await nick(env, b, 'saver');
+  assert.equal(r.status, 409);
+  assert.match(r.data.error, /이미 다른 사람이 쓰고 있는/);
+  r = await nick(env, b, '알뜰쇼퍼');
+  assert.equal(r.status, 200);
+
+  // 글쓰기: 앞뒤 공백·빈 줄 정리, 빈 글과 너무 긴 글은 거절
+  r = await say(env, a, '  알림이 늦게 와요\r\n\n\n\n언제 오나요?‮  ');
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.equal(r.data.message.body, '알림이 늦게 와요\n\n언제 오나요?');
+  assert.equal(r.data.message.mine, true);
+  const id1 = r.data.message.id;
+  assert.equal((await say(env, a, '   \n ')).status, 400);
+  assert.equal((await say(env, a, 'x'.repeat(501))).status, 400);
+
+  // 다른 사람이 읽기
+  r = await call(env, 'GET', '/api/chat', { token: b });
+  assert.equal(r.data.me.nick, '알뜰쇼퍼');
+  assert.equal(r.data.more, false);
+  assert.deepEqual({ ...r.data.messages[0], at: 0 }, { id: id1, nick: 'Saver', admin: false, body: '알림이 늦게 와요\n\n언제 오나요?', at: 0, mine: false });
+  const delv = r.data.delv;
+
+  // 새 글만 받아 간다
+  const b1 = await say(env, b, '저도요 @Saver');
+  assert.equal(b1.status, 201);
+  r = await call(env, 'GET', `/api/chat?after=${id1}&delv=${delv}`, { token: a });
+  assert.deepEqual(r.data.messages.map((x) => [x.nick, x.body, x.mine]), [['알뜰쇼퍼', '저도요 @Saver', false]]);
+  assert.deepEqual(r.data.deleted, []);
+  const me = await call(env, 'GET', '/api/me', { token: a });
+  assert.equal(me.data.user.chatLast, b1.data.message.id, '새 글 표시용 마지막 번호');
+
+  // 대화명을 바꾸면 예전 글에도 새 이름, 원래 이름은 다른 사람이 쓸 수 있다. 하루 3번까지
+  assert.equal((await nick(env, a, '절약왕')).status, 200);
+  r = await call(env, 'GET', '/api/chat', { token: b });
+  assert.equal(r.data.messages[0].nick, '절약왕');
+  assert.equal((await nick(env, a, '절약왕')).status, 200, '같은 이름은 바꾼 횟수에 안 들어감');
+  assert.equal((await nick(env, a, '절약왕2')).status, 200);
+  assert.equal((await nick(env, a, '절약왕3')).status, 200);
+  r = await nick(env, a, '절약왕4');
+  assert.equal(r.status, 429);
+  assert.match(r.data.error, /하루에 3번/);
+  assert.equal((await nick(env, b, 'SAVER')).status, 200, '놓아준 이름은 다른 사람이 쓸 수 있다');
+
+  // 지우기: 남의 글은 안 되고 내 글은 된다. 보고 있던 사람은 지운 번호를 받는다
+  r = await call(env, 'DELETE', `/api/chat/${b1.data.message.id}`, { token: a });
+  assert.equal(r.status, 403);
+  r = await call(env, 'DELETE', `/api/chat/${b1.data.message.id}`, { token: b });
+  assert.equal(r.status, 200);
+  r = await call(env, 'GET', `/api/chat?after=${b1.data.message.id}&delv=${delv}`, { token: a });
+  assert.deepEqual(r.data.deleted, [b1.data.message.id]);
+  assert.notEqual(r.data.delv, delv);
+  r = await call(env, 'GET', `/api/chat?after=${b1.data.message.id}&delv=${r.data.delv}`, { token: a });
+  assert.deepEqual(r.data.deleted, [], '이미 받은 지운 목록은 다시 안 보낸다');
+  assert.equal((await call(env, 'DELETE', `/api/chat/${b1.data.message.id}`, { token: b })).status, 404);
+
+  // 1분에 10개까지 (A 는 이미 1개 씀)
+  let ok = 0; let last = null;
+  for (let i = 0; i < 12; i++) { last = await say(env, a, `글 ${i}`); if (last.status === 201) ok++; else break; }
+  assert.equal(ok, 9);
+  assert.equal(last.status, 429);
+
+  // 이전 글 더 보기
+  r = await call(env, 'GET', '/api/chat?limit=3', { token: b });
+  assert.deepEqual(r.data.messages.map((x) => x.body), ['글 6', '글 7', '글 8']);
+  assert.equal(r.data.more, true);
+  r = await call(env, 'GET', `/api/chat?limit=3&before=${r.data.messages[0].id}`, { token: b });
+  assert.deepEqual(r.data.messages.map((x) => x.body), ['글 3', '글 4', '글 5']);
+  r = await call(env, 'GET', `/api/chat?limit=4&after=${id1}`, { token: b });
+  assert.deepEqual(r.data.messages.map((x) => x.body), ['글 0', '글 1', '글 2', '글 3']);
+  assert.equal(r.data.more, true, '새 글이 더 있으면 이어서 받도록');
+});
+
+test('대화방 운영자: 새 글 알림, @대화명 답글 알림, 지우기·차단, 탈퇴하면 글과 대화명 삭제', async () => {
+  const env = makeEnv();
+  const op = await newUser(env);
+  const u = await newUser(env);
+  const v = await newUser(env);
+  for (const [t, n] of [[op, '용기'], [u, '철수'], [v, '영희']]) assert.equal((await nick(env, t, n)).status, 200);
+
+  // 관리자 토큰으로 운영자 지정
+  let r = await call(env, 'POST', '/api/admin/chat', { body: { nick: '용기', role: 'admin' } });
+  assert.equal(r.status, 403);
+  r = await call(env, 'POST', '/api/admin/chat', { body: { nick: '용기', role: 'admin' }, headers: ADMIN_HDR });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.profile, { nick: '용기', admin: true, muted: false });
+  assert.equal((await call(env, 'POST', '/api/admin/chat', { body: { nick: '없는이름' }, headers: ADMIN_HDR })).status, 404);
+
+  // 운영자·철수 기기에 알림 켜기 (시간대와 상관없이 바로 받게 밤에도 받기)
+  for (const [t, name] of [[op, 'chat-op'], [u, 'chat-u']]) {
+    await call(env, 'POST', '/api/push/subscribe', { token: t, body: { endpoint: `${pushBase}/push/${name}`, keys: { p256dh: subKeys.p256dh, auth: subKeys.auth } } });
+    await call(env, 'PATCH', '/api/me', { token: t, body: { nightOk: true } });
+  }
+
+  // 사용자가 글을 쓰면 운영자에게 알림 (10분에 한 번까지)
+  const q1 = await say(env, u, '앱이 멈춰요');
+  assert.equal(q1.status, 201);
+  await settle();
+  assert.deepEqual(pushesTo('chat-op').map((p) => [p.payload.title, p.payload.body, p.payload.url]), [['💬 대화방에 새 글이 왔어요', '철수: 앱이 멈춰요', '/#/chat']]);
+  const q2 = await say(env, v, '저도 그래요');
+  await settle();
+  assert.equal(pushesTo('chat-op').length, 1, '10분 안의 새 글은 다시 알리지 않는다');
+  assert.equal(pushesTo('chat-u').length, 0, '운영자가 아닌 사람에게는 새 글 알림이 안 간다');
+
+  // 운영자가 @철수님 으로 답하면 철수에게만 알림, 운영자 글에는 운영자 표시
+  const a1 = await say(env, op, '@철수님 확인해 볼게요');
+  assert.equal(a1.status, 201);
+  assert.equal(a1.data.message.admin, true);
+  await settle();
+  assert.deepEqual(pushesTo('chat-u').map((p) => [p.payload.title, p.payload.body, p.payload.url]), [['💬 운영자가 답했어요', '@철수님 확인해 볼게요', '/#/chat']]);
+  assert.equal(pushesTo('chat-op').length, 1, '운영자 자신의 글은 알리지 않는다');
+  r = await call(env, 'GET', '/api/chat', { token: v });
+  assert.deepEqual(r.data.messages.map((x) => [x.nick, x.admin]), [['철수', false], ['영희', false], ['용기', true]]);
+
+  // 운영자는 남의 글을 지울 수 있다
+  assert.equal((await call(env, 'DELETE', `/api/chat/${q2.data.message.id}`, { token: op })).status, 200);
+
+  // 차단: 운영자만, 자기 자신은 안 됨. 차단하면 그 사람 글이 모두 지워지고 더 못 쓴다
+  const q3 = await say(env, u, '두 번째 글');
+  assert.equal((await call(env, 'POST', `/api/chat/${q3.data.message.id}/block`, { token: v })).status, 403);
+  assert.equal((await call(env, 'POST', `/api/chat/${a1.data.message.id}/block`, { token: op })).status, 400);
+  r = await call(env, 'POST', `/api/chat/${q3.data.message.id}/block`, { token: op });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.removed, 2);
+  r = await say(env, u, '왜 막혔죠');
+  assert.equal(r.status, 403);
+  assert.equal(r.data.muted, true);
+  r = await call(env, 'GET', '/api/chat', { token: u });
+  assert.equal(r.data.me.muted, true);
+  assert.deepEqual(r.data.messages.map((x) => x.nick), ['용기']);
+  assert.equal((await nick(env, u, '철수2')).status, 403, '차단되면 대화명도 못 바꾼다');
+  r = await call(env, 'GET', '/api/chat?after=0&delv=0', { token: v });
+  assert.deepEqual(r.data.deleted.sort((x, y) => x - y), [q1.data.message.id, q2.data.message.id, q3.data.message.id].sort((x, y) => x - y));
+
+  // 관리자 토큰으로 차단 풀기
+  assert.equal((await call(env, 'POST', '/api/admin/chat', { body: { nick: '철수', muted: false }, headers: ADMIN_HDR })).status, 200);
+  assert.equal((await say(env, u, '다시 쓸 수 있네요')).status, 201);
+
+  // 탈퇴(내 데이터 모두 삭제)하면 그 사람 글과 대화명이 지워지고, 대화명은 다른 사람이 쓸 수 있다
+  const v1 = await say(env, v, '곧 지울게요');
+  const delvBefore = (await call(env, 'GET', '/api/chat', { token: op })).data.delv;
+  assert.equal((await call(env, 'DELETE', '/api/me', { token: v })).status, 200);
+  assert.equal(env.DB._sqlite.prepare("SELECT COUNT(*) AS n FROM chat_profiles WHERE nick = '영희'").get().n, 0);
+  r = await call(env, 'GET', `/api/chat?after=0&delv=${delvBefore}`, { token: op });
+  assert.ok(r.data.deleted.includes(v1.data.message.id));
+  assert.ok(!r.data.messages.some((x) => x.nick === '영희'));
+  const w = await newUser(env);
+  assert.equal((await nick(env, w, '영희')).status, 200);
+});
+
+test('대화방 알림: 밤에는 아침에 한 번에, 대화방 소식만 모이면 대화방으로', async () => {
+  const env = makeEnv();
+  const op = await newUser(env);
+  const u = await newUser(env);
+  await nick(env, op, '운영하는사람');
+  await nick(env, u, '민수');
+  await call(env, 'POST', '/api/admin/chat', { body: { nick: '운영하는사람', role: 'admin' }, headers: ADMIN_HDR });
+  const opId = (await call(env, 'GET', '/api/me', { token: op })).data.user.id;
+  const uId = (await call(env, 'GET', '/api/me', { token: u })).data.user.id;
+  await call(env, 'POST', '/api/push/subscribe', { token: op, body: { endpoint: `${pushBase}/push/night-op`, keys: { p256dh: subKeys.p256dh, auth: subKeys.auth } } });
+  await call(env, 'POST', '/api/push/subscribe', { token: u, body: { endpoint: `${pushBase}/push/night-u`, keys: { p256dh: subKeys.p256dh, auth: subKeys.auth } } });
+
+  const night = nextKstHour(Date.now(), 23);
+  assert.equal(await notifyAdmins(env, '민수', '첫 글', night), 0);
+  assert.equal(await notifyAdmins(env, '민수', '둘째 글', night + HOUR), 0);
+  const pend = (id) => env.DB._sqlite.prepare('SELECT payload FROM pending_alerts WHERE user_id = ? ORDER BY id').all(id).map((r) => JSON.parse(r.payload));
+  assert.deepEqual(pend(opId).map((p) => p.body), ['민수: 첫 글'], '밤사이 새 글은 한 번만 모아 둔다');
+  assert.equal(await notifyMentioned(env, opId, '@민수 답이에요', night), 0);
+  assert.deepEqual(pend(uId).map((p) => p.tag), ['chat-reply']);
+  assert.equal(pushesTo('night-op').length + pushesTo('night-u').length, 0);
+
+  // 가격 알림도 하나 쌓인 사람은 '밤사이 알림'으로, 대화방 소식만 둘이면 대화방으로 묶는다
+  env.DB._sqlite.prepare('INSERT INTO pending_alerts (user_id, payload, created_at) VALUES (?, ?, ?)').run(uId, JSON.stringify({ title: '▼ 500원 내렸어요', body: 'x', url: '/#/', tag: 'w1' }), night);
+  env.DB._sqlite.prepare('INSERT INTO pending_alerts (user_id, payload, created_at) VALUES (?, ?, ?)').run(opId, JSON.stringify({ title: '💬 운영자가 답했어요', body: 'y', url: '/#/chat', tag: 'chat-reply' }), night);
+  const sent = await flushPending(env, nextKstHour(night, 9));
+  assert.equal(sent, 2);
+  assert.deepEqual(pushesTo('night-op').map((p) => [p.payload.title, p.payload.url]), [['💬 대화방 새 소식 2건', '/#/chat']]);
+  assert.deepEqual(pushesTo('night-u').map((p) => [p.payload.title, p.payload.url]), [['🌙 밤사이 알림 2건', '/#/']]);
+  assert.equal(env.DB._sqlite.prepare('SELECT COUNT(*) AS n FROM pending_alerts').get().n, 0);
+});
+
+test('대화방 글은 1년이 지나면 정리된다', async () => {
+  const env = makeEnv();
+  const a = await newUser(env);
+  await nick(env, a, '오래된사람');
+  const t0 = Date.now();
+  await say(env, a, '최근 글');
+  const aId = (await call(env, 'GET', '/api/me', { token: a })).data.user.id;
+  env.DB._sqlite.prepare('INSERT INTO chat_messages (user_id, body, created_at) VALUES (?, ?, ?)').run(aId, '1년 넘은 글', t0 - 366 * 24 * HOUR);
+  await runChecks(env, { now: t0 }); // 한 시간에 한 번 하는 정리 실행
+  await runChecks(env, { now: t0 + 5 * 60 * 1000 }); // 그다음 실행에서 통계·오래된 글 정리
+  const left = env.DB._sqlite.prepare('SELECT body FROM chat_messages').all().map((r) => r.body);
+  assert.deepEqual(left, ['최근 글']);
 });
