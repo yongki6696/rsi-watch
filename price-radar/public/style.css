@@ -56,7 +56,11 @@ a { color: inherit; }
 
 /* ---------- 상단: 이름 + 검색창 ---------- */
 .topbar { position: sticky; top: 0; z-index: 20; background: #fff; padding-top: env(safe-area-inset-top); border-bottom: 1px solid var(--line); }
-.topbar-in { display: flex; align-items: center; height: 50px; }
+.topbar-in { display: flex; align-items: center; justify-content: space-between; height: 50px; }
+.bell { position: relative; width: 42px; height: 42px; margin-right: -8px; display: flex; align-items: center; justify-content: center; color: var(--text); border-radius: 10px; }
+.bell svg { width: 26px; height: 26px; }
+.bell[aria-current="page"] { color: var(--blue); }
+.bell-dot { position: absolute; top: 4px; right: 3px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; border: 2px solid #fff; background: var(--up); color: #fff; font-size: 10px; font-weight: 800; line-height: 14px; text-align: center; }
 .brand { display: flex; align-items: center; gap: 8px; font-size: 22px; text-decoration: none; }
 .searchbar {
   width: 100%; display: flex; align-items: center; gap: 8px; height: 42px; margin: 0 0 10px; padding: 0 12px;
@@ -94,7 +98,7 @@ a { color: inherit; }
 .btn.buy { width: 100%; min-height: 52px; font-size: 17px; }
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .icon-btn { width: 36px; height: 36px; border-radius: 8px; border: 0; background: var(--chip); cursor: pointer; font-size: 16px; color: var(--text); }
-.btn:focus-visible, .icon-btn:focus-visible, .chip:focus-visible, .pcard-link:focus-visible, .chart-btn:focus-visible, .seg button:focus-visible, .tabbar a:focus-visible, .fab:focus-visible, .searchbar:focus-visible, .gcard-link:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.bell:focus-visible, .arow-link:focus-visible, .opt input:focus-visible, .btn:focus-visible, .icon-btn:focus-visible, .chip:focus-visible, .pcard-link:focus-visible, .chart-btn:focus-visible, .seg button:focus-visible, .tabbar a:focus-visible, .fab:focus-visible, .searchbar:focus-visible, .gcard-link:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 
 /* ---------- 카드·안내 ---------- */
 .card { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); }
@@ -137,7 +141,7 @@ a { color: inherit; }
 .meta .price { color: var(--text); font-size: 16px; font-weight: 800; }
 .badge { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: var(--chip); color: var(--text-2); }
 .badge.low { background: var(--down-bg); color: var(--down-text); }
-.badge.target { background: var(--up-bg); color: var(--up-text); }
+.badge.target, .badge.up { background: var(--up-bg); color: var(--up-text); }
 .badge.kw { background: var(--warn-bg); color: var(--warn-text); }
 .badge.err { background: transparent; color: var(--err-text); padding: 0; }
 .rocket { font-size: 12px; font-weight: 800; color: var(--blue); font-style: italic; letter-spacing: -0.3px; }
@@ -231,3 +235,47 @@ table.hist tr:last-child td { border-bottom: 0; }
 .why-ex > div { display: flex; justify-content: space-between; gap: 8px; }
 .why-k { color: var(--text-2); }
 .why-red { color: var(--up); }
+
+/* ---------- 지금 사도 될까? ---------- */
+.verdict { padding: 14px; margin: 12px 0; }
+.v-q { font-size: 12px; font-weight: 800; color: var(--text-2); }
+.v-main { font-size: 17px; font-weight: 800; margin: 4px 0 2px; }
+.v-main.cheap { color: var(--down-text); } .v-main.pricey { color: var(--up-text); }
+.v-sub { font-size: 13px; color: var(--text-2); margin: 0 0 10px; }
+.v-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 4px; }
+.v-fact { background: var(--surface-2); border-radius: 8px; padding: 8px 10px; }
+.v-fact .k { font-size: 11px; color: var(--text-2); }
+.v-fact .v { font-size: 15px; font-weight: 800; margin-top: 1px; white-space: nowrap; }
+.v-fact .s { font-size: 11px; color: var(--text-3); }
+.v-bar { position: relative; height: 8px; border-radius: 4px; margin: 26px 6px 4px; background: linear-gradient(90deg, var(--down) 0%, #cfd6e0 50%, var(--up) 100%); }
+.v-now { position: absolute; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; background: #fff; border: 3px solid var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
+.v-now::after { content: "지금"; position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); font-size: 11px; font-weight: 800; white-space: nowrap; }
+.v-avg { position: absolute; top: -4px; width: 2px; height: 16px; margin-left: -1px; background: var(--text-2); }
+.v-avg.named::after { content: "평소"; position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); font-size: 11px; font-weight: 700; color: var(--text-2); white-space: nowrap; }
+.v-scale { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-2); margin: 6px 0 0; }
+
+/* ---------- 알림 규칙 ---------- */
+.opts { display: grid; gap: 2px; margin: 6px 0 4px; }
+.opt { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 2px; font-size: 14px; cursor: pointer; }
+.opt input { width: 20px; height: 20px; flex: none; margin: 0; accent-color: var(--blue); }
+.sub-h { font-size: 13px; font-weight: 800; margin: 14px 0 2px; }
+
+/* ---------- 받은 알림 ---------- */
+.page-head { padding: 12px 2px 4px; }
+.page-head h2 { margin: 0; font-size: 19px; }
+.page-head .fine { margin: 4px 0 0; }
+.alist { border-top: 1px solid var(--line); margin-top: 8px; }
+.arow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; border-bottom: 1px solid var(--line); }
+.arow.new { background: #f5f8ff; }
+.arow-link { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; padding: 12px 0 12px 2px; color: inherit; text-decoration: none; min-width: 0; }
+.arow-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.arow-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.alabel { font-size: 14px; }
+.aprice { font-size: 13px; color: var(--text-2); }
+.anow { font-size: 13px; font-weight: 700; }
+.new-tag { font-size: 10px; font-weight: 800; color: #fff; background: var(--up); border-radius: 4px; padding: 0 4px; margin-left: 4px; vertical-align: 1px; }
+
+/* ---------- 많이 내린 상품 카드 ---------- */
+.gnote { display: flex; gap: 4px; flex-wrap: wrap; }
+.gwas { font-size: 12px; color: var(--text-3); text-decoration: line-through; }
+.share-text { width: 100%; min-height: 180px; border-radius: 8px; border: 1px solid var(--border); padding: 10px; font-size: 14px; }

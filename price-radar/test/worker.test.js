@@ -6,6 +6,7 @@ import http from 'node:http';
 import worker from '../src/index.js';
 import { runChecks } from '../src/checker.js';
 import { createD1, startFakePartners, makeSubscriptionKeys, decryptPush, makeVapidKeys, LINK_PAGE } from './helpers.js';
+import { sha256Hex } from '../src/util.js';
 
 const HOUR = 3600 * 1000;
 const ctx = { waitUntil: () => {} };
@@ -512,4 +513,136 @@ test('같은 상품 번호의 다른 옵션(용량·수량)은 따로 추적해�
   assert.match(pushes.at(-1).payload.body, /순창샘물 생수 무라벨, 24개, 1L\n판매가 9,960원 → 8,960원/);
   const me = await call(env, 'GET', '/api/me', { token });
   assert.equal(me.data.watches[0].price, 8960);
+});
+
+test('알림 규칙: 평소보다 10% 이상 쌀 때·30일 최저가일 때만 알리고, 보낸 알림은 받은 알림에 모인다', async () => {
+  fake.state.catalog[444] = { name: '규칙 테스트 세제 3L', price: 10000, keywords: ['세제'] };
+  fake.state.catalog[445] = { name: '규칙 테스트 세제 리필 2L', price: 20000, keywords: ['세제'] };
+  const env = makeEnv();
+  const token = await newUser(env);
+  await call(env, 'PATCH', '/api/me', { token, body: { nightOk: true } });
+  await call(env, 'POST', '/api/push/subscribe', { token, body: { endpoint: `${pushBase}/push/rules`, keys: { p256dh: subKeys.p256dh, auth: subKeys.auth } } });
+  await call(env, 'POST', '/api/resolve', { token, body: { text: '세제' } });
+  const a = (await call(env, 'POST', '/api/watches', { token, body: { kind: 'product', productId: '444', keyword: '세제' } })).data.watch;
+  const b = (await call(env, 'POST', '/api/watches', { token, body: { kind: 'product', productId: '445', keyword: '세제' } })).data.watch;
+  assert.equal(a.alertRule, 'any', '처음에는 조금이라도 내리면 알림');
+  // 푸시를 안 켠 두 번째 사람도 받은 알림에서 볼 수 있다
+  const other = await newUser(env);
+  await call(env, 'POST', '/api/watches', { token: other, body: { kind: 'product', productId: '444', keyword: '세제' } });
+
+  assert.equal((await call(env, 'PATCH', `/api/watches/${a.id}`, { token, body: { alertRule: 'pct50' } })).status, 400);
+  assert.equal((await call(env, 'PATCH', `/api/watches/${a.id}`, { token, body: { alertRule: 'pct10' } })).data.watch.alertRule, 'pct10');
+  assert.equal((await call(env, 'PATCH', `/api/watches/${b.id}`, { token, body: { alertRule: 'low30' } })).data.watch.alertRule, 'low30');
+  const off = await call(env, 'PATCH', `/api/watches/${b.id}`, { token, body: { alertRule: 'off' } });
+  assert.equal(off.data.watch.alertRule, 'off');
+  assert.equal(off.data.watch.notifyDrop, false);
+  assert.equal((await call(env, 'PATCH', `/api/watches/${b.id}`, { token, body: { alertRule: 'low30' } })).data.watch.alertRule, 'low30', '다시 켜면 고른 규칙으로');
+
+  const mine = () => pushes.filter((p) => p.path === '/push/rules').map((p) => p.payload);
+  const run = async (t, prices) => { Object.assign(fake.state.catalog[444], { price: prices[0] }); Object.assign(fake.state.catalog[445], { price: prices[1] }); return runChecks(env, { now: t }); };
+  const t0 = Date.now();
+  // 5일 뒤: 세제 -5%(10% 규칙이라 조용히), 리필 -10%(추적한 뒤로 가장 쌈 → 알림)
+  await run(t0 + 5 * 24 * HOUR, [9500, 18000]);
+  assert.deepEqual(mine().map((p) => p.title), ['⭐ 추적 이후 최저가 · 18,000원']);
+  // 하루 더: 세제가 평소(약 9,917원)보다 11% 싸짐 → 알림, 리필은 오름
+  await run(t0 + 6 * 24 * HOUR, [8800, 19000]);
+  assert.equal(mine().at(-1).title, '📉 평소보다 11% 저렴 · 8,800원');
+  assert.match(mine().at(-1).body, /판매가 9,500원 → 8,800원 \(평소 9,920원\)/);
+  // 리필이 예전 최저가(18,000원)로 돌아온 것은 알리지 않고, 그보다 내려가면 알린다
+  await run(t0 + 7 * 24 * HOUR, [8800, 18000]);
+  assert.equal(mine().length, 2);
+  await run(t0 + 8 * 24 * HOUR, [8800, 17000]);
+  assert.equal(mine().at(-1).title, '⭐ 추적 이후 최저가 · 17,000원');
+
+  // 받은 알림: 안 읽은 수 → 목록(지금 가격과 함께) → 읽음
+  assert.equal((await call(env, 'GET', '/api/me', { token })).data.user.unread, 3);
+  const box = await call(env, 'GET', '/api/alerts', { token });
+  assert.equal(box.status, 200);
+  assert.deepEqual(box.data.alerts.map((x) => x.label), ['⭐ 추적 이후 최저가', '📉 평소보다 11% 저렴', '⭐ 추적 이후 최저가']);
+  const first = box.data.alerts.at(-1);
+  assert.equal(first.price, 18000);
+  assert.equal(first.prevPrice, 20000);
+  assert.equal(first.nowPrice, 17000, '알림을 받은 뒤 바뀐 지금 가격');
+  assert.equal(first.watchId, b.id);
+  assert.match(first.url, /link\.coupang\.com/);
+  assert.equal((await call(env, 'GET', '/api/me', { token })).data.user.unread, 0, '열어 보면 읽은 것으로');
+  // 푸시를 안 켠 사람: 조금이라도 내리면 → 9,500원이 됐을 때 받은 알림에 남는다
+  const otherBox = (await call(env, 'GET', '/api/alerts', { token: other })).data.alerts;
+  assert.equal(otherBox.at(-1).label, '▼ 500원 내림');
+  assert.equal(otherBox.at(-1).name, '규칙 테스트 세제 3L');
+  // 내 데이터 삭제 → 받은 알림도 지운다
+  await call(env, 'DELETE', '/api/me', { token: other });
+  const left = await env.DB.prepare('SELECT COUNT(*) AS n FROM alerts WHERE user_id NOT IN (SELECT id FROM users)').first();
+  assert.equal(left.n, 0);
+});
+
+test('평소 가격은 정기 확인과 다른 실행에서 계산해 두고, 많이 내린 상품은 여러 명이 추적하는 것과 내 상품만 보여 준다', async () => {
+  fake.state.catalog[446] = { name: '드롭 테스트 원두 1kg', price: 30000, keywords: ['원두'] };
+  fake.state.catalog[447] = { name: '드롭 테스트 원두 2kg', price: 50000, keywords: ['원두'] };
+  const env = makeEnv();
+  const a = await newUser(env);
+  const b = await newUser(env);
+  await call(env, 'POST', '/api/resolve', { token: a, body: { text: '원두' } });
+  for (const pid of ['446', '447']) await call(env, 'POST', '/api/watches', { token: a, body: { kind: 'product', productId: pid, keyword: '원두' } });
+  await call(env, 'POST', '/api/watches', { token: b, body: { kind: 'product', productId: '446', keyword: '원두' } });
+  fake.state.catalog[446].price = 25000;
+  fake.state.catalog[447].price = 40000;
+  const t1 = Date.now() + 5 * 24 * HOUR;
+  const s1 = await runChecks(env, { now: t1 });
+  assert.equal(s1.stats, undefined, '정리하는 실행에서는 계산하지 않는다');
+  const s2 = await runChecks(env, { now: t1 + 5 * 60 * 1000 });
+  assert.equal(s2.stats, 2);
+  const w = (await call(env, 'GET', '/api/me', { token: a })).data.watches.find((x) => x.ref.startsWith('446'));
+  assert.equal(w.priceStats.low30, 25000);
+  assert.equal(w.priceStats.high30, 30000);
+  assert.ok(w.priceStats.avg > 29900 && w.priceStats.avg < 30000, JSON.stringify(w.priceStats));
+  const s3 = await runChecks(env, { now: t1 + 10 * 60 * 1000 });
+  assert.equal(s3.stats, undefined, '한 시간에 한 번');
+
+  const callsBefore = fake.calls.length;
+  const anon = await call(env, 'GET', '/api/feed?key=drops');
+  assert.equal(anon.status, 200);
+  assert.deepEqual(anon.data.items.map((x) => x.productId), ['446'], '한 명만 추적하는 상품은 남에게 보여 주지 않는다');
+  assert.equal(anon.data.items[0].belowUsual, 17);
+  assert.equal(anon.data.items[0].mine, undefined);
+  assert.match(anon.data.items[0].url, /link\.coupang\.com/);
+  const forA = (await call(env, 'GET', '/api/feed?key=drops', { token: a })).data.items;
+  assert.deepEqual(forA.map((x) => x.productId), ['447', '446'], '내 상품은 나에게만, 많이 내린 순으로');
+  assert.ok(forA.every((x) => x.mine));
+  const forB = (await call(env, 'GET', '/api/feed?key=drops', { token: b })).data.items;
+  assert.deepEqual(forB.map((x) => x.productId), ['446']);
+  assert.equal(fake.calls.length, callsBefore, '쿠팡 API 를 부르지 않는다');
+  const cfg = await call(env, 'GET', '/api/config');
+  assert.equal(cfg.data.feeds[0].key, 'drops');
+});
+
+test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 표만 더한다', async () => {
+  const v1 = `CREATE TABLE users (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER, night_ok INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE watches (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, target_price INTEGER,
+      notify_drop INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, last_notified_at INTEGER, UNIQUE (user_id, kind, ref));
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+    INSERT INTO meta VALUES ('schema_version', '1');`;
+  const token = 'v1-device-token-abcdefghijklmnop';
+  const env = makeEnv();
+  env.DB._sqlite.exec(v1);
+  env.DB._sqlite.prepare('INSERT INTO users (id, token_hash, created_at) VALUES (?, ?, ?)').run('old1', await sha256Hex(token), 1);
+  env.DB._sqlite.prepare("INSERT INTO watches (user_id, kind, ref, target_price, notify_drop, created_at) VALUES ('old1', 'keyword', '생수', 5000, 0, 1)").run();
+  const me = await call(env, 'GET', '/api/me', { token });
+  assert.equal(me.status, 200, JSON.stringify(me.data));
+  assert.equal(me.data.watches.length, 1);
+  assert.equal(me.data.watches[0].targetPrice, 5000);
+  assert.equal(me.data.watches[0].alertRule, 'off', '꺼 둔 알림은 꺼진 채로');
+  assert.equal(me.data.user.unread, 0);
+  const cols = env.DB._sqlite.prepare("SELECT name FROM pragma_table_info('watches')").all().map((r) => r.name);
+  assert.ok(cols.includes('alert_rule'));
+  assert.equal(env.DB._sqlite.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '2');
+
+  // 다른 요청이 열을 먼저 더한 뒤라도(중복 오류) 그대로 이어 간다
+  const env2 = makeEnv();
+  env2.DB._sqlite.exec(v1);
+  env2.DB._sqlite.exec("ALTER TABLE watches ADD COLUMN alert_rule TEXT NOT NULL DEFAULT 'any'");
+  const r = await call(env2, 'GET', '/api/config');
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const cols2 = env2.DB._sqlite.prepare("SELECT name FROM pragma_table_info('users')").all().map((x) => x.name);
+  assert.ok(cols2.includes('alerts_seen_at'));
 });

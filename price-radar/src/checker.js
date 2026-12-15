@@ -3,11 +3,12 @@
 //  - 한 번의 검색 결과로 그 안에 들어 있는 "모든" 추적 상품 가격을 함께 갱신
 //  - 가격이 내리거나 목표가에 닿으면 푸시 알림 (밤 9시~아침 8시는 모아 두었다가 아침에)
 //  - Cloudflare 무료 플랜 한도(요청당 D1 쿼리 50개, CPU 10ms)를 넘지 않도록 일을 나눠서 한다
-import { ensureSchema, getMeta, setMeta, purgeMock, countingDb, priceChange } from './db.js';
+import { ensureSchema, getMeta, setMeta, purgeMock, countingDb, priceChange, loadPoints, saveStats } from './db.js';
 import { makeApi, partnersConfigured, CATEGORIES, itemKey } from './coupang.js';
 import { normalizeKeyword, keywordFromName } from './parse.js';
 import { intEnv, isNight } from './util.js';
 import { sendPush, vapidKeys } from './push.js';
+import { priceStats, roundUsual, DAY, USUAL_DAYS, LOW_DAYS } from '../public/verdict.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -15,6 +16,10 @@ export const INTERACTIVE_SHARE = 0.3; // 한도의 30%는 사용자가 직접 �
 export const RUNS_PER_HOUR = 12; // wrangler.jsonc 의 cron 주기(5분)와 맞춘다
 const QUERY_STOP_TARGETS = 26; // 이만큼 쿼리를 썼으면 새 상품 확인은 다음 실행으로
 const QUERY_STOP_FEED = 20; // 특가 목록 갱신은 여유가 많을 때만
+const QUERY_STOP_STATS = 30; // 평소 가격 다시 계산은 그 실행에 쿼리 여유가 있을 때만
+const STATS_BATCH = 40; // 한 번에 평소 가격을 다시 계산하는 상품 수
+const STATS_MAX_AGE = 3 * HOUR; // 이보다 오래된 통계부터 다시 계산
+const ALERT_KEEP = 30 * DAY; // 받은 알림 보관 기간
 // 사람 수와 상관없이 문장 하나로 처리하려고 목록을 JSON 하나로 넘긴다 (SQLite json_each)
 const IN_JSON = "(SELECT value FROM json_each(?))";
 
@@ -152,12 +157,50 @@ async function checkTarget(env, api, target, now, { interval, minRemaining, fres
 
 function won(n) { return `${Math.round(n).toLocaleString('ko-KR')}원`; }
 
-export function alertPayload(ch, watchId, hitTarget) {
+export const ALERT_RULES = ['any', 'pct5', 'pct10', 'low30'];
+
+/**
+ * 가격이 내렸을 때 이 사람의 알림 규칙에 맞는지 본다.
+ * @param {string} rule any | pct5 | pct10 | low30
+ * @param {{prev:number, price:number}} ch
+ * @param {{avg:number|null, low30:number|null, since:number|null}|undefined} before 이번 변동 전까지의 기록으로 낸 통계
+ * @returns {null | {reason:'drop'} | {reason:'pct', pct:number, usual:number} | {reason:'low30', full:boolean}}
+ */
+export function ruleHit(rule, ch, before, now) {
+  if (rule === 'pct5' || rule === 'pct10') {
+    // 평소 가격(최근 90일 평균)보다 N% 이상 쌀 때. 기록이 아예 없으면 직전 가격과 견준다
+    const usual = before && before.avg ? before.avg : ch.prev;
+    const pct = ((usual - ch.price) / usual) * 100;
+    return pct >= (rule === 'pct5' ? 5 : 10) ? { reason: 'pct', pct: Math.round(pct), usual } : null;
+  }
+  if (rule === 'low30') {
+    // 최근 30일(기록이 더 짧으면 추적한 동안) 중 가장 쌀 때만 — 같은 최저가로 돌아온 것은 알리지 않는다
+    const low = before && before.low30 !== null && before.low30 !== undefined ? before.low30 : ch.prev;
+    if (ch.price >= low) return null;
+    return { reason: 'low30', full: Boolean(before && before.since && now - before.since >= LOW_DAYS * DAY) };
+  }
+  return { reason: 'drop' };
+}
+
+/** 받은 알림 모아보기에 남기는 짧은 이유 */
+export function alertLabel(ch, hit) {
+  if (hit.reason === 'target') return '🎯 목표가 도달';
+  if (hit.reason === 'pct') return `📉 평소보다 ${hit.pct}% 저렴`;
+  if (hit.reason === 'low30') return hit.full ? '⭐ 30일 최저가' : '⭐ 추적 이후 최저가';
+  return `▼ ${won(ch.prev - ch.price)} 내림`;
+}
+
+export function alertPayload(ch, watchId, hit) {
+  if (typeof hit === 'boolean') hit = { reason: hit ? 'target' : 'drop' };
   const name = String(ch.name || '상품').replace(/^\[데모\]\s*/, '').slice(0, 60);
   const diff = ch.prev - ch.price;
+  const title = hit.reason === 'target' ? `🎯 목표가 도달 · ${won(ch.price)}`
+    : hit.reason === 'drop' ? `▼ ${won(diff)} 내렸어요 · ${won(ch.price)}`
+      : `${alertLabel(ch, hit)} · ${won(ch.price)}`;
+  const usual = hit.reason === 'pct' ? ` (평소 ${won(roundUsual(hit.usual))})` : '';
   return {
-    title: hitTarget ? `🎯 목표가 도달 · ${won(ch.price)}` : `▼ ${won(diff)} 내렸어요 · ${won(ch.price)}`,
-    body: ch.kind === 'keyword' ? `'${name}' 최저 판매가 ${won(ch.prev)} → ${won(ch.price)}` : `${name}\n판매가 ${won(ch.prev)} → ${won(ch.price)}`,
+    title,
+    body: ch.kind === 'keyword' ? `'${name}' 최저 판매가 ${won(ch.prev)} → ${won(ch.price)}${usual}` : `${name}\n판매가 ${won(ch.prev)} → ${won(ch.price)}${usual}`,
     url: `/#/w/${watchId}`,
     tag: `w${watchId}`,
   };
@@ -215,28 +258,42 @@ async function queuePending(env, rows, now) {
     .bind(now, JSON.stringify(rows.map(([u, p]) => [u, JSON.stringify(p)]))).run();
 }
 
-/** 가격 변동 → 알림. 같은 상품은 6시간에 한 번까지만 (목표가 도달은 항상) */
+/**
+ * 가격 변동 → 알림. 목표가 도달은 항상, 그 밖에는 사람마다 고른 규칙(조금이라도/평소보다 5%·10%/30일 최저)에 맞을 때
+ * 같은 상품은 6시간에 한 번까지만. 보낸 알림은 "받은 알림"에 남긴다 (푸시를 안 켠 사람도 볼 수 있게).
+ */
 export async function notifyChanges(env, changes, now = Date.now(), { maxPush = 8 } = {}) {
   const db = env.DB;
   const drops = changes.filter((c) => c.prev !== null && c.price < c.prev);
-  if (!drops.length) return { sent: 0, deferred: 0, queued: 0 };
-  const byRef = new Map(drops.map((c) => [`${c.kind}:${c.ref}`, c]));
+  if (!drops.length) return { sent: 0, deferred: 0, queued: 0, recorded: 0 };
+  const key = (c) => `${c.kind}:${c.ref}`;
+  const byRef = new Map(drops.map((c) => [key(c), c]));
   const watches = [];
   for (const kind of ['product', 'keyword']) {
     const refs = drops.filter((c) => c.kind === kind).map((c) => c.ref);
     if (!refs.length) continue;
-    const { results } = await db.prepare(`SELECT w.id, w.kind, w.ref, w.user_id, w.target_price, w.notify_drop, w.last_notified_at, u.night_ok
+    const { results } = await db.prepare(`SELECT w.id, w.kind, w.ref, w.user_id, w.target_price, w.notify_drop, w.alert_rule, w.last_notified_at, u.night_ok
         FROM watches w JOIN users u ON u.id = w.user_id WHERE w.kind = '${kind}' AND w.ref IN ${IN_JSON}`).bind(JSON.stringify(refs)).all();
     watches.push(...results);
   }
-  const nowList = new Map(); const later = []; const notified = [];
+  const cooled = (w) => !w.last_notified_at || now - w.last_notified_at > 6 * HOUR;
+  // 평소 가격·30일 최저가가 필요한 규칙이 있을 때만 기록을 읽는다 (쿼리 1번). 이번 변동(지금 시각의 점)은 빼고 계산
+  const before = new Map();
+  const needStats = watches.filter((w) => w.notify_drop && cooled(w) && w.alert_rule && w.alert_rule !== 'any');
+  if (needStats.length) {
+    const points = await loadPoints(db, needStats.map((w) => byRef.get(key(w))), now - USUAL_DAYS * DAY);
+    for (const [k, pts] of points) before.set(k, priceStats(pts.filter((x) => x.t < now), now));
+  }
+  const nowList = new Map(); const later = []; const notified = []; const inbox = [];
   for (const w of watches) {
-    const ch = byRef.get(`${w.kind}:${w.ref}`);
+    const ch = byRef.get(key(w));
     const hitTarget = Boolean(w.target_price && ch.price <= w.target_price && ch.prev > w.target_price);
-    const cooled = !w.last_notified_at || now - w.last_notified_at > 6 * HOUR;
-    if (!hitTarget && !(w.notify_drop && cooled)) continue;
-    const payload = alertPayload(ch, w.id, hitTarget);
+    let hit = hitTarget ? { reason: 'target' } : null;
+    if (!hit && w.notify_drop && cooled(w)) hit = ruleHit(w.alert_rule || 'any', ch, before.get(key(w)), now);
+    if (!hit) continue;
+    const payload = alertPayload(ch, w.id, hit);
     notified.push(w.id);
+    inbox.push([w.user_id, w.id, w.kind, w.ref, String(ch.name || '').slice(0, 120) || null, hit.reason, alertLabel(ch, hit), ch.prev, ch.price]);
     if (isNight(now) && !w.night_ok) later.push([w.user_id, payload]);
     else { if (!nowList.has(w.user_id)) nowList.set(w.user_id, []); nowList.get(w.user_id).push(payload); }
   }
@@ -246,8 +303,43 @@ export async function notifyChanges(env, changes, now = Date.now(), { maxPush = 
   // 한도 때문에 못 보낸 것은 대기열로 → 다음 실행(5분 뒤)에 보낸다
   for (const u of res.skipped) for (const p of nowList.get(u)) later.push([u, p]);
   if (later.length) await queuePending(env, later, now);
-  if (notified.length) await db.prepare(`UPDATE watches SET last_notified_at = ? WHERE id IN ${IN_JSON}`).bind(now, JSON.stringify(notified)).run();
-  return { sent: res.sent, deferred: nightCount, queued: later.length - nightCount };
+  if (notified.length) {
+    await db.batch([
+      db.prepare(`UPDATE watches SET last_notified_at = ? WHERE id IN ${IN_JSON}`).bind(now, JSON.stringify(notified)),
+      db.prepare(`INSERT INTO alerts (user_id, watch_id, kind, ref, name, reason, label, prev_price, price, created_at)
+          SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]'), json_extract(value, '$[4]'),
+            json_extract(value, '$[5]'), json_extract(value, '$[6]'), json_extract(value, '$[7]'), json_extract(value, '$[8]'), ? FROM json_each(?)`)
+        .bind(now, JSON.stringify(inbox)),
+    ]);
+  }
+  return { sent: res.sent, deferred: nightCount, queued: later.length - nightCount, recorded: inbox.length };
+}
+
+/**
+ * 추적 중인 상품·검색어의 평소 가격(최근 90일 시간 가중 평균)과 30일 최저·최고가를 다시 계산해 둔다.
+ * 오래된 것부터 STATS_BATCH 개씩 (쿼리 3번). 목록·많이 내린 상품은 이 값을 읽기만 한다.
+ * @returns {Promise<number>} 계산한 수
+ */
+export async function refreshStats(env, now = Date.now(), { limit = STATS_BATCH, maxAge = STATS_MAX_AGE } = {}) {
+  const db = env.DB;
+  const { results: due } = await db.prepare(`
+    SELECT 'product' AS kind, p.id AS ref, COALESCE(s.at, 0) AS sat FROM products p
+      LEFT JOIN price_stats s ON s.kind = 'product' AND s.ref = p.id
+      WHERE p.watchers > 0 AND p.price IS NOT NULL AND (s.at IS NULL OR s.at < ?1)
+    UNION ALL
+    SELECT 'keyword', k.id, COALESCE(s.at, 0) FROM keywords k
+      LEFT JOIN price_stats s ON s.kind = 'keyword' AND s.ref = k.id
+      WHERE k.watchers > 0 AND k.price IS NOT NULL AND (s.at IS NULL OR s.at < ?1)
+    ORDER BY sat ASC LIMIT ?2`).bind(now - maxAge, limit).all();
+  if (!due.length) return 0;
+  const points = await loadPoints(db, due, now - USUAL_DAYS * DAY);
+  const rows = [];
+  for (const d of due) {
+    const st = priceStats(points.get(`${d.kind}:${d.ref}`) || [], now);
+    if (st.since !== null) rows.push([d.kind, d.ref, st.avg, st.low30, st.high30, st.since]);
+  }
+  if (rows.length) await saveStats(db, rows, now).run();
+  return rows.length;
 }
 
 /** 대기열(밤사이 알림, 한도 초과분)을 보낸다 */
@@ -364,6 +456,22 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
   summary.sent += n.sent;
   summary.deferred = n.deferred;
   summary.queued = n.queued;
+
+  // 한 시간에 한 번, 정리와 다른 실행에서: 평소 가격·30일 최저가 다시 계산, 오래된 받은 알림 정리
+  const statsDue = !hourly && (!last || !last.statsAt || now - last.statsAt >= HOUR);
+  if (statsDue && db.used <= QUERY_STOP_STATS) {
+    try {
+      summary.stats = await refreshStats(env, now);
+      await db.batch([
+        db.prepare('DELETE FROM alerts WHERE created_at < ?').bind(now - ALERT_KEEP),
+        db.prepare('DELETE FROM price_stats WHERE at < ?').bind(now - 30 * DAY), // 아무도 안 보게 된 상품의 통계
+      ]);
+      summary.statsAt = now;
+    } catch (e) {
+      console.log('[stats] 실패:', e.message);
+    }
+  }
+  if (!summary.statsAt) summary.statsAt = last ? last.statsAt : undefined;
 
   // 한 시간에 한 번: 오래된 기록 정리, 추적 수 집계
   if (hourly) {

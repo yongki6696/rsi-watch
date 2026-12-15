@@ -5,13 +5,16 @@
 import { ensureSchema, getMeta, setMeta, hitLimit, refreshWatchers, history, countingDb } from './db.js';
 import { makeApi, partnersConfigured, Budget, ApiError, itemKey } from './coupang.js';
 import { parseInput, parseProductUrl, isShortLink, idsFromLinkPage, normalizeKeyword, keywordFromName, cleanName } from './parse.js';
-import { runChecks, searchCached, applyResults, refreshFeed, FEEDS, budgetPlan, sendToUser } from './checker.js';
+import { runChecks, searchCached, applyResults, refreshFeed, FEEDS, budgetPlan, sendToUser, ALERT_RULES } from './checker.js';
+import { verdict, roundUsual } from '../public/verdict.js';
 import { vapidKeys, validEndpoint } from './push.js';
 import { json, HttpError, randomToken, sha256Hex, intEnv, toInt } from './util.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 const DISCLOSURE = '이 서비스는 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.';
+const DROPS_FEED = ['drops', '많이 내린 상품']; // 쿠팡 API 를 부르지 않고, 이 앱에서 추적 중인 상품의 가격 기록으로 만든다
+const DROPS_TTL = 10 * MIN;
 
 export default {
   async fetch(request, env, ctx) {
@@ -56,7 +59,7 @@ async function readJson(request) {
 async function auth(request, env) {
   const m = (request.headers.get('Authorization') || '').match(/^Bearer\s+([\w-]{20,100})$/);
   if (!m) throw new HttpError(401, '기기 정보가 없어요.', { relogin: true });
-  const user = await env.DB.prepare('SELECT id, night_ok, last_seen_at FROM users WHERE token_hash = ?').bind(await sha256Hex(m[1])).first();
+  const user = await env.DB.prepare('SELECT id, night_ok, last_seen_at, alerts_seen_at FROM users WHERE token_hash = ?').bind(await sha256Hex(m[1])).first();
   if (!user) throw new HttpError(401, '등록되지 않은 기기예요.', { relogin: true });
   if (!user.last_seen_at || Date.now() - user.last_seen_at > HOUR) {
     await env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(Date.now(), user.id).run();
@@ -76,7 +79,8 @@ function adminAuth(request, env) {
 const clientIp = (request) => request.headers.get('CF-Connecting-IP') || 'local';
 
 // ---------------- 응답 모양 ----------------
-const WATCH_SQL = `SELECT w.id, w.kind, w.ref, w.target_price, w.notify_drop, w.created_at,
+const WATCH_SQL = `SELECT w.id, w.kind, w.ref, w.target_price, w.notify_drop, w.alert_rule, w.created_at,
+    s.avg90 AS s_avg, s.low30 AS s_low30, s.high30 AS s_high30, s.since AS s_since, s.at AS s_at,
     p.name AS p_name, p.image AS p_image, p.partner_url AS p_url, p.source_url AS p_src, p.price AS p_price, p.is_rocket AS p_rocket,
     p.prev_price AS p_prev, p.min_price AS p_min, p.max_price AS p_max,
     p.status AS p_status, p.last_found_at AS p_found, p.last_checked_at AS p_checked, p.changed_at AS p_changed,
@@ -84,10 +88,16 @@ const WATCH_SQL = `SELECT w.id, w.kind, w.ref, w.target_price, w.notify_drop, w.
     k.prev_price AS k_prev, k.min_price AS k_min, k.max_price AS k_max
   FROM watches w
   LEFT JOIN products p ON w.kind = 'product' AND p.id = w.ref
-  LEFT JOIN keywords k ON w.kind = 'keyword' AND k.id = w.ref`;
+  LEFT JOIN keywords k ON w.kind = 'keyword' AND k.id = w.ref
+  LEFT JOIN price_stats s ON s.kind = w.kind AND s.ref = w.ref`;
+
+const shapeStats = (r) => (r.s_at ? { avg: r.s_avg, low30: r.s_low30, high30: r.s_high30, since: r.s_since, at: r.s_at } : null);
 
 function shapeWatch(r) {
-  const base = { id: r.id, kind: r.kind, ref: r.ref, targetPrice: r.target_price, notifyDrop: Boolean(r.notify_drop), createdAt: r.created_at };
+  const base = {
+    id: r.id, kind: r.kind, ref: r.ref, targetPrice: r.target_price, notifyDrop: Boolean(r.notify_drop),
+    alertRule: r.notify_drop ? r.alert_rule || 'any' : 'off', priceStats: shapeStats(r), createdAt: r.created_at,
+  };
   if (r.kind === 'keyword') {
     let results = [];
     try { results = r.k_results ? JSON.parse(r.k_results) : []; } catch { /* 무시 */ }
@@ -196,7 +206,7 @@ async function route(request, env, url) {
       vapidPublicKey: keys ? keys.publicKey : null,
       disclosure: DISCLOSURE,
       maxWatches: intEnv(env, 'MAX_WATCHES_PER_USER', 30, 1, 500),
-      feeds: FEEDS.map(([key, label]) => ({ key, label })),
+      feeds: [DROPS_FEED, ...FEEDS].map(([key, label]) => ({ key, label })),
     });
   }
 
@@ -215,8 +225,9 @@ async function route(request, env, url) {
       // 목록에는 기록 대신 직전/최저/최고가만 (알림이 많아도 쿼리 1번)
       const watches = results.map(shapeWatch);
       for (const w of watches) delete w.results;
-      const subs = await db.prepare('SELECT COUNT(*) AS n FROM subscriptions WHERE user_id = ?').bind(user.id).first();
-      return json({ user: { id: user.id, nightOk: Boolean(user.night_ok), devices: subs.n }, watches, status: await statusInfo(env), serverTime: now });
+      const counts = await db.prepare(`SELECT (SELECT COUNT(*) FROM subscriptions WHERE user_id = ?1) AS devices,
+          (SELECT COUNT(*) FROM alerts WHERE user_id = ?1 AND created_at > ?2) AS unread`).bind(user.id, user.alerts_seen_at || 0).first();
+      return json({ user: { id: user.id, nightOk: Boolean(user.night_ok), devices: counts.devices, unread: counts.unread }, watches, status: await statusInfo(env), serverTime: now });
     }
     if (m === 'PATCH') {
       const body = await readJson(request);
@@ -229,6 +240,7 @@ async function route(request, env, url) {
         db.prepare('DELETE FROM watches WHERE user_id = ?').bind(user.id),
         db.prepare('DELETE FROM subscriptions WHERE user_id = ?').bind(user.id),
         db.prepare('DELETE FROM pending_alerts WHERE user_id = ?').bind(user.id),
+        db.prepare('DELETE FROM alerts WHERE user_id = ?').bind(user.id),
         db.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
       ]);
       await refreshWatchers(db, refs);
@@ -382,7 +394,12 @@ async function route(request, env, url) {
         if (t !== null && t <= 0) throw new HttpError(400, '목표가는 0보다 커야 해요.');
         await db.prepare('UPDATE watches SET target_price = ? WHERE id = ?').bind(t, row.id).run();
       }
-      if (body.notifyDrop !== undefined) await db.prepare('UPDATE watches SET notify_drop = ? WHERE id = ?').bind(body.notifyDrop ? 1 : 0, row.id).run();
+      if (body.alertRule !== undefined) {
+        // 가격이 내릴 때 알림 규칙 (off = 끄기, 목표가 알림은 그대로)
+        if (body.alertRule !== 'off' && !ALERT_RULES.includes(body.alertRule)) throw new HttpError(400, '알림 규칙이 올바르지 않아요.');
+        if (body.alertRule === 'off') await db.prepare('UPDATE watches SET notify_drop = 0 WHERE id = ?').bind(row.id).run();
+        else await db.prepare('UPDATE watches SET notify_drop = 1, alert_rule = ? WHERE id = ?').bind(body.alertRule, row.id).run();
+      } else if (body.notifyDrop !== undefined) await db.prepare('UPDATE watches SET notify_drop = ? WHERE id = ?').bind(body.notifyDrop ? 1 : 0, row.id).run();
       const w = await db.prepare(`${WATCH_SQL} WHERE w.id = ?`).bind(row.id).first();
       return json({ watch: shapeWatch(w) });
     }
@@ -395,6 +412,12 @@ async function route(request, env, url) {
 
   if (m === 'GET' && pathname === '/api/feed') {
     const key = url.searchParams.get('key') || 'goldbox';
+    if (key === DROPS_FEED[0]) {
+      let user = null;
+      if (request.headers.get('Authorization')) { try { user = await auth(request, env); } catch { /* 로그인 없이도 볼 수 있다 */ } }
+      const { items, fetchedAt } = await dropsFeed(env, now, user ? user.id : null);
+      return json({ key, label: DROPS_FEED[1], items, fetchedAt, note: items.length ? null : '아직 많이 내린 상품이 없어요. 추적하는 상품의 가격이 평소보다 많이 내리면 여기에 모여요.', mock: !partnersConfigured(env) });
+    }
     const feed = FEEDS.find(([k]) => k === key);
     if (!feed) throw new HttpError(404, '없는 목록이에요.');
     let row = await db.prepare('SELECT data, fetched_at FROM feed_cache WHERE key = ?').bind(key).first();
@@ -414,6 +437,32 @@ async function route(request, env, url) {
     }
     const items = row ? JSON.parse(row.data).map(itemCard) : [];
     return json({ key, label: feed[1], items, fetchedAt: row ? row.fetched_at : null, note, mock: !partnersConfigured(env) });
+  }
+
+  // 받은 알림 모아보기 (최근 50개 + 지금 가격). 열어 보면 읽은 것으로 표시한다
+  if (m === 'GET' && pathname === '/api/alerts') {
+    const user = await auth(request, env);
+    const { results } = await db.prepare(`SELECT a.id, a.watch_id, a.kind, a.ref, a.name, a.reason, a.label, a.prev_price, a.price, a.created_at,
+        w.id AS w_id, COALESCE(p.price, k.price) AS now_price, p.status AS p_status, p.image AS p_image, p.partner_url AS p_url,
+        (SELECT json_extract(j.value, '$.url') FROM json_each(k.results) j WHERE json_extract(j.value, '$.productId') = k.best_product_id) AS k_url,
+        (SELECT json_extract(j.value, '$.image') FROM json_each(k.results) j WHERE json_extract(j.value, '$.productId') = k.best_product_id) AS k_image
+      FROM alerts a
+      LEFT JOIN watches w ON w.id = a.watch_id AND w.user_id = a.user_id
+      LEFT JOIN products p ON a.kind = 'product' AND p.id = a.ref
+      LEFT JOIN keywords k ON a.kind = 'keyword' AND k.id = a.ref
+      WHERE a.user_id = ? ORDER BY a.created_at DESC, a.id DESC LIMIT 50`).bind(user.id).all();
+    const seenAt = user.alerts_seen_at || 0;
+    // 보여 준 가장 새 알림까지 읽은 것으로 (서버 시각이 조금 어긋나도 다시 '새 알림'이 되지 않게)
+    if (results.length && results[0].created_at > seenAt) await db.prepare('UPDATE users SET alerts_seen_at = ? WHERE id = ?').bind(Math.max(now, results[0].created_at), user.id).run();
+    return json({
+      seenAt,
+      alerts: results.map((r) => ({
+        id: r.id, watchId: r.w_id || null, kind: r.kind, name: r.name, reason: r.reason, label: r.label,
+        prevPrice: r.prev_price, price: r.price, createdAt: r.created_at, nowPrice: r.now_price ?? null,
+        status: r.kind === 'product' ? r.p_status || null : 'ok',
+        url: (r.kind === 'product' ? r.p_url : r.k_url) || null, image: (r.kind === 'product' ? r.p_image : r.k_image) || null,
+      })),
+    });
   }
 
   if (m === 'POST' && pathname === '/api/push/subscribe') {
@@ -489,4 +538,53 @@ async function route(request, env, url) {
   }
 
   throw new HttpError(404, '없는 API예요.');
+}
+
+const DROPS_SQL = `SELECT p.id, p.name, p.image, p.partner_url, p.price, p.prev_price, p.min_price, p.max_price, p.is_rocket, p.changed_at,
+    s.avg90 AS s_avg, s.low30 AS s_low30, s.high30 AS s_high30, s.since AS s_since, s.at AS s_at
+  FROM products p LEFT JOIN price_stats s ON s.kind = 'product' AND s.ref = p.id`;
+const DROPS_WHERE = "p.status = 'ok' AND p.mock = ? AND p.partner_url IS NOT NULL AND p.price > 0 AND p.max_price > p.price";
+
+/** 많이 내린 상품 한 줄. 평소보다 3% 이상 싸거나, 최근 사흘 안에 3% 이상 내렸거나, 역대 최저가일 때만 */
+function dropItem(r, now) {
+  const v = verdict(r.price, shapeStats(r));
+  const belowUsual = v && v.level === 'cheap' ? -v.pct : 0;
+  const recent = r.prev_price > r.price && r.changed_at > now - 3 * 24 * HOUR ? Math.round(((r.prev_price - r.price) / r.prev_price) * 100) : 0;
+  const atLow = r.price <= r.min_price && r.min_price < r.max_price;
+  const offMax = Math.round(((r.max_price - r.price) / r.max_price) * 100);
+  if (belowUsual < 3 && recent < 3 && !(atLow && offMax >= 3)) return null;
+  const [productId, vendorItemId = null] = String(r.id).split(':');
+  return {
+    productId, vendorItemId, name: r.name, price: r.price, image: r.image, url: r.partner_url, isRocket: Boolean(r.is_rocket),
+    belowUsual, usual: belowUsual ? roundUsual(r.s_avg) : null, recentDrop: recent, prevPrice: recent ? r.prev_price : null, atLow, atLow30: Boolean(v && v.atLow30),
+    changedAt: r.changed_at, score: Math.max(belowUsual, recent, atLow ? Math.min(offMax, 5) : 0),
+  };
+}
+
+/**
+ * 많이 내린 상품: 이 앱에서 추적 중인 상품 중 지금 평소(최근 90일 평균)보다 많이 싸거나, 최근에 크게 내렸거나, 역대 최저가인 것.
+ * 쿠팡 API 는 부르지 않는다. 개인정보 보호: 다른 사람의 상품은 여러 명(DROPS_MIN_WATCHERS, 기본 2명)이 추적하는 것만,
+ * 누가 추적하는지 없이 보여주고(10분 저장), 내가 추적하는 상품은 나에게만 함께 보여준다.
+ */
+async function dropsFeed(env, now, userId) {
+  const db = env.DB;
+  const mock = partnersConfigured(env) ? 0 : 1;
+  let shared; let fetchedAt;
+  const cached = await db.prepare('SELECT data, fetched_at FROM feed_cache WHERE key = ?').bind(DROPS_FEED[0]).first();
+  if (cached && now - cached.fetched_at < DROPS_TTL) { shared = JSON.parse(cached.data); fetchedAt = cached.fetched_at; } else {
+    const minWatchers = intEnv(env, 'DROPS_MIN_WATCHERS', 2, 1, 1000);
+    const { results } = await db.prepare(`${DROPS_SQL} WHERE p.watchers >= ? AND ${DROPS_WHERE} ORDER BY p.changed_at DESC LIMIT 400`).bind(minWatchers, mock).all();
+    shared = results.map((r) => dropItem(r, now)).filter(Boolean).sort((a, b) => b.score - a.score || b.changedAt - a.changedAt).slice(0, 30);
+    fetchedAt = now;
+    await db.prepare('INSERT INTO feed_cache (key, data, fetched_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at')
+      .bind(DROPS_FEED[0], JSON.stringify(shared), now).run();
+  }
+  if (!userId) return { items: shared, fetchedAt };
+  const { results: mineRows } = await db.prepare(`${DROPS_SQL} JOIN watches w ON w.kind = 'product' AND w.ref = p.id AND w.user_id = ? WHERE ${DROPS_WHERE}`).bind(userId, mock).all();
+  const byId = new Map(shared.map((it) => [`${it.productId}:${it.vendorItemId}`, it]));
+  for (const r of mineRows) {
+    const it = dropItem(r, now);
+    if (it) byId.set(`${it.productId}:${it.vendorItemId}`, { ...it, mine: true });
+  }
+  return { items: [...byId.values()].sort((a, b) => b.score - a.score || b.changedAt - a.changedAt).slice(0, 40), fetchedAt: now };
 }

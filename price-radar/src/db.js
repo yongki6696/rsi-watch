@@ -1,6 +1,7 @@
 // D1(SQLite) 스키마. 배포 후 첫 요청 때 스스로 테이블을 만든다 (따로 명령어를 칠 필요 없음).
+// 버전이 오르면 새 테이블은 CREATE TABLE IF NOT EXISTS 로, 새 열은 COLUMNS 의 ALTER TABLE 로 더한다 (기존 데이터는 그대로).
 
-const SCHEMA_VERSION = '1';
+const SCHEMA_VERSION = '2';
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -110,6 +111,40 @@ const DDL = [
     reset_at INTEGER NOT NULL
   )`,
   'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)',
+  // (v2) 상품·검색어마다 계산해 둔 평소 가격(최근 90일 시간 가중 평균)과 30일 최저·최고가 — 목록에서 기록을 읽지 않으려고
+  `CREATE TABLE IF NOT EXISTS price_stats (
+    kind TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    avg90 INTEGER,
+    low30 INTEGER,
+    high30 INTEGER,
+    since INTEGER,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (kind, ref)
+  )`,
+  // (v2) 받은 알림 모아보기 (30일 보관)
+  `CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    watch_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    name TEXT,
+    reason TEXT NOT NULL,
+    label TEXT NOT NULL,
+    prev_price INTEGER,
+    price INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  'CREATE INDEX IF NOT EXISTS alerts_user ON alerts (user_id, created_at)',
+];
+
+// (v2) 이미 있는 테이블에 더하는 열
+const COLUMNS = [
+  // 가격이 내릴 때 알림 규칙: any(조금이라도) | pct5 | pct10(평소보다 5%·10% 이상 쌀 때) | low30(30일 중 가장 쌀 때). 끄기는 notify_drop = 0
+  ['watches', 'alert_rule', "TEXT NOT NULL DEFAULT 'any'"],
+  // 받은 알림을 마지막으로 본 시각 (안 읽은 알림 표시용)
+  ['users', 'alerts_seen_at', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 const ready = new WeakMap();
@@ -122,12 +157,20 @@ export async function ensureSchema(db) {
     const row = await db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").first();
     if (row && row.value === SCHEMA_VERSION) { ready.set(key, true); return false; }
   } catch { /* 테이블이 아직 없음 */ }
-  await db.batch([
-    ...DDL.map((sql) => db.prepare(sql)),
-    db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(SCHEMA_VERSION),
-  ]);
+  await db.batch(DDL.map((sql) => db.prepare(sql)));
+  for (const [table, column, def] of COLUMNS) await addColumn(db, table, column, def);
+  await setMeta(db, 'schema_version', SCHEMA_VERSION);
   ready.set(key, true);
   return true;
+}
+
+// 열을 더한다. 동시에 실행된 다른 요청이 먼저 더했으면(중복 오류) 열이 있는지만 확인하고 넘어간다.
+async function addColumn(db, table, column, def) {
+  try {
+    await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`).run();
+  } catch (e) {
+    try { await db.prepare(`SELECT ${column} FROM ${table} LIMIT 0`).all(); } catch { throw e; }
+  }
 }
 
 /**
@@ -210,6 +253,45 @@ export async function refreshWatchers(db, refs) {
   if (stmts.length) await db.batch(stmts);
 }
 
+/**
+ * 여러 상품·검색어의 가격 기록을 쿼리 한 번으로 읽는다: since 이후 기록 + 그 직전 가격(기간을 시작할 때의 가격).
+ * 직전 가격은 since - 1 시각의 점으로 돌려준다.
+ * @param {Array<{kind:string, ref:string}>} refs
+ * @returns {Promise<Map<string, Array<{t:number, p:number}>>>} 키: "kind:ref", 값은 시간순
+ */
+export async function loadPoints(db, refs, since) {
+  const out = new Map();
+  const list = [...new Map(refs.map((r) => [`${r.kind}:${r.ref}`, [r.kind, String(r.ref)]])).values()];
+  if (!list.length) return out;
+  // CROSS JOIN: 목록(json_each)을 바깥으로 두어 prices 의 기본 키(kind, ref, t) 색인으로 상품마다 바로 찾게 한다
+  const { results } = await db.prepare(`
+    SELECT json_extract(j.value, '$[0]') AS kind, json_extract(j.value, '$[1]') AS ref, p.t AS t, p.price AS p
+      FROM json_each(?1) j CROSS JOIN prices p
+      WHERE p.kind = json_extract(j.value, '$[0]') AND p.ref = json_extract(j.value, '$[1]') AND p.t >= ?2
+    UNION ALL
+    SELECT json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), ?2 - 1,
+      (SELECT q.price FROM prices q WHERE q.kind = json_extract(j.value, '$[0]') AND q.ref = json_extract(j.value, '$[1]') AND q.t < ?2 ORDER BY q.t DESC LIMIT 1)
+      FROM json_each(?1) j`).bind(JSON.stringify(list), since).all();
+  for (const r of results) {
+    if (r.p === null || r.p === undefined) continue;
+    const k = `${r.kind}:${r.ref}`;
+    if (!out.has(k)) out.set(k, []);
+    out.get(k).push({ t: Number(r.t), p: Number(r.p) });
+  }
+  for (const pts of out.values()) pts.sort((a, b) => a.t - b.t);
+  return out;
+}
+
+/** 계산한 통계를 한 문장으로 저장한다. rows: [[kind, ref, avg90, low30, high30, since]] */
+export function saveStats(db, rows, now) {
+  // SELECT 로 넣으면서 ON CONFLICT 를 쓰려면 WHERE 가 있어야 한다 (SQLite 문법)
+  return db.prepare(`INSERT INTO price_stats (kind, ref, avg90, low30, high30, since, at)
+      SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]'), json_extract(value, '$[4]'), json_extract(value, '$[5]'), ?2
+      FROM json_each(?1) WHERE 1
+      ON CONFLICT(kind, ref) DO UPDATE SET avg90 = excluded.avg90, low30 = excluded.low30, high30 = excluded.high30, since = excluded.since, at = excluded.at`)
+    .bind(JSON.stringify(rows), now);
+}
+
 export async function history(db, kind, ref, limit = 400) {
   const { results } = await db.prepare('SELECT t, price AS p FROM prices WHERE kind = ? AND ref = ? ORDER BY t DESC LIMIT ?')
     .bind(kind, ref, limit).all();
@@ -218,7 +300,10 @@ export async function history(db, kind, ref, limit = 400) {
 
 /** 데모 데이터에서 실제 모드로 바뀌면 데모로 만든 것들을 지운다 */
 export async function purgeMock(db) {
+  const mockRef = "(kind = 'product' AND ref IN (SELECT id FROM products WHERE mock = 1)) OR (kind = 'keyword' AND ref IN (SELECT id FROM keywords WHERE mock = 1))";
   await db.batch([
+    db.prepare(`DELETE FROM alerts WHERE ${mockRef}`),
+    db.prepare(`DELETE FROM price_stats WHERE ${mockRef}`),
     db.prepare("DELETE FROM prices WHERE (kind = 'product' AND ref IN (SELECT id FROM products WHERE mock = 1)) OR (kind = 'keyword' AND ref IN (SELECT id FROM keywords WHERE mock = 1))"),
     db.prepare("DELETE FROM watches WHERE (kind = 'product' AND ref IN (SELECT id FROM products WHERE mock = 1)) OR (kind = 'keyword' AND ref IN (SELECT id FROM keywords WHERE mock = 1))"),
     db.prepare('DELETE FROM products WHERE mock = 1'),

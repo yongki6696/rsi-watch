@@ -137,6 +137,19 @@ test('실제 런타임: 가격이 목표가 아래로 → 기록 + 암호화된 
   assert.equal(p.payload.url, `/#/w/${watchId}`);
   const d = await call('GET', `/api/watches/${watchId}`, { token });
   assert.deepEqual(d.data.watch.history.map((x) => x.p), [9900, 8800]);
+  // 받은 알림 (실제 D1 에서 json_each 로 넣고 지금 가격과 함께 읽기)
+  assert.equal((await call('GET', '/api/me', { token })).data.user.unread, 1);
+  const box = await call('GET', '/api/alerts', { token });
+  assert.equal(box.status, 200, JSON.stringify(box.data));
+  assert.equal(box.data.alerts.length, 1);
+  assert.equal(box.data.alerts[0].label, '🎯 목표가 도달');
+  assert.equal(box.data.alerts[0].nowPrice, 8800);
+  assert.equal(box.data.alerts[0].watchId, watchId);
+  assert.equal((await call('GET', '/api/me', { token })).data.user.unread, 0);
+  // 알림 규칙 바꾸기 (새로 더한 열)
+  const rule = await call('PATCH', `/api/watches/${watchId}`, { token, body: { alertRule: 'pct10' } });
+  assert.equal(rule.status, 200, JSON.stringify(rule.data));
+  assert.equal(rule.data.watch.alertRule, 'pct10');
 });
 
 test('실제 런타임: 예약 실행(cron) 처리기와 관리자 현황', async () => {
@@ -152,6 +165,17 @@ test('실제 런타임: 예약 실행(cron) 처리기와 관리자 현황', asyn
   assert.equal(after.watches, 1);
   assert.equal(after.devices, 1);
   assert.ok(after.apiCallsLastHour >= 2 && after.apiCallsLastHour <= after.apiHourlyLimit);
+  // 정리하지 않는 실행에서 평소 가격을 계산해 둔다 (실제 D1 의 CROSS JOIN·UPSERT)
+  assert.equal(after.lastRun.stats, 1, JSON.stringify(after.lastRun));
+  const me = await call('GET', '/api/me', { token });
+  assert.equal(me.data.watches[0].priceStats.low30, 8800, JSON.stringify(me.data.watches[0].priceStats));
+  assert.equal(me.data.watches[0].priceStats.high30, 9900);
+  const drops = await call('GET', '/api/feed?key=drops', { token });
+  assert.equal(drops.status, 200, JSON.stringify(drops.data));
+  assert.equal(drops.data.items.length, 1, '내가 추적하는 상품은 나에게 보인다');
+  assert.equal(drops.data.items[0].mine, true);
+  assert.equal(drops.data.items[0].recentDrop, 11);
+  assert.equal((await call('GET', '/api/feed?key=drops')).data.items.length, 0, '한 명만 추적하는 상품은 남에게 보이지 않는다');
   const denied = await call('GET', '/api/admin/stats', { headers: { 'X-Admin-Token': 'nope' } });
   assert.equal(denied.status, 403);
 });

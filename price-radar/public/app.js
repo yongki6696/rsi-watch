@@ -1,6 +1,7 @@
 /* 쿠팡 가격추적 — 휴대폰 화면 */
 import { $, h, add, fill, won, dir, arrow, absWon, pctStr, fmtDate, fmtShort, ago, minutesText, toast, stats } from './lib.js';
 import { PriceChart, RANGES, hoverText } from './chart.js';
+import { priceStats, verdict, verdictText, roundUsual, MIN_DAYS, LOW_DAYS, USUAL_DAYS } from './verdict.js';
 
 const S = {
   token: null,
@@ -52,22 +53,37 @@ async function newSession() {
   setPref('token', r.token);
 }
 
-async function loadMe() {
-  const d = await api('GET', '/api/me');
+function applyMe(d) {
   S.watches = d.watches;
   S.user = d.user;
   S.status = d.status;
+  renderBell();
+}
+
+async function loadMe() {
+  applyMe(await api('GET', '/api/me'));
   rerender();
 }
 
-const signature = (ws) => ws.map((w) => `${w.id}:${w.price}:${w.changedAt}:${w.status}:${w.targetPrice}:${w.notifyDrop}`).join('|');
+const signature = (ws) => ws.map((w) => `${w.id}:${w.price}:${w.changedAt}:${w.status}:${w.targetPrice}:${w.alertRule}:${w.priceStats ? w.priceStats.at : ''}`).join('|');
 async function poll() {
   if (document.hidden || !S.token) return;
   try {
     const d = await api('GET', '/api/me?lite=1');
-    if (signature(d.watches) !== signature(S.watches)) await loadMe();
-    else { S.status = d.status; S.user = d.user; renderStatusLine(); }
+    const changed = signature(d.watches) !== signature(S.watches);
+    applyMe(d);
+    if (changed) rerender(); else renderStatusLine();
   } catch { /* 다음 번에 */ }
+}
+
+// 위쪽 종 모양: 안 읽은 받은 알림 수
+function renderBell() {
+  const dot = $('#bell-dot');
+  if (!dot) return;
+  const n = (S.user && S.user.unread) || 0;
+  dot.hidden = !n;
+  dot.textContent = n > 9 ? '9+' : String(n);
+  $('#bell').setAttribute('aria-label', n ? `받은 알림 (새 알림 ${n}개)` : '받은 알림');
 }
 
 // ---------- 공통 조각 ----------
@@ -102,6 +118,58 @@ function openPriceInfo() {
 }
 const displayName = (w) => (w.kind === 'keyword' ? `‘${w.name}’ 최저가` : w.name || `상품 ${w.ref}`);
 
+// 가격이 내릴 때 알림 규칙 (서버 ALERT_RULES 와 같음, off = 끄기)
+const RULES = [
+  ['any', '조금이라도 내리면'],
+  ['pct5', '평소보다 5% 이상 쌀 때'],
+  ['pct10', '평소보다 10% 이상 쌀 때'],
+  ['low30', '30일 중 가장 쌀 때'],
+  ['off', '끄기 (목표가 알림만 받기)'],
+];
+
+// ---------- 친구에게 공유 ----------
+// 파트너스 링크를 남에게 보낼 때는 수수료를 받는다는 문구를 함께 넣어야 한다 (쿠팡 파트너스 운영 정책·공정위 지침)
+const SHARE_NOTE = '※ 이 링크는 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.';
+const plainName = (n) => String(n || '').replace(/^\[데모\]\s*/, '').trim();
+
+async function shareText(text, title) {
+  if (navigator.share) {
+    try { await navigator.share({ title, text }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('복사했어요. 카카오톡 대화방에 붙여넣어 보내세요.', { ms: 6000 });
+  } catch {
+    openSheet((sheet, close) => {
+      const ta = h('textarea', { class: 'share-text', readonly: true, 'aria-label': '보낼 내용' });
+      ta.value = text;
+      add(sheet, sheetHead('친구에게 보내기', close),
+        h('p', { class: 'muted', text: '아래 글을 길게 눌러 복사한 뒤 카카오톡에 붙여넣어 보내세요.' }), ta,
+        h('button', { class: 'btn wide', type: 'button', text: '닫기', onclick: close }));
+      setTimeout(() => { ta.focus(); ta.select(); }, 50);
+    });
+  }
+}
+
+function shareWatch(w) {
+  const st = stats(w);
+  const v = verdictOf(w, st);
+  const name = plainName(w.kind === 'keyword' ? w.bestName || w.name : w.name) || '쿠팡 상품';
+  const tags = [v && v.level !== 'young' ? verdictText(v) : null, st.atLow ? '추적 이후 최저가' : v && v.atLow30 ? '30일 최저가' : null].filter(Boolean);
+  const d = new Date();
+  shareText([
+    `[쿠팡 가격추적] ${name}`,
+    `판매가 ${won(st.price)}${tags.length ? ` · ${tags.join(' · ')}` : ''}`,
+    `(${d.getMonth() + 1}월 ${d.getDate()}일 기준, 와우·쿠폰 할인 전 가격)`,
+    w.url,
+    '',
+    `가격이 내리면 알려 주는 앱 👉 ${location.origin}`,
+    SHARE_NOTE,
+  ].join('\n'), name);
+}
+
+const shareApp = () => shareText(`쿠팡에서 찜해 둔 상품 가격이 내리면 알려 주는 앱이에요. 가격 변동을 주식 차트처럼 볼 수 있어요.\n👉 ${location.origin}`, (S.config && S.config.appName) || '쿠팡 가격추적');
+
 function thumb(src, label, size = '') {
   const box = h('div', { class: `thumb ${size}`, 'aria-hidden': 'true' });
   const ini = () => h('span', { class: 'ini', text: String(label || '?').replace(/^\[.*?\]\s*/, '').replace(/^‘/, '').slice(0, 1) });
@@ -119,11 +187,24 @@ function changeEl(st) {
   return h('div', { class: `chg ${dir(st.change)}` }, h('span', { class: `chg-pill ${dir(st.change)}` }, `${arrow(st.change)} ${absWon(st.change)} (${pctStr(st.changePct)})`));
 }
 
+// 평소 가격 통계: 상세 화면은 받아 온 전체 기록으로 바로 계산하고, 목록은 서버가 계산해 둔 값을 쓴다
+function psOf(w) {
+  if (Array.isArray(w.history) && w.history.length) {
+    const now = Date.now();
+    return { ...priceStats(w.history, now), at: now };
+  }
+  return w.priceStats || null;
+}
+const verdictOf = (w, st = stats(w)) => verdict(st.price, psOf(w));
+
 function badgesFor(w, st) {
+  const v = verdictOf(w, st);
+  const usual = v && v.level !== 'young' ? verdictText(v) : '';
   return [
     w.kind === 'keyword' ? badge('키워드', 'kw') : null,
+    usual ? badge(usual, v.level === 'cheap' ? 'low' : v.level === 'pricey' ? 'up' : '') : null,
     st.atTarget ? badge('목표가 도달', 'target') : null,
-    st.atLow ? badge('역대 최저', 'low') : null,
+    st.atLow ? badge('역대 최저', 'low') : v && v.atLow30 ? badge('30일 최저', 'low') : null,
     w.isRocket ? h('span', { class: 'rocket', text: '로켓배송' }) : null,
     w.status === 'pending' ? badge('가격 찾는 중') : null,
     w.status === 'not_found' ? badge('검색에서 못 찾음', 'err') : null,
@@ -266,15 +347,28 @@ function itemRow(it, actions, { link = false } = {}) {
     h('div', { class: 'item-actions' }, ...actions));
 }
 
+const mineFor = (it) => S.watches.find((w) => w.kind === 'product' && (w.ref === (it.vendorItemId ? `${it.productId}:${it.vendorItemId}` : it.productId)));
+
 // 특가 목록: 2열 상품 카드. 사진·이름·가격을 누르면 바로 쿠팡 구매 링크로
 function dealCard(it, feedKey) {
+  const mine = mineFor(it);
+  // 많이 내린 상품: 왜 이 목록에 있는지 (평소보다 N% / 최근 N원 내림 / 최저가)
+  const notes = feedKey === 'drops' ? [
+    it.belowUsual ? badge(`평소보다 ${it.belowUsual}% 저렴`, 'low') : it.recentDrop ? badge(`▼ ${it.recentDrop}% 내림`, 'low') : null,
+    it.atLow ? badge('역대 최저', 'low') : it.atLow30 ? badge('30일 최저', 'low') : null,
+  ].filter(Boolean) : [];
+  const was = feedKey === 'drops' ? (it.usual ? `평소 ${won(it.usual)}` : it.prevPrice ? won(it.prevPrice) : null) : null;
   return h('div', { class: 'gcard' },
     h('a', { class: 'gcard-link', ...buyAttrs(it.url) },
       thumb(it.image, it.name, 'sq'),
       h('div', { class: 'name', text: it.name }),
       h('div', { class: 'gprice', text: won(it.price) }),
+      was ? h('div', { class: it.usual ? 'muted' : 'gwas', text: was }) : null,
+      notes.length ? h('div', { class: 'gnote' }, ...notes) : null,
       it.isRocket ? h('span', { class: 'rocket', text: '로켓배송' }) : null),
-    h('button', { class: 'btn ghost small galarm', type: 'button', text: '🔔 가격 알림', onclick: () => addWatch({ kind: 'product', productId: it.productId, vendorItemId: it.vendorItemId, keyword: it.name, feedKey }) }));
+    mine
+      ? h('a', { class: 'btn ghost small galarm', href: `#/w/${mine.id}`, text: '📈 알림 중 · 차트' })
+      : h('button', { class: 'btn ghost small galarm', type: 'button', text: '🔔 가격 알림', onclick: () => addWatch({ kind: 'product', productId: it.productId, vendorItemId: it.vendorItemId, keyword: it.name, feedKey }) }));
 }
 
 export function openAdd(prefill = '', auto = false) {
@@ -402,8 +496,10 @@ function buildDetail() {
   E.stats = h('div', { class: 'stats' });
   E.target = h('input', { type: 'text', inputmode: 'numeric', class: 'input', placeholder: '예: 9900', 'aria-label': '목표가(원)' });
   E.targetClear = h('button', { class: 'btn ghost small', type: 'button', text: '지우기', onclick: () => saveWatch({ targetPrice: null }) });
-  E.notify = h('input', { type: 'checkbox' });
-  E.notify.addEventListener('change', () => saveWatch({ notifyDrop: E.notify.checked }));
+  E.rules = h('div', { class: 'opts', role: 'radiogroup', 'aria-label': '가격이 내릴 때 알림' },
+    ...RULES.map(([k, label]) => h('label', { class: 'opt' },
+      h('input', { type: 'radio', name: 'alert-rule', value: k, onchange: () => saveWatch({ alertRule: k }) }), h('span', { text: label }))));
+  E.verdict = h('section', { class: 'card verdict', 'aria-live': 'polite', hidden: true });
   E.results = h('section', { class: 'card section', hidden: true });
   E.table = h('table', { class: 'hist' });
   E.more = h('button', { class: 'btn ghost small', type: 'button', onclick: () => { D.histLimit += 50; updateDetail(false); } });
@@ -418,14 +514,18 @@ function buildDetail() {
         seg(RANGES.map(([k, l]) => [k, l]), S.range, (k) => { S.range = k; setPref('range', k); drawChart(true); updateStats(); }, '기간'),
         seg([['area', '라인'], ['candle', '캔들']], S.ctype, (k) => { S.ctype = k; setPref('ctype', k); drawChart(true); }, '차트 종류')),
       E.chart),
+    E.verdict,
     E.buy,
     E.stats,
     h('section', { class: 'card section' },
       h('h3', { text: '알림 설정' }),
+      h('div', { class: 'sub-h', text: '목표가' }),
       h('form', { class: 'inline', onsubmit: (e) => { e.preventDefault(); saveWatch({ targetPrice: E.target.value.replace(/[^\d]/g, '') || null }); } },
         E.target, h('span', { class: 'muted', text: '원 이하' }), h('button', { class: 'btn small', type: 'submit', text: '저장' }), E.targetClear),
-      h('label', { class: 'switch' }, E.notify, '가격이 내릴 때마다 알림 (같은 상품은 6시간에 한 번)'),
-      h('p', { class: 'fine', text: '판매가가 목표가 이하로 내려가면 항상 알려드려요 (와우·쿠폰 할인 전 가격 기준). 차트에 점선으로 표시돼요.' })),
+      h('p', { class: 'fine', text: '판매가가 목표가 이하로 내려가면 아래 설정과 상관없이 항상 알려드려요 (와우·쿠폰 할인 전 가격 기준). 차트에 점선으로 표시돼요.' }),
+      h('div', { class: 'sub-h', text: '가격이 내릴 때 알림' }),
+      E.rules,
+      h('p', { class: 'fine', text: `평소 가격은 최근 ${USUAL_DAYS}일 동안의 평균 판매가예요. 같은 상품은 6시간에 한 번까지만 알려드려요.` })),
     E.results,
     h('section', { class: 'card section' }, h('h3', { text: '가격 기록' }), E.table, E.more),
     h('div', { class: 'center' }, h('button', { class: 'btn danger small', type: 'button', text: '이 알림 삭제', onclick: removeWatch })),
@@ -481,6 +581,44 @@ function updateStats() {
     stat('마지막 확인', ago(w.lastFoundAt), S.status ? `약 ${minutesText(S.status.cycleMin || 60)}마다 확인` : ''));
 }
 
+// "지금 사도 될까?" — 평소 가격(최근 90일 평균)·30일 최저가와 지금 가격을 견준다
+function renderVerdict() {
+  const D = S.detail; const w = D.w; const E = D.els;
+  const st = stats(w);
+  const ps = psOf(w);
+  const v = verdict(st.price, ps);
+  E.verdict.hidden = !v;
+  if (!v) return;
+  const head = h('div', { class: 'v-q', text: '지금 사도 될까?' });
+  if (v.level === 'young') {
+    fill(E.verdict, head,
+      h('p', { class: 'v-main', text: `⏳ 아직 기록이 짧아요 (추적 ${v.days + 1}일째)` }),
+      h('p', { class: 'v-sub', text: `${MIN_DAYS}일 이상 가격을 지켜보면 평소 가격과 비교해 알려드려요.` }));
+    return;
+  }
+  const full30 = v.days >= LOW_DAYS;
+  const lowAll = st.atLow;
+  let main; let sub; let cls = v.level;
+  if (lowAll) { main = '👍 추적한 뒤로 가장 싼 가격이에요'; sub = '살 생각이 있었다면 지금이 좋은 때예요.'; cls = 'cheap'; } else if (v.atLow30) { main = '👍 최근 30일 중 가장 싼 가격이에요'; sub = '살 생각이 있었다면 지금이 좋은 때예요.'; cls = 'cheap'; } else if (v.level === 'cheap') { main = `🙂 평소보다 ${-v.pct}% 싸요`; sub = '평소 가격보다 싸게 살 수 있어요.'; } else if (v.level === 'usual') { main = '😐 평소 가격이에요'; sub = '급하지 않다면 알림을 걸어 두고 기다려 보세요.'; } else { main = `🤔 평소보다 ${v.pct}% 비싸요`; sub = '조금 기다리면 내릴 수 있어요. 아래 알림 설정에서 "평소보다 5% 이상 쌀 때"를 골라 보세요.'; }
+  // 30일(기록이 짧으면 추적한 동안) 최저~최고 막대 위에 지금 가격과 평소 가격
+  const lo = Math.min(full30 ? ps.low30 : st.minPrice ?? st.price, st.price);
+  const hi = Math.max(full30 ? ps.high30 : st.maxPrice ?? st.price, st.price);
+  const pos = (x) => (hi > lo ? Math.max(0, Math.min(100, ((x - lo) / (hi - lo)) * 100)) : 50);
+  const span = full30 ? '최근 30일' : '추적한 뒤로';
+  const fact = (k, val, s2) => h('div', { class: 'v-fact' }, h('div', { class: 'k', text: k }), h('div', { class: 'v', text: val }), s2 ? h('div', { class: 's', text: s2 }) : null);
+  fill(E.verdict, head,
+    h('p', { class: `v-main ${cls}`, text: main }),
+    h('p', { class: 'v-sub', text: sub }),
+    h('div', { class: 'v-facts' },
+      fact('평소 가격', won(roundUsual(ps.avg)), v.days >= USUAL_DAYS ? `최근 ${USUAL_DAYS}일 평균` : `추적한 ${v.days}일 평균`),
+      fact('지금 가격', won(st.price), verdictText(v))),
+    hi > lo ? h('div', { class: 'v-bar', role: 'img', 'aria-label': `${span} 최저 ${won(lo)}, 최고 ${won(hi)}, 지금 ${won(st.price)}` },
+      // 평소 표시는 '지금' 글자와 겹치지 않을 때만 이름을 붙인다
+      h('span', { class: `v-avg${Math.abs(pos(ps.avg) - pos(st.price)) >= 16 ? ' named' : ''}`, style: `left:${pos(ps.avg)}%` }), h('span', { class: 'v-now', style: `left:${pos(st.price)}%` })) : null,
+    hi > lo ? h('div', { class: 'v-scale' }, h('span', { text: `${span} 최저 ${won(lo)}` }), h('span', { text: `최고 ${won(hi)}` })) : null,
+    h('p', { class: 'fine', text: '와우·쿠폰 할인 전 판매가로 계산한 참고용 정보예요.' }));
+}
+
 function updateDetail(fit) {
   const D = S.detail;
   if (!D || !D.w) return;
@@ -500,11 +638,13 @@ function updateDetail(fit) {
   drawChart(fit);
   fill(E.buy, w.url ? buyLink(w.url, w.kind === 'keyword' ? '최저가 상품 쿠팡에서 구매하기' : '쿠팡에서 구매하기')
     : h('p', { class: 'fine center', text: w.kind === 'keyword' ? '다음 확인 때 최저가 상품의 구매 링크가 생겨요.' : '쿠팡 구매 링크를 만드는 중이에요. 잠시 후 다시 열어 주세요.' }),
+  w.url && st.price !== null ? h('button', { class: 'btn ghost wide', type: 'button', text: '💬 친구에게 공유하기', onclick: () => shareWatch(w) }) : null,
   w.url ? disclosure() : null);
+  renderVerdict();
   updateStats();
   if (document.activeElement !== E.target) E.target.value = w.targetPrice ? String(w.targetPrice) : '';
   E.targetClear.hidden = !w.targetPrice;
-  E.notify.checked = w.notifyDrop;
+  for (const r of E.rules.querySelectorAll('input')) r.checked = r.value === (w.alertRule || (w.notifyDrop ? 'any' : 'off'));
   const loading = !Array.isArray(w.history); // 목록에서 막 넘어와 상세 정보를 아직 받지 못한 상태
   if (w.kind === 'keyword') {
     E.results.hidden = false;
@@ -535,9 +675,13 @@ async function saveWatch(patch) {
     const r = await api('PATCH', `/api/watches/${D.id}`, patch);
     D.w = { ...D.w, ...r.watch, history: D.w.history, results: D.w.results };
     const i = S.watches.findIndex((x) => x.id === D.id);
-    if (i >= 0) S.watches[i] = { ...S.watches[i], targetPrice: D.w.targetPrice, notifyDrop: D.w.notifyDrop };
+    if (i >= 0) S.watches[i] = { ...S.watches[i], targetPrice: D.w.targetPrice, notifyDrop: D.w.notifyDrop, alertRule: D.w.alertRule };
     updateDetail(false);
     if (patch.targetPrice !== undefined) toast(patch.targetPrice ? `목표가 ${won(Number(patch.targetPrice))}을 저장했어요.` : '목표가를 지웠어요.');
+    if (patch.alertRule !== undefined) {
+      const label = (RULES.find(([k]) => k === patch.alertRule) || [])[1];
+      toast(patch.alertRule === 'off' ? '가격이 내릴 때 알림을 껐어요. 목표가 알림은 그대로 와요.' : `이제 "${label}" 알려드려요.`);
+    }
   } catch (e) { toast(e.message); }
 }
 
@@ -550,6 +694,56 @@ async function removeWatch() {
   } catch (e) { toast(e.message); }
 }
 
+// ---------- 받은 알림 ----------
+function alertNow(a) {
+  if (a.status === 'not_found') return h('div', { class: 'anow err-box', text: '지금은 쿠팡 검색에서 안 보여요 (품절·판매 종료일 수 있어요)' });
+  if (a.nowPrice === null) return h('div', { class: 'anow flat', text: '지금 가격을 확인하는 중이에요' });
+  const diff = a.nowPrice - a.price;
+  if (diff === 0) return h('div', { class: 'anow down', text: `지금도 ${won(a.nowPrice)}` });
+  return h('div', { class: `anow ${dir(diff)}`, text: `지금 ${won(a.nowPrice)} · ${absWon(diff)}원 ${diff < 0 ? '더 내렸어요' : '다시 올랐어요'}` });
+}
+
+function alertRow(a, isNew) {
+  const name = a.kind === 'keyword' ? `‘${a.name}’ 최저가` : plainName(a.name) || '상품';
+  const body = [
+    thumb(a.image, name, 'sm'),
+    h('div', { class: 'arow-main' },
+      h('div', { class: 'arow-top' }, h('b', { class: 'alabel' }, a.label, isNew ? h('span', { class: 'new-tag', text: 'NEW' }) : null), h('span', { class: 'muted', text: ago(a.createdAt) })),
+      h('div', { class: 'name small', text: name }),
+      h('div', { class: 'aprice', text: `알림 때 ${won(a.price)}${a.prevPrice ? ` (${won(a.prevPrice)}에서)` : ''}` }),
+      alertNow(a)),
+  ];
+  // 누르면 바로 쿠팡 구매 링크(파트너스)로, 오른쪽 '차트'는 이 앱의 가격 차트로
+  const main = a.url ? h('a', { class: 'arow-link', ...buyAttrs(a.url), 'aria-label': `${name} 쿠팡에서 보기` }, ...body)
+    : a.watchId ? h('a', { class: 'arow-link', href: `#/w/${a.watchId}` }, ...body) : h('div', { class: 'arow-link' }, ...body);
+  return h('div', { class: `arow${isNew ? ' new' : ''}` }, main,
+    a.watchId ? h('a', { class: 'chart-btn', href: `#/w/${a.watchId}`, 'aria-label': `${name} 가격 차트` }, chartIcon(), h('span', { text: '차트' })) : null);
+}
+
+async function showAlerts() {
+  S.view = 'alerts';
+  const list = h('section', { class: 'alist', 'aria-live': 'polite' }, h('p', { class: 'muted pad', text: '불러오는 중…' }));
+  fill($('#view'),
+    h('div', { class: 'page-head' }, h('h2', { text: '받은 알림' }),
+      h('p', { class: 'fine', text: '최근 30일 동안 보낸 가격 알림이에요. 알림을 받은 뒤 가격이 다시 바뀌었는지 지금 가격도 함께 보여 드려요.' })),
+    list,
+    disclosure());
+  let d;
+  try { d = await api('GET', '/api/alerts'); } catch (e) { fill(list, h('p', { class: 'err-box pad', text: e.message })); return; }
+  if (S.view !== 'alerts') return;
+  if (S.user) S.user.unread = 0;
+  renderBell();
+  if (!d.alerts.length) {
+    fill(list, h('div', { class: 'card empty' },
+      h('div', { class: 'empty-icon', text: '🔔' }),
+      h('h3', { text: '아직 받은 알림이 없어요' }),
+      h('p', { text: '가격이 내리거나 목표가에 닿으면 여기에 모아 둘게요. 휴대폰 알림을 켜지 않아도 여기서 볼 수 있어요.' }),
+      h('a', { class: 'btn ghost', href: '#/', text: '내 알림 목록 보기' })));
+    return;
+  }
+  fill(list, ...d.alerts.map((a) => alertRow(a, a.createdAt > d.seenAt)));
+}
+
 // ---------- 특가 ----------
 async function showDeals() {
   S.view = 'deals';
@@ -559,7 +753,9 @@ async function showDeals() {
     class: 'chip', type: 'button', role: 'tab', 'aria-selected': String(f.key === S.feedKey), text: f.label,
     onclick: () => { S.feedKey = f.key; showDeals(); },
   })));
-  fill($('#view'), chips, h('p', { class: 'price-note' }, `표시 가격은 ${PRICE_BASIS}예요. `, priceWhy()), h('p', { class: 'fine top', text: (S.config && S.config.disclosure) || '' }), list);
+  fill($('#view'), chips,
+    S.feedKey === 'drops' ? h('p', { class: 'price-note', text: `이 앱에서 여러 명이 추적하는 상품과 내 상품 중 평소(최근 ${USUAL_DAYS}일 평균)보다 많이 싸졌거나 최근에 크게 내린 상품이에요. 누가 추적하는지는 보이지 않아요.` }) : null,
+    h('p', { class: 'price-note' }, `표시 가격은 ${PRICE_BASIS}예요. `, priceWhy()), h('p', { class: 'fine top', text: (S.config && S.config.disclosure) || '' }), list);
   let feed = S.feeds[S.feedKey];
   if (!feed || Date.now() - feed.loadedAt > 5 * 60 * 1000) {
     try { feed = { ...(await api('GET', `/api/feed?key=${encodeURIComponent(S.feedKey)}`)), loadedAt: Date.now() }; S.feeds[S.feedKey] = feed; } catch (e) { fill(list, h('p', { class: 'err-box pad', text: e.message })); return; }
@@ -655,6 +851,7 @@ function showSettings() {
       h('h3', { text: '이 서비스' }),
       h('p', { class: 'fine', text: `${(S.config && S.config.appName) || '쿠팡 가격추적'}은 쿠팡이 운영하는 공식 서비스가 아니에요. 가격은 쿠팡 파트너스 API로 확인한 시점의 값이라 실제 결제 금액(쿠폰·카드 할인 등)과 다를 수 있어요.` }),
       S.config && S.config.mode === 'mock' ? h('p', { class: 'fine', text: '지금은 데모 모드예요 (가상 가격).' }) : null,
+      h('div', { class: 'btn-row' }, h('button', { class: 'btn ghost small', type: 'button', text: '💬 친구에게 이 앱 알려주기', onclick: shareApp })),
       disclosure(),
       h('p', null, h('a', { href: '/privacy.html', text: '개인정보 처리방침' })),
       h('button', { class: 'btn danger small', type: 'button', text: '내 데이터 모두 삭제', onclick: deleteAll })));
@@ -711,10 +908,13 @@ function route() {
     leaveDetail();
     if (hash.startsWith('#/deals')) showDeals();
     else if (hash.startsWith('#/settings')) showSettings();
+    else if (hash.startsWith('#/alerts')) showAlerts();
     else showHome();
   }
-  const tab = m ? 'home' : hash.startsWith('#/deals') ? 'deals' : hash.startsWith('#/settings') ? 'settings' : 'home';
+  const alerts = hash.startsWith('#/alerts');
+  const tab = m ? 'home' : hash.startsWith('#/deals') ? 'deals' : hash.startsWith('#/settings') ? 'settings' : alerts ? 'alerts' : 'home';
   for (const a of document.querySelectorAll('.tabbar a')) a.setAttribute('aria-current', a.dataset.tab === tab ? 'page' : 'false');
+  $('#bell').setAttribute('aria-current', alerts ? 'page' : 'false');
   $('#fab').hidden = Boolean(m) || tab !== 'home';
 }
 
