@@ -131,30 +131,53 @@ const productLink = (productId, itemId, vendorItemId) => {
   return `https://www.coupang.com/vp/products/${productId}${q ? `?${q}` : ''}`;
 };
 
-async function resolveShortLink(shortUrl) {
-  let current = shortUrl;
-  for (let hop = 0; hop < 4; hop++) {
-    if (!isShortLink(current) && !/(^|\.)coupang\.com$/i.test(new URL(current).hostname)) return null;
-    const res = await fetch(current, {
-      redirect: 'manual',
-      headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36' },
-      signal: AbortSignal.timeout(6000),
-    });
-    const loc = res.headers.get('location');
-    if (!loc) {
-      // 요즘 공유 링크는 302 대신 앱/웹으로 보내는 페이지를 준다 → 그 안의 상품 번호를 읽는다
-      if (res.ok && /text\/html/i.test(res.headers.get('content-type') || '')) return idsFromLinkPage(await res.text());
-      return null;
+/**
+ * 공유 단축 링크 → 상품·옵션 번호. 쿠팡이 가끔 늦거나 다르게 답하므로 한 번 더 시도하고,
+ * 끝내 못 읽으면 왜 못 읽었는지 diag 에 남긴다 (상태 코드, 넘어간 주소, 페이지 앞부분).
+ */
+async function resolveShortLink(shortUrl, diag = {}) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    diag.attempts = attempt;
+    try {
+      const p = await followShortLink(shortUrl, diag);
+      if (p) return p;
+    } catch (e) {
+      diag.error = String((e && e.message) || e).slice(0, 120);
     }
-    current = new URL(loc, current).href;
-    const p = parseProductUrl(current);
-    if (p) return p;
+    if (attempt === 1) await new Promise((r) => setTimeout(r, 400));
   }
   return null;
 }
 
-// 한 사람이 1시간에 쿠팡 검색을 부를 수 있는 횟수 (전체 호출 한도를 여러 사람이 나눠 쓰도록)
-const SEARCHES_PER_HOUR = 12;
+async function followShortLink(shortUrl, diag) {
+  let current = shortUrl;
+  for (let hop = 0; hop < 4; hop++) {
+    let host;
+    try { host = new URL(current).hostname; } catch { return null; }
+    if (!isShortLink(current) && !/(^|\.)coupang\.com$/i.test(host)) return null;
+    const res = await fetch(current, {
+      redirect: 'manual',
+      headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36' },
+      signal: AbortSignal.timeout(5000),
+    });
+    const type = res.headers.get('content-type') || '';
+    const loc = res.headers.get('location');
+    Object.assign(diag, { hop, status: res.status, type: type.slice(0, 60), location: loc ? loc.slice(0, 200) : null, snippet: null });
+    if (!loc) {
+      // 요즘 공유 링크는 302 대신 앱/웹으로 보내는 페이지를 준다 → 그 안의 상품 번호를 읽는다
+      if (!res.ok || !/text\/html/i.test(type)) return null;
+      const html = await res.text();
+      const ids = idsFromLinkPage(html);
+      if (!ids) diag.snippet = html.replace(/\s+/g, ' ').slice(0, 300);
+      return ids;
+    }
+    // 넘어가는 주소가 앱 주소(coupang://…)나 파트너스 링크여도 그 안의 번호를 읽는다
+    const p = parseProductUrl(new URL(loc, current).href) || idsFromLinkPage(loc);
+    if (p) return p;
+    current = new URL(loc, current).href;
+  }
+  return null;
+}
 
 // ---------------- 라우터 ----------------
 async function route(request, env, url) {
@@ -221,11 +244,14 @@ async function route(request, env, url) {
     let productId = parsed.productId;
     let vendorItemId = parsed.vendorItemId;
     let name = cleanName(body.name) || parsed.name;
+    const shortLink = Boolean(parsed.shortUrl);
     if (!productId && parsed.shortUrl) {
-      try {
-        const p = await resolveShortLink(parsed.shortUrl);
-        if (p) { productId = p.productId; vendorItemId = p.vendorItemId; }
-      } catch { /* 이름 검색으로 진행 */ }
+      const diag = {};
+      const p = await resolveShortLink(parsed.shortUrl, diag);
+      if (p) { productId = p.productId; vendorItemId = p.vendorItemId; } else {
+        // 못 읽은 이유를 남겨 둔다 (운영자가 원인을 볼 수 있게). 이름이 있으면 이름 검색으로 진행
+        await setMeta(db, 'last_link_error', JSON.stringify({ t: now, colo: (request.cf && request.cf.colo) || null, link: parsed.shortUrl.slice(0, 120), ...diag }));
+      }
     }
     const key = productId ? (vendorItemId ? `${productId}:${vendorItemId}` : productId) : null;
     const known = key ? await db.prepare('SELECT * FROM products WHERE id = ?').bind(key).first() : null;
@@ -233,9 +259,11 @@ async function route(request, env, url) {
       return json({ productId, vendorItemId, keyword: known.search_keyword, match: itemCard({ productId, vendorItemId, name: known.name, price: known.price, image: known.image, url: known.partner_url, isRocket: Boolean(known.is_rocket) }), results: [] });
     }
     if (!name && known && known.name) name = known.name;
-    if (!name) return json({ productId, needName: true, shortLink: Boolean(parsed.shortUrl) });
+    if (!name) return json({ productId, needName: true, shortLink });
     const keyword = keywordFromName(name) || name;
     const api = makeApi(env);
+    // 한 사람이 1시간에 쿠팡 검색을 부를 수 있는 횟수 (전체 호출 한도를 여러 사람이 나눠 쓰도록)
+    const perHour = intEnv(env, 'SEARCHES_PER_HOUR', 20, 1, 1000);
     let res;
     try {
       res = await searchCached(env, api, keyword, {
@@ -244,14 +272,14 @@ async function route(request, env, url) {
         hintProductId: productId,
         hintVendorItemId: vendorItemId,
         beforeCall: async () => {
-          if (!(await hitLimit(db, `search:${user.id}`, SEARCHES_PER_HOUR, HOUR, now))) throw Object.assign(new Error('limited'), { limited: true });
+          if (!(await hitLimit(db, `search:${user.id}`, perHour, HOUR, now))) throw Object.assign(new Error('limited'), { limited: true });
         },
       });
     } catch (e) {
       // 검색 한도에 걸려도 막지 않는다: 링크의 상품은 먼저 등록해 두고, 가격은 정기 확인 때 찾는다
-      if (e && e.limited) return json({ productId, vendorItemId, keyword, results: [], limited: true, unavailable: true, message: `지금은 검색을 많이 해서 바로 찾을 수 없어요 (1시간에 ${SEARCHES_PER_HOUR}번까지).` });
-      if (e && e.budget) return json({ productId, vendorItemId, keyword, results: [], budget: true, unavailable: true, message: e.message });
-      if (e instanceof ApiError) return json({ productId, vendorItemId, keyword, results: [], unavailable: true, message: '지금은 쿠팡에서 가격을 가져오지 못했어요. 잠시 후 다시 시도해 주세요.' });
+      if (e && e.limited) return json({ productId, vendorItemId, keyword, shortLink, results: [], limited: true, unavailable: true, message: `지금은 검색을 많이 해서 바로 찾을 수 없어요 (1시간에 ${perHour}번까지).` });
+      if (e && e.budget) return json({ productId, vendorItemId, keyword, shortLink, results: [], budget: true, unavailable: true, message: e.message });
+      if (e instanceof ApiError) return json({ productId, vendorItemId, keyword, shortLink, results: [], unavailable: true, message: '지금은 쿠팡에서 가격을 가져오지 못했어요. 잠시 후 다시 시도해 주세요.' });
       throw e;
     }
     await applyResults(env, keyword, res.items, now);

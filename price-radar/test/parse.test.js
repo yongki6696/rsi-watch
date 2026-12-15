@@ -8,6 +8,13 @@ test('공유 단축 링크가 302 대신 주는 페이지에서 상품·옵션 �
   assert.deepEqual(idsFromLinkPage(LINK_PAGE), { productId: '4760504199', itemId: '6064943053', vendorItemId: '73361761013', url: 'https://www.coupang.com/vp/products/4760504199' });
   assert.equal(idsFromLinkPage('<html><body>점검 중</body></html>'), null);
   assert.equal(idsFromLinkPage('할인율 100% 쿠폰 %E0%A4'), null); // 깨진 인코딩에도 오류 없이
+  // 넘어가는 주소가 앱 주소이거나 파트너스 상품 링크여도 읽는다
+  assert.deepEqual(idsFromLinkPage('coupang://product?pId=7657945479&itemId=1&vendorItemId=2'),
+    { productId: '7657945479', itemId: '1', vendorItemId: '2', url: 'https://www.coupang.com/vp/products/7657945479' });
+  assert.equal(idsFromLinkPage('https://link.coupang.com/re/AFFSDP?lptag=AF4405430&pageKey=319834306&itemId=1023216541&vendorItemId=70064597513').productId, '319834306');
+  assert.equal(idsFromLinkPage('https://link.coupang.com/re/AFFSDP?pageKey=319834306').productId, '319834306');
+  assert.equal(idsFromLinkPage('https://link.coupang.com/re/AFFSRP?lptag=AF4405430&pageKey=fashion'), null, '검색 결과 링크는 상품이 아니다');
+  assert.equal(idsFromLinkPage('https://link.coupang.com/re/AFFSDP?lptag=AF1&subpageKey=12345'), null);
 });
 
 test('쿠팡 앱 공유 문구에서 상품 번호와 이름을 뽑는다', () => {

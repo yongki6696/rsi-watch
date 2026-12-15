@@ -132,6 +132,7 @@ CLOUDFLARE_API_TOKEN=<배포 권한 토큰> npm run deploy:cli
 |---|---|---|
 | `APP_NAME` | 쿠팡 가격추적 | 앱 이름 |
 | `API_HOURLY_LIMIT` | 20 | 쿠팡 API 를 1시간에 최대 몇 번 부를지 (30 미만 권장) |
+| `SEARCHES_PER_HOUR` | 20 | 한 사람이 1시간에 쿠팡 검색을 부를 수 있는 횟수. 넘기면 링크의 상품만 먼저 등록하고 가격은 정기 확인 때 찾아요 |
 | `CHECK_INTERVAL_MIN` | 60 | 같은 상품을 다시 확인하기까지 최소 간격(분) |
 | `MAX_WATCHES_PER_USER` | 30 | 한 사람이 등록할 수 있는 알림 수 |
 | `MAX_PUSH_PER_RUN` | 8 | 한 번 실행(5분)에 보내는 푸시 수. 남은 알림은 다음 실행에 |

@@ -324,6 +324,7 @@ export function openAdd(prefill = '', auto = false) {
       }
       const parts = [];
       if (r.unavailable) parts.push(h('p', { class: r.limited || r.budget ? 'info-box' : 'err-box', text: r.message || '지금은 쿠팡에서 찾지 못했어요.' }));
+      if (r.unavailable && !r.productId && r.shortLink) parts.push(h('p', { class: 'fine', text: '공유 링크에서 상품을 바로 알아내지 못했어요. 잠시 후 다시 "찾기"를 눌러 보세요.' }));
       if (r.productId && !r.unavailable) parts.push(h('p', { class: 'muted', text: '링크의 상품이 검색 결과에 바로 보이지 않아요. 아래에서 고르거나, 그대로 등록하면 다음 확인 때 다시 찾아볼게요.' }));
       if (r.productId && r.keyword) {
         parts.push(h('button', { class: 'btn wide', type: 'button', text: r.unavailable ? '이 상품 먼저 등록하기' : '링크의 상품 그대로 등록', onclick: () => addWatch({ kind: 'product', productId: r.productId, vendorItemId: r.vendorItemId, keyword: r.keyword }, close) }));

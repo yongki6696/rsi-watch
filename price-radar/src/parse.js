@@ -27,7 +27,8 @@ export function idsFromLinkPage(html) {
   let s = String(html || '').slice(0, 200000).replace(/\\x([0-9a-f]{2})/gi, (_, x) => String.fromCharCode(parseInt(x, 16)));
   // 두세 번 겹쳐 인코딩된 값(%253D → %3D → =)도 풀린다. 글자 깨짐을 피하려고 ASCII 범위만 푼다.
   for (let i = 0; i < 3; i++) s = s.replace(/%([0-7][0-9a-f])/gi, (_, x) => String.fromCharCode(parseInt(x, 16)));
-  const pid = s.match(/[?&](?:productId|pId)=(\d{4,20})/) || s.match(PRODUCT_RE);
+  // 파트너스 상품 링크(/re/AFFSDP?...&pageKey=상품번호)로 넘어가는 경우도 읽는다
+  const pid = s.match(/[?&](?:productId|pId)=(\d{4,20})/) || s.match(PRODUCT_RE) || s.match(/AFFSDP\?(?:[^"'\s<>]*?&)?pageKey=(\d{4,20})/);
   if (!pid) return null;
   const item = s.match(/[?&]itemId=(\d{1,20})/);
   const vendor = s.match(/[?&]vendorItemId=(\d{1,20})/);

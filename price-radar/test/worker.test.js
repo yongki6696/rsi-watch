@@ -210,10 +210,10 @@ test('파트너스 링크를 못 만들면 일반 쿠팡 링크로 대신하지 
   assert.equal(s2.linksFixed, undefined);
 });
 
-test('검색 한도(1시간 12번)를 넘겨도 막지 않고, 링크의 상품을 먼저 등록하면 정기 확인 때 가격을 찾는다', async () => {
-  const env = makeEnv();
+test('검색 한도(1시간 20번)를 넘겨도 막지 않고, 링크의 상품을 먼저 등록하면 정기 확인 때 가격을 찾는다', async () => {
+  const env = makeEnv({ API_HOURLY_LIMIT: '100' });
   const token = await newUser(env);
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 20; i++) {
     const r = await call(env, 'POST', '/api/resolve', { token, body: { text: `없는물건${i} 상품` } });
     assert.equal(r.status, 200);
     assert.ok(!r.data.limited);
@@ -251,6 +251,64 @@ test('쿠팡 앱 공유 링크가 페이지로 와도 상품 번호를 알아낸
     assert.equal(r.data.needName, true, '이름이 없으면 이름만 물어본다 (검색 호출 없이)');
     assert.deepEqual(seen, ['https://link.coupang.com/a/abcDEF12']);
   } finally { globalThis.fetch = realFetch; }
+});
+
+/** link.coupang.com 요청만 가로채 차례대로 답한다 (답이 함수면 매번 그 함수로) */
+async function withLinkResponses(replies, fn) {
+  const realFetch = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (input, init) => {
+    const u = typeof input === 'string' ? input : input.url;
+    if (u.startsWith('https://link.coupang.com/')) {
+      seen.push(u);
+      const reply = typeof replies === 'function' ? replies : replies[Math.min(seen.length, replies.length) - 1];
+      return reply();
+    }
+    return realFetch(input, init);
+  };
+  try { return await fn(seen); } finally { globalThis.fetch = realFetch; }
+}
+const linkPage = () => new Response(LINK_PAGE, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+const busy = () => new Response('busy', { status: 503, headers: { 'Content-Type': 'text/plain' } });
+
+test('공유 링크를 처음에 못 읽으면 한 번 더 시도한다', async () => {
+  const env = makeEnv();
+  const token = await newUser(env);
+  await withLinkResponses([busy, linkPage], async (seen) => {
+    const r = await call(env, 'POST', '/api/resolve', { token, body: { text: 'https://link.coupang.com/a/retry1' } });
+    assert.equal(r.data.productId, '4760504199');
+    assert.equal(seen.length, 2);
+  });
+});
+
+test('공유 링크가 앱 주소로 넘어가도 상품 번호를 읽는다', async () => {
+  const env = makeEnv();
+  const token = await newUser(env);
+  const toApp = () => new Response(null, { status: 302, headers: { Location: 'coupang://product?pId=7657945479&itemId=11&vendorItemId=22' } });
+  await withLinkResponses([toApp], async () => {
+    const r = await call(env, 'POST', '/api/resolve', { token, body: { text: 'https://link.coupang.com/a/app1' } });
+    assert.equal(r.data.productId, '7657945479');
+  });
+});
+
+test('공유 링크를 끝내 못 읽으면 이유를 남기고, 검색 한도에 걸렸을 때 다시 해 보라고 알려 준다', async () => {
+  const env = makeEnv({ SEARCHES_PER_HOUR: '1', API_HOURLY_LIMIT: '100' });
+  const token = await newUser(env);
+  await call(env, 'POST', '/api/resolve', { token, body: { text: '한도 채우기용 물건' } });
+  await withLinkResponses(busy, async (seen) => {
+    const r = await call(env, 'POST', '/api/resolve', { token, body: { text: '쿠팡을 추천합니다!\n메종 향수 100ml\nhttps://link.coupang.com/a/fail1' } });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.limited, true);
+    assert.ok(!r.data.productId);
+    assert.equal(r.data.shortLink, true, '화면에서 "잠시 후 다시 찾기" 안내를 띄울 수 있게');
+    assert.match(r.data.message, /1시간에 1번까지/);
+    assert.equal(seen.length, 2, '한 번 더 시도한다');
+  });
+  const row = await env.DB.prepare("SELECT value FROM meta WHERE key = 'last_link_error'").first();
+  const err = JSON.parse(row.value);
+  assert.equal(err.status, 503);
+  assert.equal(err.attempts, 2);
+  assert.equal(err.link, 'https://link.coupang.com/a/fail1');
 });
 
 test('호출 한도: 정기 확인은 사용자 몫(30%)을 남기고, 다 쓰면 멈춘다', async () => {
