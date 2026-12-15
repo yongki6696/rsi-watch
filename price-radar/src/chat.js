@@ -129,11 +129,12 @@ export async function chatRoute({ request, env, url, ctx, auth, adminAuth, readJ
     const user = await auth(request, env);
     const body = await readJson(request);
     const nick = normalizeNick(body.nick);
-    const problem = nickProblem(nick);
-    if (problem) throw new HttpError(400, problem);
     const key = nickKey(nick);
     const cur = await db.prepare(`SELECT c.nick, c.role, c.muted, (SELECT user_id FROM chat_profiles WHERE nick_key = ?2) AS owner
         FROM (SELECT 1) LEFT JOIN chat_profiles c ON c.user_id = ?1`).bind(user.id, key).first();
+    // 운영자처럼 보이는 이름은 운영자 본인만 쓸 수 있다
+    const problem = nickProblem(nick, { admin: cur.role === 'admin' });
+    if (problem) throw new HttpError(400, problem);
     if (cur.owner && cur.owner !== user.id) throw new HttpError(409, TAKEN);
     if (cur.nick === nick) return json({ me: shapeMe(cur) });
     if (cur.nick) {

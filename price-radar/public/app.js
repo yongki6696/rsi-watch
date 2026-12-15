@@ -1192,16 +1192,17 @@ async function loadOlder() {
 function openNickSheet() {
   openSheet((sheet, close) => {
     const cur = C.me ? C.me.nick : '';
+    const rule = { admin: Boolean(C.me && C.me.admin) };
     const hint = `한글·영문·숫자 ${NICK_MIN}~${NICK_MAX}자 (띄어쓰기·기호 없이). 다른 사람과 같은 대화명은 쓸 수 없어요.`;
     const input = h('input', { class: 'input', type: 'text', maxlength: String(NICK_MAX), autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: '예: 알뜰쇼퍼', 'aria-label': '대화명', 'aria-describedby': 'nick-msg' });
     input.value = cur;
     const msg = h('p', { class: 'fine', id: 'nick-msg', 'aria-live': 'polite', text: hint });
     const ok = h('button', { class: 'btn wide', type: 'submit', text: cur ? '바꾸기' : '정하고 대화 시작하기' });
     const show = (text, bad) => { msg.textContent = text; msg.classList.toggle('err-text', bad); };
-    input.addEventListener('input', () => { const p = input.value.trim() ? nickProblem(input.value) : null; show(p || hint, Boolean(p)); });
+    input.addEventListener('input', () => { const p = input.value.trim() ? nickProblem(input.value, rule) : null; show(p || hint, Boolean(p)); });
     const form = h('form', { class: 'nick-form', onsubmit: async (e) => {
       e.preventDefault();
-      const p = nickProblem(input.value);
+      const p = nickProblem(input.value, rule);
       if (p) { show(p, true); input.focus(); return; }
       ok.disabled = true;
       try {

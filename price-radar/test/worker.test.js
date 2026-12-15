@@ -678,7 +678,7 @@ test('대화방: 대화명은 겹치지 않고, 새 글만 받아 가고, 내 �
   assert.equal(r.data.needNick, true);
 
   // 규칙에 안 맞는 대화명: 길이, 띄어쓰기·기호, 운영자·쿠팡 사칭, 욕설
-  for (const bad of ['가', '띄어 쓰기', '특수!', '운영자', '쿠팡맨', 'Admin1', '가격추적팀', '열한글자를넘는대화명들', '개새끼']) {
+  for (const bad of ['가', '띄어 쓰기', '특수!', '운영자', '관리인', '관리인2', '쿠팡맨', 'Admin1', '가격추적팀', '열한글자를넘는대화명들', '개새끼']) {
     r = await nick(env, a, bad);
     assert.equal(r.status, 400, bad);
   }
@@ -773,6 +773,14 @@ test('대화방 운영자: 새 글 알림, @대화명 답글 알림, 지우기·
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.deepEqual(r.data.profile, { nick: '용기', admin: true, muted: false });
   assert.equal((await call(env, 'POST', '/api/admin/chat', { body: { nick: '없는이름' }, headers: ADMIN_HDR })).status, 404);
+
+  // 운영자처럼 보이는 이름은 운영자 본인만 쓸 수 있고, 쿠팡처럼 보이는 이름은 운영자도 못 쓴다
+  assert.equal((await nick(env, u, '관리인')).status, 400);
+  r = await nick(env, op, '관리인');
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.me, { nick: '관리인', admin: true, muted: false });
+  assert.equal((await nick(env, op, '쿠팡관리인')).status, 400);
+  assert.equal((await nick(env, op, '용기')).status, 200);
 
   // 운영자·철수 기기에 알림 켜기 (시간대와 상관없이 바로 받게 밤에도 받기)
   for (const [t, name] of [[op, 'chat-op'], [u, 'chat-u']]) {
