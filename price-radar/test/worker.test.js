@@ -7,7 +7,7 @@ import worker from '../src/index.js';
 import { runChecks, flushPending } from '../src/checker.js';
 import { notifyAdmins, notifyMentioned } from '../src/chat.js';
 import { createD1, startFakePartners, makeSubscriptionKeys, decryptPush, makeVapidKeys, LINK_PAGE } from './helpers.js';
-import { sha256Hex } from '../src/util.js';
+import { sha256Hex, kstDay, kstDayStart } from '../src/util.js';
 
 const HOUR = 3600 * 1000;
 // 응답 뒤에 이어지는 일(ctx.waitUntil)을 모아 두었다가 settle() 로 끝날 때까지 기다린다
@@ -624,7 +624,7 @@ test('평소 가격은 정기 확인과 다른 실행에서 계산해 두고, �
   assert.equal(cfg.data.feeds[0].key, 'drops');
 });
 
-test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 표만 더한다 (v3 대화방 표, v4 알림 규칙·푸시 결과 열 포함)', async () => {
+test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 표만 더한다 (v3 대화방 표, v4 알림 규칙·푸시 결과 열, v5 방문자 표 포함)', async () => {
   const v1 = `CREATE TABLE users (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER, night_ok INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE watches (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, target_price INTEGER,
       notify_drop INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, last_notified_at INTEGER, UNIQUE (user_id, kind, ref));
@@ -634,6 +634,9 @@ test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 
   const env = makeEnv();
   env.DB._sqlite.exec(v1);
   env.DB._sqlite.prepare('INSERT INTO users (id, token_hash, created_at) VALUES (?, ?, ?)').run('old1', await sha256Hex(token), 1);
+  // 방문자를 세기 전에 왔던 사람: 처음 온 날(11/26 0시 30분)과 마지막으로 온 날(12/14 23시 59분, 한국 시간)로 어림한다
+  env.DB._sqlite.prepare('INSERT INTO users (id, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?)')
+    .run('old2', 'hash-old2', Date.UTC(2026, 10, 25, 15, 30), Date.UTC(2026, 11, 14, 14, 59));
   env.DB._sqlite.prepare("INSERT INTO watches (user_id, kind, ref, target_price, notify_drop, created_at) VALUES ('old1', 'keyword', '생수', 5000, 0, 1)").run();
   const me = await call(env, 'GET', '/api/me', { token });
   assert.equal(me.status, 200, JSON.stringify(me.data));
@@ -643,7 +646,10 @@ test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 
   assert.equal(me.data.user.unread, 0);
   const cols = env.DB._sqlite.prepare("SELECT name FROM pragma_table_info('watches')").all().map((r) => r.name);
   assert.ok(cols.includes('alert_rule'));
-  assert.equal(env.DB._sqlite.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '4');
+  assert.equal(env.DB._sqlite.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '5');
+  const visits = Object.fromEntries(env.DB._sqlite.prepare('SELECT day, n FROM visits').all().map((x) => [x.day, x.n]));
+  assert.deepEqual(visits, { '1970-01-01': 1, '2026-11-26': 1, '2026-12-14': 1, [kstDay(Date.now())]: 1 }, '지난 날짜는 기록으로 채우고, 오늘 온 old1 은 오늘 +1');
+  assert.ok(Number(env.DB._sqlite.prepare("SELECT value FROM meta WHERE key = 'visits_from'").get().value) > 0);
   const ucols = env.DB._sqlite.prepare("SELECT name FROM pragma_table_info('users')").all().map((r) => r.name);
   assert.ok(ucols.includes('alert_rule'));
   const scols = env.DB._sqlite.prepare("SELECT name FROM pragma_table_info('subscriptions')").all().map((r) => r.name);
@@ -661,6 +667,22 @@ test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 
   assert.equal(r.status, 200, JSON.stringify(r.data));
   const cols2 = env2.DB._sqlite.prepare("SELECT name FROM pragma_table_info('users')").all().map((x) => x.name);
   assert.ok(cols2.includes('alerts_seen_at'));
+});
+
+test('v4 → v5 업데이트는 쿼리를 적게 써서, 배포 뒤 첫 요청(내 알림 열기)도 무료 플랜 한도(50개) 안에 끝난다', async () => {
+  const env = makeEnv();
+  const token = await newUser(env);
+  // 업데이트 전(v4) 상태로 되돌린다: 방문자 표가 없고, 사람은 어제 마지막으로 왔다
+  const db = env.DB._sqlite;
+  db.exec("DROP TABLE visits; DELETE FROM meta WHERE key = 'visits_from'; UPDATE meta SET value = '4' WHERE key = 'schema_version'");
+  db.prepare('UPDATE users SET created_at = ?, last_seen_at = ?').run(Date.UTC(2026, 11, 14, 1), Date.UTC(2026, 11, 14, 2));
+  const env2 = { ...env, DB: createD1(db) };
+  const me = await call(env2, 'GET', '/api/me', { token });
+  assert.equal(me.status, 200, JSON.stringify(me.data));
+  assert.ok(env2.DB.count <= 40, `쿼리 ${env2.DB.count}개`);
+  assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '5');
+  const visits = Object.fromEntries(db.prepare('SELECT day, n FROM visits').all().map((x) => [x.day, x.n]));
+  assert.deepEqual(visits, { '2026-12-14': 1, [kstDay(Date.now())]: 1 });
 });
 
 // ---------- 문의·대화방 ----------
@@ -952,4 +974,57 @@ test('가격이 바뀔 때마다 알림: 오를 때도, 6시간 제한 없이 / 
   assert.equal(me.user.alertRule, 'off');
   await run(t0 + 8 * HOUR, [9000, 7000]);
   assert.equal(mine().length, 3, '끄면 가격 알림이 오지 않는다');
+});
+
+test('방문자 수: 한 사람(기기)은 하루에 한 번만 세고, 누적은 날마다 센 수를 더하며, 운영자만 본다', async () => {
+  const env = makeEnv();
+  const visits = () => Object.fromEntries(env.DB._sqlite.prepare('SELECT day, n FROM visits ORDER BY day').all().map((x) => [x.day, x.n]));
+  const today = kstDay(Date.now());
+  const yesterday = kstDay(Date.now() - 24 * HOUR);
+
+  // 처음 온 두 사람 (앱을 여러 번 열어도 하루에 한 번)
+  const a = await newUser(env);
+  const b = await newUser(env);
+  for (let i = 0; i < 3; i++) assert.equal((await call(env, 'GET', '/api/me', { token: a })).status, 200);
+  assert.deepEqual(visits(), { [today]: 2 });
+
+  // 이 일이 어제였던 것으로 돌려 놓고, 오늘 a 가 다시 오면 오늘 +1
+  env.DB._sqlite.prepare('UPDATE visits SET day = ?').run(yesterday);
+  env.DB._sqlite.prepare('UPDATE users SET created_at = created_at - ?, last_seen_at = last_seen_at - ?').run(24 * HOUR, 24 * HOUR);
+  await call(env, 'GET', '/api/me', { token: a });
+  await call(env, 'GET', '/api/me', { token: a });
+  assert.deepEqual(visits(), { [yesterday]: 2, [today]: 1 });
+
+  // 어젯밤 늦게 왔던 사람도 날짜가 바뀌었으니 오늘 +1
+  env.DB._sqlite.prepare('UPDATE users SET last_seen_at = ? WHERE token_hash = ?').run(kstDayStart(Date.now()) - 1, await sha256Hex(b));
+  const me = await call(env, 'GET', '/api/me', { token: b });
+  assert.equal(me.data.user.admin, false);
+  assert.deepEqual(visits(), { [yesterday]: 2, [today]: 2 });
+
+  // 운영자만 볼 수 있다
+  assert.equal((await call(env, 'GET', '/api/visitors')).status, 401);
+  const no = await call(env, 'GET', '/api/visitors', { token: b });
+  assert.equal(no.status, 403);
+  assert.equal(no.data.error, '운영자만 볼 수 있어요.');
+  assert.equal((await nick(env, a, '방문운영')).status, 200);
+  assert.equal((await call(env, 'GET', '/api/visitors', { token: a })).status, 403, '대화명만으로는 운영자가 아니다');
+  assert.equal((await call(env, 'POST', '/api/admin/chat', { body: { nick: '방문운영', role: 'admin' }, headers: ADMIN_HDR })).status, 200);
+  assert.equal((await call(env, 'GET', '/api/me', { token: a })).data.user.admin, true);
+
+  // 새로 온 사람 +1, 그 사람이 데이터를 지워도 센 수는 그대로
+  const c = await newUser(env);
+  assert.equal((await call(env, 'DELETE', '/api/me', { token: c })).status, 200);
+  const r = await call(env, 'GET', '/api/visitors', { token: a });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.today, 3);
+  assert.equal(r.data.yesterday, 2);
+  assert.equal(r.data.total, 5);
+  assert.equal(r.data.since, yesterday);
+  assert.equal(r.data.days.length, 7);
+  assert.deepEqual(r.data.days.slice(-2), [{ day: yesterday, n: 2 }, { day: today, n: 3 }]);
+  assert.ok(r.data.days.slice(0, 5).every((x) => x.n === 0));
+  assert.ok(r.data.exactFrom > 0);
+  assert.equal((await call(env, 'GET', '/api/admin/stats', { headers: ADMIN_HDR })).data.visitors.total, 5);
+  // 누가 왔는지는 남기지 않고 날짜별 합계만 둔다
+  assert.deepEqual(env.DB._sqlite.prepare("SELECT name FROM pragma_table_info('visits')").all().map((x) => x.name), ['day', 'n']);
 });

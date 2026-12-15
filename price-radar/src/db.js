@@ -1,7 +1,9 @@
 // D1(SQLite) 스키마. 배포 후 첫 요청 때 스스로 테이블을 만든다 (따로 명령어를 칠 필요 없음).
 // 버전이 오르면 새 테이블은 CREATE TABLE IF NOT EXISTS 로, 새 열은 COLUMNS 의 ALTER TABLE 로 더한다 (기존 데이터는 그대로).
 
-const SCHEMA_VERSION = '4';
+import { kstDay, kstDayStart } from './util.js';
+
+const SCHEMA_VERSION = '5';
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -111,6 +113,8 @@ const DDL = [
     reset_at INTEGER NOT NULL
   )`,
   'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)',
+  // (v5) 날마다 앱을 연 사람 수 (한국 날짜, 한 사람은 하루에 한 번만)
+  'CREATE TABLE IF NOT EXISTS visits (day TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0)',
   // (v2) 상품·검색어마다 계산해 둔 평소 가격(최근 90일 시간 가중 평균)과 30일 최저·최고가 — 목록에서 기록을 읽지 않으려고
   `CREATE TABLE IF NOT EXISTS price_stats (
     kind TEXT NOT NULL,
@@ -158,19 +162,53 @@ const DDL = [
   'CREATE INDEX IF NOT EXISTS chat_messages_t ON chat_messages (created_at)',
 ];
 
-// (v2) 이미 있는 테이블에 더하는 열
+// 이미 있는 테이블에 더하는 열 [더한 버전, 표, 열, 정의]. 그 버전보다 예전 데이터베이스에만 더한다
+// (무료 플랜은 요청 한 번에 쿼리 50개까지라, 이미 있는 열을 매번 확인하지 않는다)
 const COLUMNS = [
-  // 알림 규칙: every(가격이 바뀔 때마다, 오를 때도) | any(조금이라도 내리면) | pct5 | pct10(평소보다 5%·10% 이상 쌀 때) | low30(30일 중 가장 쌀 때). 끄기는 notify_drop = 0
-  ['watches', 'alert_rule', "TEXT NOT NULL DEFAULT 'any'"],
-  // 받은 알림을 마지막으로 본 시각 (안 읽은 알림 표시용)
-  ['users', 'alerts_seen_at', 'INTEGER NOT NULL DEFAULT 0'],
+  // (v2) 알림 규칙: every(가격이 바뀔 때마다, 오를 때도) | any(조금이라도 내리면) | pct5 | pct10(평소보다 5%·10% 이상 쌀 때) | low30(30일 중 가장 쌀 때). 끄기는 notify_drop = 0
+  [2, 'watches', 'alert_rule', "TEXT NOT NULL DEFAULT 'any'"],
+  // (v2) 받은 알림을 마지막으로 본 시각 (안 읽은 알림 표시용)
+  [2, 'users', 'alerts_seen_at', 'INTEGER NOT NULL DEFAULT 0'],
   // (v4) 이 사람이 새로 추가하는 상품에 쓸 알림 규칙 (설정에서 모든 상품에 한 번에 적용). off = 가격 알림 끔
-  ['users', 'alert_rule', "TEXT NOT NULL DEFAULT 'any'"],
+  [4, 'users', 'alert_rule', "TEXT NOT NULL DEFAULT 'any'"],
   // (v4) 기기마다 마지막 푸시 결과 (알림이 안 온다고 할 때 원인을 보려고)
-  ['subscriptions', 'last_try_at', 'INTEGER'],
-  ['subscriptions', 'last_status', 'INTEGER'],
-  ['subscriptions', 'last_ok_at', 'INTEGER'],
+  [4, 'subscriptions', 'last_try_at', 'INTEGER'],
+  [4, 'subscriptions', 'last_status', 'INTEGER'],
+  [4, 'subscriptions', 'last_ok_at', 'INTEGER'],
 ];
+
+// (v5) 방문자 수를 세기 전의 날짜는 남아 있는 기록(처음 온 날, 마지막으로 온 날)으로 채운다.
+// 이미 센 날은 더 큰 값을 남긴다 (여러 번 실행해도 같다)
+const VISITS_BACKFILL = `INSERT INTO visits (day, n)
+  SELECT day, COUNT(*) FROM (
+    SELECT id, strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', '+9 hours') AS day FROM users
+    UNION
+    SELECT id, strftime('%Y-%m-%d', last_seen_at / 1000, 'unixepoch', '+9 hours') FROM users WHERE last_seen_at IS NOT NULL
+  ) WHERE true GROUP BY day
+  ON CONFLICT(day) DO UPDATE SET n = MAX(visits.n, excluded.n)`;
+
+// 방문자: 한 사람(기기)을 한국 날짜로 하루에 한 번만 센다. 누가 왔는지는 남기지 않고 날짜별 합계만 둔다
+const PLUS_ONE = 'ON CONFLICT(day) DO UPDATE SET n = n + 1';
+/** 오늘 방문자 +1 (처음 온 사람) */
+export const countVisit = (db, now) => db.prepare(`INSERT INTO visits (day, n) VALUES (?, 1) ${PLUS_ONE}`).bind(kstDay(now));
+/** 이 사람이 오늘 처음 왔으면 +1. last_seen_at 을 바꾸는 문장과 같은 batch 에서, 그보다 먼저 실행한다 (동시에 와도 한 번만 센다) */
+export const countFirstVisit = (db, userId, now) => db.prepare(`INSERT INTO visits (day, n)
+  SELECT ?, 1 FROM users WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < ?) ${PLUS_ONE}`).bind(kstDay(now), userId, kstDayStart(now));
+
+const DAY = 24 * 3600 * 1000;
+/** 오늘·어제·누적 방문자와 최근 며칠 (없는 날은 0) */
+export async function visitorStats(db, now, days = 7) {
+  const sum = await db.prepare(`SELECT COALESCE(SUM(n), 0) AS total, MIN(day) AS since,
+      (SELECT value FROM meta WHERE key = 'visits_from') AS exact_from FROM visits`).first();
+  const { results } = await db.prepare('SELECT day, n FROM visits WHERE day >= ?').bind(kstDay(now - (days - 1) * DAY)).all();
+  const byDay = new Map(results.map((r) => [r.day, r.n]));
+  const list = [];
+  for (let i = days - 1; i >= 0; i--) { const day = kstDay(now - i * DAY); list.push({ day, n: byDay.get(day) || 0 }); }
+  return {
+    today: list[days - 1].n, yesterday: days > 1 ? list[days - 2].n : 0,
+    total: sum.total, since: sum.since, exactFrom: Number(sum.exact_from) || null, days: list,
+  };
+}
 
 const ready = new WeakMap();
 
@@ -178,12 +216,17 @@ const ready = new WeakMap();
 export async function ensureSchema(db) {
   const key = db._raw || db;
   if (ready.get(key)) return false;
+  let from = 0; // 지금 데이터베이스의 버전 (처음이면 0)
   try {
     const row = await db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").first();
     if (row && row.value === SCHEMA_VERSION) { ready.set(key, true); return false; }
+    from = (row && Number(row.value)) || 0;
   } catch { /* 테이블이 아직 없음 */ }
   await db.batch(DDL.map((sql) => db.prepare(sql)));
-  for (const [table, column, def] of COLUMNS) await addColumn(db, table, column, def);
+  for (const [since, table, column, def] of COLUMNS) if (since > from) await addColumn(db, table, column, def);
+  await db.prepare(VISITS_BACKFILL).run();
+  // 방문자를 정확히 세기 시작한 시각 (그 전은 어림값). 처음 한 번만 남긴다
+  await db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('visits_from', ?)").bind(String(Date.now())).run();
   await setMeta(db, 'schema_version', SCHEMA_VERSION);
   ready.set(key, true);
   return true;

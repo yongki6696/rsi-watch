@@ -70,6 +70,13 @@ export function kstHour(ms) {
   return new Date(ms + 9 * 3600 * 1000).getUTCHours();
 }
 
+const KST = 9 * 3600 * 1000;
+const DAY_MS = 24 * 3600 * 1000;
+/** 한국 날짜 'YYYY-MM-DD' */
+export const kstDay = (ms) => new Date(ms + KST).toISOString().slice(0, 10);
+/** 그 한국 날짜가 시작된 시각(0시) */
+export const kstDayStart = (ms) => Math.floor((ms + KST) / DAY_MS) * DAY_MS - KST;
+
 /** 정보통신망법상 야간(21시~다음날 8시) 여부 */
 export const isNight = (ms) => { const h = kstHour(ms); return h >= 21 || h < 8; };
 

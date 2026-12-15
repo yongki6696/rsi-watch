@@ -2,14 +2,14 @@
 //  - /api/* : 앱 API
 //  - 그 밖의 주소 : public/ 폴더의 화면 파일
 //  - 10분마다 : 가격 확인 (checker.js)
-import { ensureSchema, getMeta, setMeta, hitLimit, refreshWatchers, history, countingDb } from './db.js';
+import { ensureSchema, getMeta, setMeta, hitLimit, refreshWatchers, history, countingDb, countVisit, countFirstVisit, visitorStats } from './db.js';
 import { makeApi, partnersConfigured, Budget, ApiError, itemKey } from './coupang.js';
 import { parseInput, parseProductUrl, isShortLink, idsFromLinkPage, normalizeKeyword, keywordFromName, cleanName } from './parse.js';
 import { runChecks, searchCached, applyResults, refreshFeed, FEEDS, budgetPlan, testPush, ALERT_RULES } from './checker.js';
 import { verdict, roundUsual } from '../public/verdict.js';
 import { vapidKeys, validEndpoint } from './push.js';
 import { chatRoute, rememberDeleted } from './chat.js';
-import { json, HttpError, randomToken, sha256Hex, intEnv, toInt } from './util.js';
+import { json, HttpError, randomToken, sha256Hex, intEnv, toInt, kstDayStart } from './util.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -62,8 +62,13 @@ async function auth(request, env) {
   if (!m) throw new HttpError(401, '기기 정보가 없어요.', { relogin: true });
   const user = await env.DB.prepare('SELECT id, night_ok, last_seen_at, alerts_seen_at, alert_rule FROM users WHERE token_hash = ?').bind(await sha256Hex(m[1])).first();
   if (!user) throw new HttpError(401, '등록되지 않은 기기예요.', { relogin: true });
-  if (!user.last_seen_at || Date.now() - user.last_seen_at > HOUR) {
-    await env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(Date.now(), user.id).run();
+  // 마지막으로 온 시각은 1시간마다, 그리고 날짜가 바뀐 뒤 처음 왔을 때 고친다 (그때 오늘 방문자 +1)
+  const now = Date.now();
+  if (!user.last_seen_at || user.last_seen_at < kstDayStart(now) || now - user.last_seen_at > HOUR) {
+    await env.DB.batch([
+      countFirstVisit(env.DB, user.id, now),
+      env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(now, user.id),
+    ]);
   }
   return user;
 }
@@ -221,7 +226,10 @@ async function route(request, env, url, ctx) {
     if (!(await hitLimit(db, `sess:${clientIp(request)}`, 20, 24 * HOUR, now))) throw new HttpError(429, '이 네트워크에서 너무 많이 만들었어요. 내일 다시 시도해 주세요.');
     const id = randomToken(9);
     const token = randomToken(24);
-    await db.prepare('INSERT INTO users (id, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?)').bind(id, await sha256Hex(token), now, now).run();
+    await db.batch([
+      db.prepare('INSERT INTO users (id, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?)').bind(id, await sha256Hex(token), now, now),
+      countVisit(db, now),
+    ]);
     return json({ token, userId: id }, 201);
   }
 
@@ -234,9 +242,13 @@ async function route(request, env, url, ctx) {
       for (const w of watches) delete w.results;
       const counts = await db.prepare(`SELECT (SELECT COUNT(*) FROM subscriptions WHERE user_id = ?1) AS devices,
           (SELECT COUNT(*) FROM alerts WHERE user_id = ?1 AND created_at > ?2) AS unread,
-          (SELECT MAX(id) FROM chat_messages) AS chat_last`).bind(user.id, user.alerts_seen_at || 0).first();
+          (SELECT MAX(id) FROM chat_messages) AS chat_last,
+          (SELECT role FROM chat_profiles WHERE user_id = ?1) AS role`).bind(user.id, user.alerts_seen_at || 0).first();
       return json({
-        user: { id: user.id, nightOk: Boolean(user.night_ok), alertRule: user.alert_rule || 'any', devices: counts.devices, unread: counts.unread, chatLast: counts.chat_last || 0 },
+        user: {
+          id: user.id, nightOk: Boolean(user.night_ok), alertRule: user.alert_rule || 'any', devices: counts.devices, unread: counts.unread, chatLast: counts.chat_last || 0,
+          admin: counts.role === 'admin', // 운영자(대화방 운영자): 설정에 방문자 수가 보인다
+        },
         watches, status: await statusInfo(env), serverTime: now,
       });
     }
@@ -527,6 +539,14 @@ async function route(request, env, url, ctx) {
     return json(r);
   }
 
+  // 방문자 수 (운영자만): 오늘·어제·누적·최근 7일
+  if (m === 'GET' && pathname === '/api/visitors') {
+    const user = await auth(request, env);
+    const prof = await db.prepare('SELECT role FROM chat_profiles WHERE user_id = ?').bind(user.id).first();
+    if (!prof || prof.role !== 'admin') throw new HttpError(403, '운영자만 볼 수 있어요.');
+    return json(await visitorStats(db, now));
+  }
+
   if (pathname === '/api/admin/stats' && m === 'GET') {
     adminAuth(request, env);
     const q = async (sql, ...b) => (await db.prepare(sql).bind(...b).first()).n;
@@ -538,6 +558,7 @@ async function route(request, env, url, ctx) {
       mode: partnersConfigured(env) ? 'live' : 'mock',
       users: await q('SELECT COUNT(*) AS n FROM users'),
       activeUsers7d: await q('SELECT COUNT(*) AS n FROM users WHERE last_seen_at > ?', now - 7 * 24 * HOUR),
+      visitors: await visitorStats(db, now),
       watches: await q('SELECT COUNT(*) AS n FROM watches'),
       products: await q('SELECT COUNT(*) AS n FROM products WHERE watchers > 0'),
       keywords: await q('SELECT COUNT(*) AS n FROM keywords WHERE watchers > 0'),

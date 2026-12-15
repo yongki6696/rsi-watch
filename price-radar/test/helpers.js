@@ -12,8 +12,8 @@ function norm(v) {
 }
 
 /** Cloudflare D1 과 같은 모양(prepare/bind/first/all/run/batch)의 메모리 DB */
-export function createD1() {
-  const sqlite = new DatabaseSync(':memory:');
+// sqlite 를 넘기면 같은 데이터베이스를 새로 연결한 것처럼 쓴다 (배포 뒤 첫 요청 흉내)
+export function createD1(sqlite = new DatabaseSync(':memory:')) {
   const counter = { n: 0 }; // 실행된 문장 수 (무료 플랜 쿼리 한도 검사용)
   const make = (sql, params = []) => ({
     bind: (...p) => make(sql, p.map(norm)),

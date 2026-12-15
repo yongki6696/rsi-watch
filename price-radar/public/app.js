@@ -1,5 +1,5 @@
 /* 쿠팡 가격추적 — 휴대폰 화면 */
-import { $, h, add, fill, won, dir, arrow, absWon, pctStr, pad, fmtDate, fmtShort, ago, minutesText, toast, stats, groupByChange } from './lib.js';
+import { $, h, add, fill, won, dir, arrow, absWon, pctStr, pad, fmtDate, fmtShort, ago, minutesText, toast, stats, groupByChange, nf, HOUR } from './lib.js';
 import { PriceChart, RANGES, hoverText } from './chart.js';
 import { priceStats, verdict, verdictText, roundUsual, MIN_DAYS, LOW_DAYS, USUAL_DAYS } from './verdict.js';
 import { NICK_MIN, NICK_MAX, MSG_MAX, nickProblem, cleanMessage, MENTION_RE } from './chat-rules.js';
@@ -880,6 +880,7 @@ function showSettings() {
     }));
   const codeBox = h('code', { class: 'code', text: '••••••••' });
   fill($('#view'),
+    S.user && S.user.admin ? visitorsCard() : null,
     chatCard(),
     h('section', { class: 'card section' },
       h('h3', { text: '알림' }),
@@ -910,6 +911,83 @@ function showSettings() {
       disclosure(),
       h('p', null, h('a', { href: '/privacy.html', text: '개인정보 처리방침' })),
       h('button', { class: 'btn danger small', type: 'button', text: '내 데이터 모두 삭제', onclick: deleteAll })));
+}
+
+// ---------- 방문자 수 (운영자만) ----------
+const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
+// 'YYYY-MM-DD'(한국 날짜) → 월·일·요일
+function dayParts(day) {
+  const [y, mo, d] = day.split('-').map(Number);
+  return { m: mo, d, wd: WEEK[new Date(Date.UTC(y, mo - 1, d)).getUTCDay()] };
+}
+// 시각 → 한국 날짜·시 (기기 시간대와 상관없이)
+const kstDayOf = (ms) => new Date(ms + 9 * HOUR).toISOString().slice(0, 10);
+function kstWhen(ms) {
+  const t = new Date(ms + 9 * HOUR);
+  const hh = t.getUTCHours();
+  return `${t.getUTCMonth() + 1}월 ${t.getUTCDate()}일 ${hh < 12 ? '오전' : '오후'} ${hh % 12 || 12}시`;
+}
+
+function visitorsCard() {
+  const body = h('div', { class: 'vis' }, h('p', { class: 'muted', text: '불러오는 중…' }));
+  api('GET', '/api/visitors')
+    .then((d) => { if (body.isConnected) fill(body, visitorsBody(d)); })
+    .catch((e) => { if (body.isConnected) fill(body, h('p', { class: 'muted', text: e.message || '방문자 수를 불러오지 못했어요.' })); });
+  return h('section', { class: 'card section vis-card' },
+    h('div', { class: 'vis-head' }, h('h3', { text: '📊 방문자 수' }), h('span', { class: 'vis-only', text: '운영자만 보여요' })),
+    body);
+}
+
+function visitorsBody(d) {
+  const tile = (label, n, sub) => h('div', { class: 'vis-tile' },
+    h('span', { class: 'vis-label', text: label }),
+    h('b', { class: 'vis-num', text: `${nf.format(n)}명` }),
+    h('span', { class: 'vis-sub', text: sub }));
+  const since = d.since ? dayParts(d.since) : null;
+  const estimated = d.exactFrom && d.since && d.since < kstDayOf(d.exactFrom);
+  return [
+    h('div', { class: 'vis-tiles' },
+      tile('오늘 방문자', d.today, `어제 ${nf.format(d.yesterday)}명`),
+      tile('누적 방문자', d.total, since ? `${since.m}월 ${since.d}일부터` : '오늘부터')),
+    visitorsChart(d.days),
+    h('p', { class: 'fine', text: '앱을 연 사람(기기)을 한국 시간으로 하루에 한 번만 세요. 누적은 날마다 센 방문자를 모두 더한 수예요.' }),
+    estimated ? h('p', { class: 'fine', text: `${kstWhen(d.exactFrom)}부터 정확히 세고 있어요. 그 전은 남아 있는 기록(처음 온 날, 마지막으로 온 날)으로 어림한 값이라 실제보다 적을 수 있어요.` }) : null,
+  ];
+}
+
+// 최근 7일 막대: 오늘은 진하게, 값은 오늘과 가장 많은 날만 적고 나머지는 누르면(올리면) 위에 보여 준다. 표로도 볼 수 있다
+function visitorsChart(days) {
+  const last = days.length - 1;
+  const max = Math.max(1, ...days.map((x) => x.n));
+  let peak = -1;
+  days.forEach((x, i) => { if (x.n > 0 && (peak < 0 || x.n > days[peak].n)) peak = i; });
+  const label = (x, i) => { const p = dayParts(x.day); return `${i === last ? '오늘' : `${p.m}월 ${p.d}일 (${p.wd})`} ${nf.format(x.n)}명`; };
+  const readout = h('span', { class: 'vis-readout', 'aria-live': 'polite', text: label(days[last], last) });
+  const cols = [];
+  const pick = (i) => { readout.textContent = label(days[i], i); cols.forEach((c, j) => c.classList.toggle('on', j === i)); };
+  days.forEach((x, i) => {
+    const p = dayParts(x.day);
+    const pct = x.n ? Math.max(4, Math.round((x.n / max) * 100)) : 0;
+    const col = h('button', { type: 'button', class: `vis-col${i === last ? ' today' : ''}`, 'aria-label': `${p.m}월 ${p.d}일 ${p.wd}요일 ${x.n}명` },
+      h('span', { class: 'vis-plot' },
+        h('span', { class: 'vis-area' },
+          i === last || i === peak ? h('span', { class: 'vis-val', style: `bottom:${pct}%`, text: nf.format(x.n) }) : null,
+          pct ? h('i', { class: 'vis-bar', style: `height:${pct}%` }) : null)),
+      h('span', { class: 'vis-day', text: i === last ? '오늘' : p.wd }));
+    for (const ev of ['pointerenter', 'focus', 'click']) col.addEventListener(ev, () => pick(i));
+    cols.push(col);
+  });
+  const chart = h('div', { class: 'vis-cols' }, cols);
+  chart.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') pick(last); });
+  const rows = days.map((x, i) => [x, i]).reverse().map(([x, i]) => {
+    const p = dayParts(x.day);
+    return h('tr', null, h('td', { text: `${p.m}월 ${p.d}일 (${p.wd})${i === last ? ' 오늘' : ''}` }), h('td', { class: 'r', text: `${nf.format(x.n)}명` }));
+  });
+  return h('div', { class: 'vis-chart' },
+    h('div', { class: 'vis-chart-head' }, h('span', { class: 'vis-chart-title', text: '최근 7일' }), readout),
+    chart,
+    h('details', { class: 'vis-table' }, h('summary', { text: '날짜별 숫자 보기' }),
+      h('table', null, h('thead', null, h('tr', null, h('th', { text: '날짜' }), h('th', { class: 'r', text: '방문자' }))), h('tbody', null, rows))));
 }
 
 async function enterCode() {
