@@ -147,3 +147,6 @@ export function startFakePartners({ accessKey = 'test-access', secretKey = 'test
   });
   return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ srv, calls, state, base: `http://127.0.0.1:${srv.address().port}`, accessKey, secretKey })));
 }
+
+/** 쿠팡 앱 공유 링크(link.coupang.com/a/...)가 302 대신 주는 페이지와 같은 모양의 견본 (값이 \\xNN, %25XX 로 감싸여 있다) */
+export const LINK_PAGE = `<html><script>var appScheme='coupang\\x3A\\x2F\\x2Fmlp\\x3FflowId\\x3D7\\x26rUrl\\x3Dcoupang\\x253A\\x252F\\x252Fproduct\\x253FpId\\x253D4760504199\\x2526itemId\\x253D6064943053\\x2526vendorItemId\\x253D73361761013';var redirectWebUrl='https\\x3A\\x2F\\x2Fwww\\x2Ecoupang\\x2Ecom\\x2Fmlp\\x2Dapi\\x2Fv1\\x2Fnewweb\\x2FtrafficSplit\\x3FflowId\\x3D280\\x26productId\\x3D4760504199\\x26itemId\\x3D6064943053\\x26vendorItemId\\x3D73361761013';</script></html>`;

@@ -1,6 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseInput, normalizeKeyword, keywordFromName, cleanName, isShortLink } from '../src/parse.js';
+import { parseInput, normalizeKeyword, keywordFromName, cleanName, isShortLink, idsFromLinkPage } from '../src/parse.js';
+import { LINK_PAGE } from './helpers.js';
+
+
+test('공유 단축 링크가 302 대신 주는 페이지에서 상품·옵션 번호를 읽는다', () => {
+  assert.deepEqual(idsFromLinkPage(LINK_PAGE), { productId: '4760504199', itemId: '6064943053', vendorItemId: '73361761013', url: 'https://www.coupang.com/vp/products/4760504199' });
+  assert.equal(idsFromLinkPage('<html><body>점검 중</body></html>'), null);
+  assert.equal(idsFromLinkPage('할인율 100% 쿠폰 %E0%A4'), null); // 깨진 인코딩에도 오류 없이
+});
 
 test('쿠팡 앱 공유 문구에서 상품 번호와 이름을 뽑는다', () => {
   const r = parseInput('[쿠팡] 탐사 샘물 2L 12개 https://www.coupang.com/vp/products/7335597976?itemId=18741704367&vendorItemId=85873964906');

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import worker from '../src/index.js';
 import { runChecks } from '../src/checker.js';
-import { createD1, startFakePartners, makeSubscriptionKeys, decryptPush, makeVapidKeys } from './helpers.js';
+import { createD1, startFakePartners, makeSubscriptionKeys, decryptPush, makeVapidKeys, LINK_PAGE } from './helpers.js';
 
 const HOUR = 3600 * 1000;
 const ctx = { waitUntil: () => {} };
@@ -208,6 +208,49 @@ test('파트너스 링크를 못 만들면 일반 쿠팡 링크로 대신하지 
   // 한 시간 안에는 다시 찾지 않는다 (쿼리·호출 절약)
   const s2 = await runChecks(env, { now: Date.now() + 2 * 60 * 1000 });
   assert.equal(s2.linksFixed, undefined);
+});
+
+test('검색 한도(1시간 12번)를 넘겨도 막지 않고, 링크의 상품을 먼저 등록하면 정기 확인 때 가격을 찾는다', async () => {
+  const env = makeEnv();
+  const token = await newUser(env);
+  for (let i = 0; i < 12; i++) {
+    const r = await call(env, 'POST', '/api/resolve', { token, body: { text: `없는물건${i} 상품` } });
+    assert.equal(r.status, 200);
+    assert.ok(!r.data.limited);
+  }
+  const r = await call(env, 'POST', '/api/resolve', { token, body: { text: '[쿠팡] 테스트 샘물 2L 12개 https://www.coupang.com/vp/products/111?itemId=1&vendorItemId=2' } });
+  assert.equal(r.status, 200, '오류(429)로 막지 않는다');
+  assert.equal(r.data.limited, true);
+  assert.equal(r.data.unavailable, true);
+  assert.equal(r.data.productId, '111');
+  assert.equal(r.data.vendorItemId, '2');
+  assert.ok(r.data.keyword);
+  const w = await call(env, 'POST', '/api/watches', { token, body: { kind: 'product', productId: '111', vendorItemId: '2', keyword: r.data.keyword } });
+  assert.equal(w.status, 201);
+  assert.equal(w.data.watch.status, 'pending');
+  await runChecks(env, { now: Date.now() + 60 * 1000 });
+  const me = await call(env, 'GET', '/api/me', { token });
+  assert.equal(me.data.watches[0].price, fake.state.catalog[111].price); // 앞 테스트가 바꿔 둔 현재 가격
+  assert.equal(me.data.watches[0].status, 'ok');
+});
+
+test('쿠팡 앱 공유 링크가 페이지로 와도 상품 번호를 알아낸다', async () => {
+  const env = makeEnv();
+  const token = await newUser(env);
+  const realFetch = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (input, init) => {
+    const u = typeof input === 'string' ? input : input.url;
+    if (u.startsWith('https://link.coupang.com/')) { seen.push(u); return new Response(LINK_PAGE, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }); }
+    return realFetch(input, init);
+  };
+  try {
+    const r = await call(env, 'POST', '/api/resolve', { token, body: { text: '쿠팡을 추천합니다!\nhttps://link.coupang.com/a/abcDEF12' } });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.productId, '4760504199');
+    assert.equal(r.data.needName, true, '이름이 없으면 이름만 물어본다 (검색 호출 없이)');
+    assert.deepEqual(seen, ['https://link.coupang.com/a/abcDEF12']);
+  } finally { globalThis.fetch = realFetch; }
 });
 
 test('호출 한도: 정기 확인은 사용자 몫(30%)을 남기고, 다 쓰면 멈춘다', async () => {

@@ -4,7 +4,7 @@
 //  - 10분마다 : 가격 확인 (checker.js)
 import { ensureSchema, getMeta, setMeta, hitLimit, refreshWatchers, history, countingDb } from './db.js';
 import { makeApi, partnersConfigured, Budget, ApiError, itemKey } from './coupang.js';
-import { parseInput, parseProductUrl, isShortLink, normalizeKeyword, keywordFromName, cleanName } from './parse.js';
+import { parseInput, parseProductUrl, isShortLink, idsFromLinkPage, normalizeKeyword, keywordFromName, cleanName } from './parse.js';
 import { runChecks, searchCached, applyResults, refreshFeed, FEEDS, budgetPlan, sendToUser } from './checker.js';
 import { vapidKeys, validEndpoint } from './push.js';
 import { json, HttpError, randomToken, sha256Hex, intEnv, toInt } from './util.js';
@@ -141,13 +141,20 @@ async function resolveShortLink(shortUrl) {
       signal: AbortSignal.timeout(6000),
     });
     const loc = res.headers.get('location');
-    if (!loc) return null;
+    if (!loc) {
+      // 요즘 공유 링크는 302 대신 앱/웹으로 보내는 페이지를 준다 → 그 안의 상품 번호를 읽는다
+      if (res.ok && /text\/html/i.test(res.headers.get('content-type') || '')) return idsFromLinkPage(await res.text());
+      return null;
+    }
     current = new URL(loc, current).href;
     const p = parseProductUrl(current);
     if (p) return p;
   }
   return null;
 }
+
+// 한 사람이 1시간에 쿠팡 검색을 부를 수 있는 횟수 (전체 호출 한도를 여러 사람이 나눠 쓰도록)
+const SEARCHES_PER_HOUR = 12;
 
 // ---------------- 라우터 ----------------
 async function route(request, env, url) {
@@ -237,10 +244,12 @@ async function route(request, env, url) {
         hintProductId: productId,
         hintVendorItemId: vendorItemId,
         beforeCall: async () => {
-          if (!(await hitLimit(db, `search:${user.id}`, 12, HOUR, now))) throw new HttpError(429, '검색을 너무 자주 했어요. 잠시 후 다시 시도해 주세요.');
+          if (!(await hitLimit(db, `search:${user.id}`, SEARCHES_PER_HOUR, HOUR, now))) throw Object.assign(new Error('limited'), { limited: true });
         },
       });
     } catch (e) {
+      // 검색 한도에 걸려도 막지 않는다: 링크의 상품은 먼저 등록해 두고, 가격은 정기 확인 때 찾는다
+      if (e && e.limited) return json({ productId, vendorItemId, keyword, results: [], limited: true, unavailable: true, message: `지금은 검색을 많이 해서 바로 찾을 수 없어요 (1시간에 ${SEARCHES_PER_HOUR}번까지).` });
       if (e && e.budget) return json({ productId, vendorItemId, keyword, results: [], budget: true, unavailable: true, message: e.message });
       if (e instanceof ApiError) return json({ productId, vendorItemId, keyword, results: [], unavailable: true, message: '지금은 쿠팡에서 가격을 가져오지 못했어요. 잠시 후 다시 시도해 주세요.' });
       throw e;

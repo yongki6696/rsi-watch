@@ -89,7 +89,7 @@ a { color: inherit; }
 .btn.ghost { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
 .btn.ghost:active { background: #f1f5ff; }
 .btn.small { min-height: 32px; padding: 0 10px; font-size: 13px; }
-.btn.wide { width: 100%; margin-top: 10px; }
+.btn.wide { width: 100%; margin-top: 10px; white-space: normal; text-align: center; line-height: 1.35; padding-top: 8px; padding-bottom: 8px; overflow-wrap: anywhere; }
 .btn.danger { background: transparent; color: var(--err-text); border: 0; }
 .btn.buy { width: 100%; min-height: 52px; font-size: 17px; }
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
@@ -199,6 +199,7 @@ a { color: inherit; }
 .switch { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; margin: 10px 0 4px; }
 .switch input { width: 20px; height: 20px; flex: none; accent-color: var(--blue); }
 .err-box { color: var(--err-text); font-size: 13px; margin: 8px 0; }
+.info-box { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; font-size: 13px; line-height: 1.5; margin: 8px 0; }
 .ok-text { font-weight: 800; margin: 12px 0 4px; }
 table.hist { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
 table.hist th { text-align: left; font-weight: 600; color: var(--text-2); font-size: 12px; padding: 6px 4px; border-bottom: 1px solid var(--line); }

@@ -323,10 +323,11 @@ export function openAdd(prefill = '', auto = false) {
         return;
       }
       const parts = [];
-      if (r.unavailable) parts.push(h('p', { class: 'err-box', text: r.message || '지금은 쿠팡에서 찾지 못했어요.' }));
+      if (r.unavailable) parts.push(h('p', { class: r.limited || r.budget ? 'info-box' : 'err-box', text: r.message || '지금은 쿠팡에서 찾지 못했어요.' }));
       if (r.productId && !r.unavailable) parts.push(h('p', { class: 'muted', text: '링크의 상품이 검색 결과에 바로 보이지 않아요. 아래에서 고르거나, 그대로 등록하면 다음 확인 때 다시 찾아볼게요.' }));
       if (r.productId && r.keyword) {
-        parts.push(h('button', { class: 'btn wide', type: 'button', text: '링크의 상품 그대로 등록', onclick: () => addWatch({ kind: 'product', productId: r.productId, vendorItemId: r.vendorItemId, keyword: r.keyword }, close) }));
+        parts.push(h('button', { class: 'btn wide', type: 'button', text: r.unavailable ? '이 상품 먼저 등록하기' : '링크의 상품 그대로 등록', onclick: () => addWatch({ kind: 'product', productId: r.productId, vendorItemId: r.vendorItemId, keyword: r.keyword }, close) }));
+        if (r.unavailable) parts.push(h('p', { class: 'fine', text: '등록해 두면 가격은 보통 1시간 안에 자동으로 확인해요. 그동안 목록에는 "가격 찾는 중"으로 보여요.' }));
       }
       if (r.results && r.results.length) {
         parts.push(h('p', { class: 'list-title', text: r.productId ? '비슷한 상품' : '이 중에 찾는 상품이 있나요?' }));

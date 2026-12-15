@@ -19,6 +19,21 @@ export function parseProductUrl(u) {
   };
 }
 
+/**
+ * 쿠팡 앱 공유 링크(link.coupang.com/a/...)는 요즘 바로 넘기지(302) 않고, 앱이나 웹으로 보내는 작은 HTML 페이지를 준다.
+ * 그 페이지 스크립트 안에 상품 번호(productId 또는 pId)·itemId·vendorItemId 가 \xNN 과 %XX 로 감싸여 들어 있다.
+ */
+export function idsFromLinkPage(html) {
+  let s = String(html || '').slice(0, 200000).replace(/\\x([0-9a-f]{2})/gi, (_, x) => String.fromCharCode(parseInt(x, 16)));
+  // 두세 번 겹쳐 인코딩된 값(%253D → %3D → =)도 풀린다. 글자 깨짐을 피하려고 ASCII 범위만 푼다.
+  for (let i = 0; i < 3; i++) s = s.replace(/%([0-7][0-9a-f])/gi, (_, x) => String.fromCharCode(parseInt(x, 16)));
+  const pid = s.match(/[?&](?:productId|pId)=(\d{4,20})/) || s.match(PRODUCT_RE);
+  if (!pid) return null;
+  const item = s.match(/[?&]itemId=(\d{1,20})/);
+  const vendor = s.match(/[?&]vendorItemId=(\d{1,20})/);
+  return { productId: pid[1], itemId: item ? item[1] : null, vendorItemId: vendor ? vendor[1] : null, url: `https://www.coupang.com/vp/products/${pid[1]}` };
+}
+
 export function isShortLink(u) {
   try {
     const h = new URL(u).hostname.toLowerCase();
