@@ -374,7 +374,7 @@ test('만료된 푸시 구독(410)은 지운다', async () => {
   const token = await newUser(env);
   await call(env, 'POST', '/api/push/subscribe', { token, body: { endpoint: `${pushBase}/push/gone`, keys: { p256dh: subKeys.p256dh, auth: subKeys.auth } } });
   const r = await call(env, 'POST', '/api/push/test', { token, body: {} });
-  assert.equal(r.data.sent, 0);
+  assert.deepEqual(r.data, { devices: 1, sent: 0, codes: [410] }, '알림 서비스가 받지 않은 이유(코드)를 돌려준다');
   const me = await call(env, 'GET', '/api/me', { token });
   assert.equal(me.data.user.devices, 0);
 });
@@ -480,7 +480,11 @@ test('알림 키를 안 넣어도 서버가 한 번 만들어 계속 쓰고, 그
   const sub = await call(env, 'POST', '/api/push/subscribe', { token, body: { endpoint: `${pushBase}/push/auto`, keys: { p256dh: subKeys.p256dh, auth: subKeys.auth } } });
   assert.equal(sub.status, 201, JSON.stringify(sub.data));
   const r = await call(env, 'POST', '/api/push/test', { token, body: {} });
-  assert.equal(r.data.sent, 1);
+  assert.deepEqual(r.data, { devices: 1, sent: 1, codes: [201] });
+  // 기기마다 마지막 푸시 결과를 남긴다
+  const row = env.DB._sqlite.prepare('SELECT last_status, last_try_at, last_ok_at FROM subscriptions').get();
+  assert.equal(row.last_status, 201);
+  assert.ok(row.last_try_at > 0 && row.last_ok_at === row.last_try_at);
   const p = pushes.at(-1);
   assert.equal(p.path, '/push/auto');
   assert.equal(p.payload.title, '🔔 알림이 잘 와요');
@@ -620,7 +624,7 @@ test('평소 가격은 정기 확인과 다른 실행에서 계산해 두고, �
   assert.equal(cfg.data.feeds[0].key, 'drops');
 });
 
-test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 표만 더한다 (v3 대화방 표 포함)', async () => {
+test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 표만 더한다 (v3 대화방 표, v4 알림 규칙·푸시 결과 열 포함)', async () => {
   const v1 = `CREATE TABLE users (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER, night_ok INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE watches (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, target_price INTEGER,
       notify_drop INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, last_notified_at INTEGER, UNIQUE (user_id, kind, ref));
@@ -639,7 +643,12 @@ test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 
   assert.equal(me.data.user.unread, 0);
   const cols = env.DB._sqlite.prepare("SELECT name FROM pragma_table_info('watches')").all().map((r) => r.name);
   assert.ok(cols.includes('alert_rule'));
-  assert.equal(env.DB._sqlite.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '3');
+  assert.equal(env.DB._sqlite.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '4');
+  const ucols = env.DB._sqlite.prepare("SELECT name FROM pragma_table_info('users')").all().map((r) => r.name);
+  assert.ok(ucols.includes('alert_rule'));
+  const scols = env.DB._sqlite.prepare("SELECT name FROM pragma_table_info('subscriptions')").all().map((r) => r.name);
+  for (const c of ['last_try_at', 'last_status', 'last_ok_at']) assert.ok(scols.includes(c), c);
+  assert.equal(me.data.user.alertRule, 'any');
   const tables = env.DB._sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
   for (const t of ['alerts', 'price_stats', 'chat_profiles', 'chat_messages']) assert.ok(tables.includes(t), t);
   assert.equal(me.data.user.chatLast, 0);
@@ -887,4 +896,60 @@ test('대화방 글은 1년이 지나면 정리된다', async () => {
   await runChecks(env, { now: t0 + 5 * 60 * 1000 }); // 그다음 실행에서 통계·오래된 글 정리
   const left = env.DB._sqlite.prepare('SELECT body FROM chat_messages').all().map((r) => r.body);
   assert.deepEqual(left, ['최근 글']);
+});
+
+test('가격이 바뀔 때마다 알림: 오를 때도, 6시간 제한 없이 / 설정에서 모든 상품에 한 번에 적용·끄기', async () => {
+  fake.state.catalog[446] = { name: '변동알림 샴푸 1L', price: 10000, keywords: ['변동알림'] };
+  fake.state.catalog[447] = { name: '변동알림 린스 1L', price: 8000, keywords: ['변동알림'] };
+  const env = makeEnv();
+  const token = await newUser(env);
+  await call(env, 'PATCH', '/api/me', { token, body: { nightOk: true } });
+  await call(env, 'POST', '/api/push/subscribe', { token, body: { endpoint: `${pushBase}/push/every`, keys: { p256dh: subKeys.p256dh, auth: subKeys.auth } } });
+  await call(env, 'POST', '/api/resolve', { token, body: { text: '변동알림' } });
+  const a = (await call(env, 'POST', '/api/watches', { token, body: { kind: 'product', productId: '446', keyword: '변동알림' } })).data.watch;
+  assert.equal(a.alertRule, 'any', '처음에는 조금이라도 내리면');
+  // 내릴 때만 받는 다른 사람 (같은 상품)
+  const other = await newUser(env);
+  await call(env, 'POST', '/api/watches', { token: other, body: { kind: 'product', productId: '446', keyword: '변동알림' } });
+
+  // 설정에서 모든 상품을 '가격이 바뀔 때마다'로 → 앞으로 추가하는 상품도
+  assert.equal((await call(env, 'PATCH', '/api/me', { token, body: { alertRule: 'often' } })).status, 400);
+  const all = await call(env, 'PATCH', '/api/me', { token, body: { alertRule: 'every' } });
+  assert.deepEqual(all.data, { ok: true, alertRule: 'every', updated: 1 });
+  let me = (await call(env, 'GET', '/api/me', { token })).data;
+  assert.equal(me.user.alertRule, 'every');
+  assert.deepEqual(me.watches.map((w) => w.alertRule), ['every']);
+  const b = (await call(env, 'POST', '/api/watches', { token, body: { kind: 'product', productId: '447', keyword: '변동알림' } })).data.watch;
+  assert.equal(b.alertRule, 'every');
+  assert.equal((await call(env, 'GET', '/api/me', { token: other })).data.watches[0].alertRule, 'any', '다른 사람 설정은 그대로');
+
+  const mine = () => pushes.filter((p) => p.path === '/push/every').map((p) => p.payload);
+  const run = (t, prices) => { fake.state.catalog[446].price = prices[0]; fake.state.catalog[447].price = prices[1]; return runChecks(env, { now: t }); };
+  const t0 = Date.now();
+  // 오를 때도 알림
+  const s1 = await run(t0 + 2 * HOUR, [10500, 8000]);
+  assert.equal(s1.changes, 1, JSON.stringify(s1));
+  assert.deepEqual(mine().map((p) => p.title), ['▲ 500원 올랐어요 · 10,500원']);
+  assert.match(mine()[0].body, /판매가 10,000원 → 10,500원/);
+  // 2시간 뒤 내림 → 6시간 안이어도 알림
+  await run(t0 + 4 * HOUR, [9900, 8000]);
+  assert.equal(mine().at(-1).title, '▼ 600원 내렸어요 · 9,900원');
+  // 한 번에 하나는 오르고 하나는 내리면 하나로 묶는다
+  await run(t0 + 6 * HOUR, [10200, 7500]);
+  assert.equal(mine().length, 3);
+  assert.equal(mine().at(-1).title, '🔔 2개 알림의 가격이 바뀌었어요');
+
+  // 받은 알림에도 오름·내림이 모두 남는다. 내릴 때만 받는 사람에게는 내림만
+  const labels = (await call(env, 'GET', '/api/alerts', { token })).data.alerts.map((x) => x.label);
+  assert.deepEqual(labels.sort(), ['▲ 300원 오름', '▲ 500원 오름', '▼ 500원 내림', '▼ 600원 내림']);
+  assert.deepEqual((await call(env, 'GET', '/api/alerts', { token: other })).data.alerts.map((x) => x.label), ['▼ 600원 내림']);
+
+  // 모든 상품 알림 끄기 → 가격이 바뀌어도 조용히, 새 상품도 꺼진 채로
+  const off = await call(env, 'PATCH', '/api/me', { token, body: { alertRule: 'off' } });
+  assert.equal(off.data.updated, 2);
+  me = (await call(env, 'GET', '/api/me', { token })).data;
+  assert.deepEqual(me.watches.map((w) => w.alertRule), ['off', 'off']);
+  assert.equal(me.user.alertRule, 'off');
+  await run(t0 + 8 * HOUR, [9000, 7000]);
+  assert.equal(mine().length, 3, '끄면 가격 알림이 오지 않는다');
 });

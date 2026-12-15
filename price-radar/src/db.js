@@ -1,7 +1,7 @@
 // D1(SQLite) 스키마. 배포 후 첫 요청 때 스스로 테이블을 만든다 (따로 명령어를 칠 필요 없음).
 // 버전이 오르면 새 테이블은 CREATE TABLE IF NOT EXISTS 로, 새 열은 COLUMNS 의 ALTER TABLE 로 더한다 (기존 데이터는 그대로).
 
-const SCHEMA_VERSION = '3';
+const SCHEMA_VERSION = '4';
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -160,10 +160,16 @@ const DDL = [
 
 // (v2) 이미 있는 테이블에 더하는 열
 const COLUMNS = [
-  // 가격이 내릴 때 알림 규칙: any(조금이라도) | pct5 | pct10(평소보다 5%·10% 이상 쌀 때) | low30(30일 중 가장 쌀 때). 끄기는 notify_drop = 0
+  // 알림 규칙: every(가격이 바뀔 때마다, 오를 때도) | any(조금이라도 내리면) | pct5 | pct10(평소보다 5%·10% 이상 쌀 때) | low30(30일 중 가장 쌀 때). 끄기는 notify_drop = 0
   ['watches', 'alert_rule', "TEXT NOT NULL DEFAULT 'any'"],
   // 받은 알림을 마지막으로 본 시각 (안 읽은 알림 표시용)
   ['users', 'alerts_seen_at', 'INTEGER NOT NULL DEFAULT 0'],
+  // (v4) 이 사람이 새로 추가하는 상품에 쓸 알림 규칙 (설정에서 모든 상품에 한 번에 적용). off = 가격 알림 끔
+  ['users', 'alert_rule', "TEXT NOT NULL DEFAULT 'any'"],
+  // (v4) 기기마다 마지막 푸시 결과 (알림이 안 온다고 할 때 원인을 보려고)
+  ['subscriptions', 'last_try_at', 'INTEGER'],
+  ['subscriptions', 'last_status', 'INTEGER'],
+  ['subscriptions', 'last_ok_at', 'INTEGER'],
 ];
 
 const ready = new WeakMap();

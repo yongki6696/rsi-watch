@@ -341,4 +341,4 @@ body.chat-mode .searchbar, body.chat-mode .tabbar { display: none; }
 .err-text { color: var(--err-text); }
 .nick-form .input { width: 100%; }
 .nick-form .fine { margin: 8px 2px 4px; }
-.sheet p, .chat-notice, .chat-empty, .composer-note, .err-text { word-break: keep-all; overflow-wrap: anywhere; }
+.sheet p, .chat-notice, .chat-empty, .composer-note, .err-text, .fine, .toast { word-break: keep-all; overflow-wrap: anywhere; }

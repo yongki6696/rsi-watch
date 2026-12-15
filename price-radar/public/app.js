@@ -121,8 +121,9 @@ function openPriceInfo() {
 }
 const displayName = (w) => (w.kind === 'keyword' ? `‘${w.name}’ 최저가` : w.name || `상품 ${w.ref}`);
 
-// 가격이 내릴 때 알림 규칙 (서버 ALERT_RULES 와 같음, off = 끄기)
+// 가격 알림 규칙 (서버 ALERT_RULES 와 같음, off = 끄기). every 만 오를 때도 알린다
 const RULES = [
+  ['every', '가격이 바뀔 때마다 (오를 때도)'],
   ['any', '조금이라도 내리면'],
   ['pct5', '평소보다 5% 이상 쌀 때'],
   ['pct10', '평소보다 10% 이상 쌀 때'],
@@ -519,7 +520,7 @@ function buildDetail() {
   E.stats = h('div', { class: 'stats' });
   E.target = h('input', { type: 'text', inputmode: 'numeric', class: 'input', placeholder: '예: 9900', 'aria-label': '목표가(원)' });
   E.targetClear = h('button', { class: 'btn ghost small', type: 'button', text: '지우기', onclick: () => saveWatch({ targetPrice: null }) });
-  E.rules = h('div', { class: 'opts', role: 'radiogroup', 'aria-label': '가격이 내릴 때 알림' },
+  E.rules = h('div', { class: 'opts', role: 'radiogroup', 'aria-label': '가격 알림' },
     ...RULES.map(([k, label]) => h('label', { class: 'opt' },
       h('input', { type: 'radio', name: 'alert-rule', value: k, onchange: () => saveWatch({ alertRule: k }) }), h('span', { text: label }))));
   E.verdict = h('section', { class: 'card verdict', 'aria-live': 'polite', hidden: true });
@@ -546,7 +547,7 @@ function buildDetail() {
       h('form', { class: 'inline', onsubmit: (e) => { e.preventDefault(); saveWatch({ targetPrice: E.target.value.replace(/[^\d]/g, '') || null }); } },
         E.target, h('span', { class: 'muted', text: '원 이하' }), h('button', { class: 'btn small', type: 'submit', text: '저장' }), E.targetClear),
       h('p', { class: 'fine', text: '판매가가 목표가 이하로 내려가면 아래 설정과 상관없이 항상 알려드려요 (와우·쿠폰 할인 전 가격 기준). 차트에 점선으로 표시돼요.' }),
-      h('div', { class: 'sub-h', text: '가격이 내릴 때 알림' }),
+      h('div', { class: 'sub-h', text: '가격 알림' }),
       E.rules,
       h('p', { class: 'fine', text: `평소 가격은 최근 ${USUAL_DAYS}일 동안의 평균 판매가예요. 같은 상품은 6시간에 한 번까지만 알려드려요.` })),
     E.results,
@@ -703,7 +704,7 @@ async function saveWatch(patch) {
     if (patch.targetPrice !== undefined) toast(patch.targetPrice ? `목표가 ${won(Number(patch.targetPrice))}을 저장했어요.` : '목표가를 지웠어요.');
     if (patch.alertRule !== undefined) {
       const label = (RULES.find(([k]) => k === patch.alertRule) || [])[1];
-      toast(patch.alertRule === 'off' ? '가격이 내릴 때 알림을 껐어요. 목표가 알림은 그대로 와요.' : `이제 "${label}" 알려드려요.`);
+      toast(patch.alertRule === 'off' ? '가격 알림을 껐어요. 목표가 알림은 그대로 와요.' : `이제 "${label}" 알려드려요.`);
     }
   } catch (e) { toast(e.message); }
 }
@@ -722,8 +723,10 @@ function alertNow(a) {
   if (a.status === 'not_found') return h('div', { class: 'anow err-box', text: '지금은 쿠팡 검색에서 안 보여요 (품절·판매 종료일 수 있어요)' });
   if (a.nowPrice === null) return h('div', { class: 'anow flat', text: '지금 가격을 확인하는 중이에요' });
   const diff = a.nowPrice - a.price;
-  if (diff === 0) return h('div', { class: 'anow down', text: `지금도 ${won(a.nowPrice)}` });
-  return h('div', { class: `anow ${dir(diff)}`, text: `지금 ${won(a.nowPrice)} · ${absWon(diff)}원 ${diff < 0 ? '더 내렸어요' : '다시 올랐어요'}` });
+  const rose = a.prevPrice !== null && a.prevPrice !== undefined && a.price > a.prevPrice; // 오름 알림이었는지
+  if (diff === 0) return h('div', { class: `anow ${rose ? 'up' : 'down'}`, text: `지금도 ${won(a.nowPrice)}` });
+  const word = diff < 0 ? (rose ? '다시 내렸어요' : '더 내렸어요') : (rose ? '더 올랐어요' : '다시 올랐어요');
+  return h('div', { class: `anow ${dir(diff)}`, text: `지금 ${won(a.nowPrice)} · ${absWon(diff)}원 ${word}` });
 }
 
 function alertRow(a, isNew) {
@@ -840,6 +843,16 @@ async function disablePush() {
   } catch (e) { toast(e.message); }
 }
 
+// 시험 알림: 알림 서비스(애플·구글)가 받았는지까지 알려 준다
+async function testPushNow() {
+  try {
+    const r = await api('POST', '/api/push/test', {});
+    if (!r.devices) toast('이 기기가 알림 받을 곳으로 등록돼 있지 않아요. \'이 기기 알림 끄기\'를 누른 뒤 다시 켜 주세요.', { ms: 7000 });
+    else if (r.sent) toast('테스트 알림을 보냈어요. 몇 초 안에 안 오면 휴대폰 설정 → 알림에서 이 앱이 허용돼 있는지 확인해 주세요.', { ms: 7000 });
+    else toast(`알림 서비스가 받지 않았어요 (코드 ${r.codes.join(', ')}). '이 기기 알림 끄기'를 누른 뒤 다시 켜 주세요.`, { ms: 7000 });
+  } catch (e) { toast(e.message); }
+}
+
 // ---------- 설정 ----------
 function showSettings() {
   S.view = 'settings';
@@ -850,6 +863,21 @@ function showSettings() {
   const night = h('input', { type: 'checkbox' });
   night.checked = Boolean(S.user && S.user.nightOk);
   night.addEventListener('change', async () => { try { await api('PATCH', '/api/me', { nightOk: night.checked }); S.user.nightOk = night.checked; toast(night.checked ? '밤에도 바로 알려드릴게요.' : '밤 알림은 아침 8시에 모아서 보내요.'); } catch (e) { toast(e.message); } });
+  // 모든 상품의 알림 규칙을 한 번에 (앞으로 추가하는 상품에도 적용)
+  const allRule = (S.user && S.user.alertRule) || 'any';
+  const ruleBox = h('div', { class: 'opts', role: 'radiogroup', 'aria-label': '모든 상품 가격 알림' },
+    ...RULES.map(([k, label]) => {
+      const input = h('input', { type: 'radio', name: 'all-rule', value: k });
+      input.checked = k === allRule;
+      input.addEventListener('change', async () => {
+        try {
+          const r = await api('PATCH', '/api/me', { alertRule: k });
+          toast(k === 'off' ? '모든 상품의 가격 알림을 껐어요. 목표가 알림은 그대로 와요.' : `${r.updated ? `상품 ${r.updated}개 모두` : '모든 상품'} "${label}" 알려드려요.`, { ms: 4000 });
+          await loadMe();
+        } catch (e) { toast(e.message); showSettings(); }
+      });
+      return h('label', { class: 'opt' }, input, h('span', { text: label }));
+    }));
   const codeBox = h('code', { class: 'code', text: '••••••••' });
   fill($('#view'),
     chatCard(),
@@ -858,8 +886,11 @@ function showSettings() {
       h('p', null, '상태: ', h('b', { text: pushLine }), S.user && S.user.devices ? ` · 등록 기기 ${S.user.devices}대` : ''),
       h('div', { class: 'btn-row' },
         S.push === 'off' ? h('button', { class: 'btn', type: 'button', text: '알림 켜기', onclick: async () => { await enablePush(); showSettings(); } }) : null,
-        S.push === 'on' ? h('button', { class: 'btn ghost', type: 'button', text: '테스트 알림 보내기', onclick: async () => { try { const r = await api('POST', '/api/push/test', {}); toast(r.sent ? '테스트 알림을 보냈어요.' : '보낼 기기가 없어요. 알림을 다시 켜 주세요.'); } catch (e) { toast(e.message); } } }) : null,
+        S.push === 'on' ? h('button', { class: 'btn ghost', type: 'button', text: '테스트 알림 보내기', onclick: testPushNow }) : null,
         S.push === 'on' ? h('button', { class: 'btn ghost', type: 'button', text: '이 기기 알림 끄기', onclick: async () => { await disablePush(); showSettings(); } }) : null),
+      h('div', { class: 'sub-h', text: '가격 알림 (모든 상품)' }),
+      ruleBox,
+      h('p', { class: 'fine', text: '고르면 지금 있는 상품 모두와 앞으로 추가하는 상품에 적용돼요. 상품마다 따로 바꾸려면 상품의 차트 화면에서 고르세요.' }),
       h('label', { class: 'switch' }, night, '밤 9시~아침 8시에도 바로 받기'),
       h('p', { class: 'fine', text: '꺼 두면 밤사이 알림은 아침 8시 이후에 모아서 보내요.' }),
       isIos() && !standalone() ? h('p', { class: 'fine', text: '아이폰: Safari 공유 버튼 → "홈 화면에 추가" 후 그 아이콘으로 열어야 알림을 받을 수 있어요.' }) : null),

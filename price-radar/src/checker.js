@@ -158,7 +158,8 @@ async function checkTarget(env, api, target, now, { interval, minRemaining, fres
 
 function won(n) { return `${Math.round(n).toLocaleString('ko-KR')}원`; }
 
-export const ALERT_RULES = ['any', 'pct5', 'pct10', 'low30'];
+// every: 가격이 바뀔 때마다 (오를 때도, 6시간 제한 없이). 나머지는 내릴 때만
+export const ALERT_RULES = ['every', 'any', 'pct5', 'pct10', 'low30'];
 
 /**
  * 가격이 내렸을 때 이 사람의 알림 규칙에 맞는지 본다.
@@ -188,6 +189,7 @@ export function alertLabel(ch, hit) {
   if (hit.reason === 'target') return '🎯 목표가 도달';
   if (hit.reason === 'pct') return `📉 평소보다 ${hit.pct}% 저렴`;
   if (hit.reason === 'low30') return hit.full ? '⭐ 30일 최저가' : '⭐ 추적 이후 최저가';
+  if (hit.reason === 'rise') return `▲ ${won(ch.price - ch.prev)} 오름`;
   return `▼ ${won(ch.prev - ch.price)} 내림`;
 }
 
@@ -197,38 +199,44 @@ export function alertPayload(ch, watchId, hit) {
   const diff = ch.prev - ch.price;
   const title = hit.reason === 'target' ? `🎯 목표가 도달 · ${won(ch.price)}`
     : hit.reason === 'drop' ? `▼ ${won(diff)} 내렸어요 · ${won(ch.price)}`
-      : `${alertLabel(ch, hit)} · ${won(ch.price)}`;
+      : hit.reason === 'rise' ? `▲ ${won(-diff)} 올랐어요 · ${won(ch.price)}`
+        : `${alertLabel(ch, hit)} · ${won(ch.price)}`;
   const usual = hit.reason === 'pct' ? ` (평소 ${won(roundUsual(hit.usual))})` : '';
   return {
     title,
     body: ch.kind === 'keyword' ? `'${name}' 최저 판매가 ${won(ch.prev)} → ${won(ch.price)}${usual}` : `${name}\n판매가 ${won(ch.prev)} → ${won(ch.price)}${usual}`,
     url: `/#/w/${watchId}`,
     tag: `w${watchId}`,
+    ...(hit.reason === 'rise' ? { rise: true } : {}),
   };
 }
 
 /** 한 사람에게 여러 알림이 몰리면 하나로 묶는다 */
 function combine(payloads) {
   if (payloads.length === 1) return payloads[0];
-  return { title: `📉 ${payloads.length}개 알림의 가격이 내렸어요`, body: payloads.slice(0, 3).map((p) => p.title).join('\n'), url: '/#/', tag: 'multi' };
+  const n = payloads.length;
+  const ups = payloads.filter((p) => p.rise).length;
+  const title = ups === 0 ? `📉 ${n}개 알림의 가격이 내렸어요` : ups === n ? `📈 ${n}개 알림의 가격이 올랐어요` : `🔔 ${n}개 알림의 가격이 바뀌었어요`;
+  return { title, body: payloads.slice(0, 3).map((p) => p.title).join('\n'), url: '/#/', tag: 'multi' };
 }
 
 /**
  * 여러 사람에게 한 번에 보낸다 (구독 조회 1번, 만료 정리 1번).
  * @param {Map<string, object>} perUser 사람 → 보낼 내용
- * @returns {Promise<{sent:number, done:Set<string>, skipped:string[]}>} skipped: 이번 실행 한도 때문에 못 보낸 사람
+ * @returns {Promise<{sent:number, done:Set<string>, skipped:string[], tried:Array<[string, number]>}>} skipped: 이번 실행 한도 때문에 못 보낸 사람, tried: [기기, 응답 코드]
  */
 export async function sendMany(env, perUser, { maxPush = 8 } = {}) {
   const done = new Set(); const skipped = [];
-  if (!perUser.size) return { sent: 0, done, skipped };
+  if (!perUser.size) return { sent: 0, done, skipped, tried: [] };
   const keys = await vapidKeys(env);
-  if (!keys) { for (const u of perUser.keys()) done.add(u); return { sent: 0, done, skipped }; }
+  if (!keys) { for (const u of perUser.keys()) done.add(u); return { sent: 0, done, skipped, tried: [] }; }
   const db = env.DB;
   const users = [...perUser.keys()];
   const { results: subs } = await db.prepare(`SELECT endpoint, user_id, p256dh, auth FROM subscriptions WHERE user_id IN ${IN_JSON}`).bind(JSON.stringify(users)).all();
   const subject = env.VAPID_SUBJECT || (await getMeta(db, 'origin')) || 'mailto:admin@example.com';
   const vapidCache = new Map();
   const expired = [];
+  const tried = []; // [기기 주소, 응답 코드(실패하면 0)] — 알림이 안 온다고 할 때 원인을 보려고 남긴다
   let sent = 0; let attempts = 0;
   for (const u of users) {
     const mine = subs.filter((s) => s.user_id === u);
@@ -237,21 +245,39 @@ export async function sendMany(env, perUser, { maxPush = 8 } = {}) {
       attempts++;
       try {
         const status = await sendPush(keys, s, perUser.get(u), subject, vapidCache);
+        tried.push([s.endpoint, status]);
         if (status === 404 || status === 410) expired.push(s.endpoint);
         else if (status >= 200 && status < 300) sent++;
         else console.log(`[push] 응답 ${status}`);
       } catch (e) {
+        tried.push([s.endpoint, 0]);
         console.log('[push] 발송 실패:', e.message);
       }
     }
     done.add(u);
   }
-  if (expired.length) await db.prepare(`DELETE FROM subscriptions WHERE endpoint IN ${IN_JSON}`).bind(JSON.stringify(expired)).run();
-  return { sent, done, skipped };
+  const stmts = [];
+  if (tried.length) {
+    const now = Date.now();
+    const code = "(SELECT json_extract(value, '$[1]') FROM json_each(?2) WHERE json_extract(value, '$[0]') = subscriptions.endpoint)";
+    stmts.push(db.prepare(`UPDATE subscriptions SET last_try_at = ?1, last_status = ${code},
+        last_ok_at = CASE WHEN ${code} BETWEEN 200 AND 299 THEN ?1 ELSE last_ok_at END
+      WHERE endpoint IN (SELECT json_extract(value, '$[0]') FROM json_each(?2))`).bind(now, JSON.stringify(tried)));
+  }
+  if (expired.length) stmts.push(db.prepare(`DELETE FROM subscriptions WHERE endpoint IN ${IN_JSON}`).bind(JSON.stringify(expired)));
+  if (stmts.length === 1) await stmts[0].run();
+  else if (stmts.length) await db.batch(stmts);
+  return { sent, done, skipped, tried };
 }
 
 export async function sendToUser(env, userId, payload) {
   return (await sendMany(env, new Map([[userId, payload]]), { maxPush: 5 })).sent;
+}
+
+/** 시험 알림: 기기마다 알림 서비스(애플·구글 등)가 받았는지까지 돌려준다 */
+export async function testPush(env, userId, payload) {
+  const r = await sendMany(env, new Map([[userId, payload]]), { maxPush: 5 });
+  return { devices: r.tried.length, sent: r.sent, codes: r.tried.map(([, code]) => code) };
 }
 
 async function queuePending(env, rows, now) {
@@ -260,18 +286,20 @@ async function queuePending(env, rows, now) {
 }
 
 /**
- * 가격 변동 → 알림. 목표가 도달은 항상, 그 밖에는 사람마다 고른 규칙(조금이라도/평소보다 5%·10%/30일 최저)에 맞을 때
- * 같은 상품은 6시간에 한 번까지만. 보낸 알림은 "받은 알림"에 남긴다 (푸시를 안 켠 사람도 볼 수 있게).
+ * 가격 변동 → 알림. 목표가 도달은 항상, 그 밖에는 사람마다 고른 규칙에 맞을 때:
+ *  - 가격이 바뀔 때마다(every): 오를 때도 내릴 때도, 바뀔 때마다 (6시간 제한 없음)
+ *  - 조금이라도/평소보다 5%·10%/30일 최저: 내릴 때만, 같은 상품은 6시간에 한 번까지
+ * 보낸 알림은 "받은 알림"에 남긴다 (푸시를 안 켠 사람도 볼 수 있게).
  */
 export async function notifyChanges(env, changes, now = Date.now(), { maxPush = 8 } = {}) {
   const db = env.DB;
-  const drops = changes.filter((c) => c.prev !== null && c.price < c.prev);
-  if (!drops.length) return { sent: 0, deferred: 0, queued: 0, recorded: 0 };
+  const moved = changes.filter((c) => c.prev !== null && c.price !== c.prev);
+  if (!moved.length) return { sent: 0, deferred: 0, queued: 0, recorded: 0 };
   const key = (c) => `${c.kind}:${c.ref}`;
-  const byRef = new Map(drops.map((c) => [key(c), c]));
+  const byRef = new Map(moved.map((c) => [key(c), c]));
   const watches = [];
   for (const kind of ['product', 'keyword']) {
-    const refs = drops.filter((c) => c.kind === kind).map((c) => c.ref);
+    const refs = moved.filter((c) => c.kind === kind).map((c) => c.ref);
     if (!refs.length) continue;
     const { results } = await db.prepare(`SELECT w.id, w.kind, w.ref, w.user_id, w.target_price, w.notify_drop, w.alert_rule, w.last_notified_at, u.night_ok
         FROM watches w JOIN users u ON u.id = w.user_id WHERE w.kind = '${kind}' AND w.ref IN ${IN_JSON}`).bind(JSON.stringify(refs)).all();
@@ -280,7 +308,8 @@ export async function notifyChanges(env, changes, now = Date.now(), { maxPush = 
   const cooled = (w) => !w.last_notified_at || now - w.last_notified_at > 6 * HOUR;
   // 평소 가격·30일 최저가가 필요한 규칙이 있을 때만 기록을 읽는다 (쿼리 1번). 이번 변동(지금 시각의 점)은 빼고 계산
   const before = new Map();
-  const needStats = watches.filter((w) => w.notify_drop && cooled(w) && w.alert_rule && w.alert_rule !== 'any');
+  const isDrop = (w) => { const ch = byRef.get(key(w)); return ch.price < ch.prev; };
+  const needStats = watches.filter((w) => isDrop(w) && w.notify_drop && cooled(w) && w.alert_rule && !['any', 'every'].includes(w.alert_rule));
   if (needStats.length) {
     const points = await loadPoints(db, needStats.map((w) => byRef.get(key(w))), now - USUAL_DAYS * DAY);
     for (const [k, pts] of points) before.set(k, priceStats(pts.filter((x) => x.t < now), now));
@@ -290,7 +319,10 @@ export async function notifyChanges(env, changes, now = Date.now(), { maxPush = 
     const ch = byRef.get(key(w));
     const hitTarget = Boolean(w.target_price && ch.price <= w.target_price && ch.prev > w.target_price);
     let hit = hitTarget ? { reason: 'target' } : null;
-    if (!hit && w.notify_drop && cooled(w)) hit = ruleHit(w.alert_rule || 'any', ch, before.get(key(w)), now);
+    if (!hit && w.notify_drop) {
+      if (w.alert_rule === 'every') hit = { reason: ch.price > ch.prev ? 'rise' : 'drop' };
+      else if (ch.price < ch.prev && cooled(w)) hit = ruleHit(w.alert_rule || 'any', ch, before.get(key(w)), now);
+    }
     if (!hit) continue;
     const payload = alertPayload(ch, w.id, hit);
     notified.push(w.id);
@@ -361,7 +393,7 @@ export async function flushPending(env, now = Date.now(), { maxPush = 8 } = {}) 
     const chats = r.chats || 0;
     if (chats >= r.n) return { title: `💬 대화방 새 소식 ${r.n}건`, body: '앱에서 확인해 보세요.', url: '/#/chat', tag: 'chat-digest' };
     if (chats > 0) return { title: `🌙 밤사이 알림 ${r.n}건`, body: '가격 알림과 대화방 소식을 확인해 보세요.', url: '/#/', tag: 'digest' };
-    return { title: `🌙 가격 알림 ${r.n}건`, body: '가격이 내린 상품을 확인해 보세요.', url: '/#/', tag: 'digest' };
+    return { title: `🌙 가격 알림 ${r.n}건`, body: '가격이 바뀐 상품을 확인해 보세요.', url: '/#/', tag: 'digest' };
   };
   const perUser = new Map(results.map((r) => [r.user_id, r.n === 1 && single.has(r.last_id) ? single.get(r.last_id) : digest(r)]));
   const res = await sendMany(env, perUser, { maxPush });

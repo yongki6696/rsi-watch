@@ -5,7 +5,7 @@
 import { ensureSchema, getMeta, setMeta, hitLimit, refreshWatchers, history, countingDb } from './db.js';
 import { makeApi, partnersConfigured, Budget, ApiError, itemKey } from './coupang.js';
 import { parseInput, parseProductUrl, isShortLink, idsFromLinkPage, normalizeKeyword, keywordFromName, cleanName } from './parse.js';
-import { runChecks, searchCached, applyResults, refreshFeed, FEEDS, budgetPlan, sendToUser, ALERT_RULES } from './checker.js';
+import { runChecks, searchCached, applyResults, refreshFeed, FEEDS, budgetPlan, testPush, ALERT_RULES } from './checker.js';
 import { verdict, roundUsual } from '../public/verdict.js';
 import { vapidKeys, validEndpoint } from './push.js';
 import { chatRoute, rememberDeleted } from './chat.js';
@@ -60,7 +60,7 @@ async function readJson(request) {
 async function auth(request, env) {
   const m = (request.headers.get('Authorization') || '').match(/^Bearer\s+([\w-]{20,100})$/);
   if (!m) throw new HttpError(401, '기기 정보가 없어요.', { relogin: true });
-  const user = await env.DB.prepare('SELECT id, night_ok, last_seen_at, alerts_seen_at FROM users WHERE token_hash = ?').bind(await sha256Hex(m[1])).first();
+  const user = await env.DB.prepare('SELECT id, night_ok, last_seen_at, alerts_seen_at, alert_rule FROM users WHERE token_hash = ?').bind(await sha256Hex(m[1])).first();
   if (!user) throw new HttpError(401, '등록되지 않은 기기예요.', { relogin: true });
   if (!user.last_seen_at || Date.now() - user.last_seen_at > HOUR) {
     await env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(Date.now(), user.id).run();
@@ -236,13 +236,25 @@ async function route(request, env, url, ctx) {
           (SELECT COUNT(*) FROM alerts WHERE user_id = ?1 AND created_at > ?2) AS unread,
           (SELECT MAX(id) FROM chat_messages) AS chat_last`).bind(user.id, user.alerts_seen_at || 0).first();
       return json({
-        user: { id: user.id, nightOk: Boolean(user.night_ok), devices: counts.devices, unread: counts.unread, chatLast: counts.chat_last || 0 },
+        user: { id: user.id, nightOk: Boolean(user.night_ok), alertRule: user.alert_rule || 'any', devices: counts.devices, unread: counts.unread, chatLast: counts.chat_last || 0 },
         watches, status: await statusInfo(env), serverTime: now,
       });
     }
     if (m === 'PATCH') {
       const body = await readJson(request);
       if (body.nightOk !== undefined) await db.prepare('UPDATE users SET night_ok = ? WHERE id = ?').bind(body.nightOk ? 1 : 0, user.id).run();
+      if (body.alertRule !== undefined) {
+        // 모든 상품의 알림 규칙을 한 번에 바꾸고, 앞으로 추가하는 상품에도 쓴다
+        const rule = String(body.alertRule);
+        if (rule !== 'off' && !ALERT_RULES.includes(rule)) throw new HttpError(400, '알림 규칙이 올바르지 않아요.');
+        const res = await db.batch([
+          db.prepare('UPDATE users SET alert_rule = ? WHERE id = ?').bind(rule, user.id),
+          rule === 'off'
+            ? db.prepare('UPDATE watches SET notify_drop = 0 WHERE user_id = ?').bind(user.id)
+            : db.prepare('UPDATE watches SET notify_drop = 1, alert_rule = ? WHERE user_id = ?').bind(rule, user.id),
+        ]);
+        return json({ ok: true, alertRule: rule, updated: res[1].meta.changes });
+      }
       return json({ ok: true });
     }
     if (m === 'DELETE') {
@@ -384,9 +396,11 @@ async function route(request, env, url, ctx) {
         } catch { /* 다음에 다시 */ }
       }
     }
-    const row = await db.prepare(`INSERT INTO watches (user_id, kind, ref, target_price, created_at) VALUES (?, ?, ?, ?, ?)
+    // 새 상품은 설정에서 고른 알림 규칙으로 (이미 있던 상품을 다시 추가하면 규칙은 그대로)
+    const rule = user.alert_rule || 'any';
+    const row = await db.prepare(`INSERT INTO watches (user_id, kind, ref, target_price, created_at, notify_drop, alert_rule) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id, kind, ref) DO UPDATE SET target_price = COALESCE(excluded.target_price, watches.target_price) RETURNING id`)
-      .bind(user.id, kind, ref, target, now).first();
+      .bind(user.id, kind, ref, target, now, rule === 'off' ? 0 : 1, rule === 'off' ? 'any' : rule).first();
     await refreshWatchers(db, [{ kind, ref }]);
     const w = await db.prepare(`${WATCH_SQL} WHERE w.id = ?`).bind(row.id).first();
     return json({ watch: shapeWatch(w) }, 201);
@@ -509,8 +523,8 @@ async function route(request, env, url, ctx) {
   if (m === 'POST' && pathname === '/api/push/test') {
     const user = await auth(request, env);
     if (!(await hitLimit(db, `pushtest:${user.id}`, 5, HOUR, now))) throw new HttpError(429, '테스트 알림은 1시간에 5번까지예요.');
-    const sent = await sendToUser(env, user.id, { title: '🔔 알림이 잘 와요', body: '가격이 내리면 이렇게 알려드릴게요.', url: '/#/', tag: 'test' });
-    return json({ sent });
+    const r = await testPush(env, user.id, { title: '🔔 알림이 잘 와요', body: '가격이 바뀌면 이렇게 알려드릴게요.', url: '/#/', tag: 'test' });
+    return json(r);
   }
 
   if (pathname === '/api/admin/stats' && m === 'GET') {
