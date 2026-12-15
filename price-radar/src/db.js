@@ -177,23 +177,25 @@ const COLUMNS = [
   [4, 'subscriptions', 'last_ok_at', 'INTEGER'],
 ];
 
-// (v5) 방문자 수를 세기 전의 날짜는 남아 있는 기록(처음 온 날, 마지막으로 온 날)으로 채운다.
-// 이미 센 날은 더 큰 값을 남긴다 (여러 번 실행해도 같다)
+// 방문자: 한 사람(기기)을 한국 날짜로 하루에 한 번만 센다. 누가 왔는지는 남기지 않고 날짜별 합계만 둔다.
+// 운영자(대화방 운영자) 계정은 세지 않는다
+const NOT_OPERATOR = "id NOT IN (SELECT user_id FROM chat_profiles WHERE role = 'admin')";
+
+// (v5) 방문자 수를 세기 전의 날짜는 남아 있는 기록(처음 온 날, 마지막으로 온 날)으로 채운다. v5 로 올릴 때 한 번만 실행한다
 const VISITS_BACKFILL = `INSERT INTO visits (day, n)
   SELECT day, COUNT(*) FROM (
     SELECT id, strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', '+9 hours') AS day FROM users
     UNION
     SELECT id, strftime('%Y-%m-%d', last_seen_at / 1000, 'unixepoch', '+9 hours') FROM users WHERE last_seen_at IS NOT NULL
-  ) WHERE true GROUP BY day
+  ) WHERE ${NOT_OPERATOR} GROUP BY day
   ON CONFLICT(day) DO UPDATE SET n = MAX(visits.n, excluded.n)`;
 
-// 방문자: 한 사람(기기)을 한국 날짜로 하루에 한 번만 센다. 누가 왔는지는 남기지 않고 날짜별 합계만 둔다
 const PLUS_ONE = 'ON CONFLICT(day) DO UPDATE SET n = n + 1';
-/** 오늘 방문자 +1 (처음 온 사람) */
+/** 오늘 방문자 +1 (새 기기. 이때는 아직 운영자일 수 없다) */
 export const countVisit = (db, now) => db.prepare(`INSERT INTO visits (day, n) VALUES (?, 1) ${PLUS_ONE}`).bind(kstDay(now));
-/** 이 사람이 오늘 처음 왔으면 +1. last_seen_at 을 바꾸는 문장과 같은 batch 에서, 그보다 먼저 실행한다 (동시에 와도 한 번만 센다) */
+/** 이 사람이 오늘 처음 왔으면 +1 (운영자는 빼고). last_seen_at 을 바꾸는 문장과 같은 batch 에서, 그보다 먼저 실행한다 (동시에 와도 한 번만 센다) */
 export const countFirstVisit = (db, userId, now) => db.prepare(`INSERT INTO visits (day, n)
-  SELECT ?, 1 FROM users WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < ?) ${PLUS_ONE}`).bind(kstDay(now), userId, kstDayStart(now));
+  SELECT ?, 1 FROM users WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < ?) AND ${NOT_OPERATOR} ${PLUS_ONE}`).bind(kstDay(now), userId, kstDayStart(now));
 
 const DAY = 24 * 3600 * 1000;
 /** 오늘·어제·누적 방문자와 최근 며칠 (없는 날은 0) */
@@ -224,7 +226,7 @@ export async function ensureSchema(db) {
   } catch { /* 테이블이 아직 없음 */ }
   await db.batch(DDL.map((sql) => db.prepare(sql)));
   for (const [since, table, column, def] of COLUMNS) if (since > from) await addColumn(db, table, column, def);
-  await db.prepare(VISITS_BACKFILL).run();
+  if (from < 5) await db.prepare(VISITS_BACKFILL).run();
   // 방문자를 정확히 세기 시작한 시각 (그 전은 어림값). 처음 한 번만 남긴다
   await db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('visits_from', ?)").bind(String(Date.now())).run();
   await setMeta(db, 'schema_version', SCHEMA_VERSION);

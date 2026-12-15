@@ -676,6 +676,9 @@ test('v4 → v5 업데이트는 쿼리를 적게 써서, 배포 뒤 첫 요청(�
   const db = env.DB._sqlite;
   db.exec("DROP TABLE visits; DELETE FROM meta WHERE key = 'visits_from'; UPDATE meta SET value = '4' WHERE key = 'schema_version'");
   db.prepare('UPDATE users SET created_at = ?, last_seen_at = ?').run(Date.UTC(2026, 11, 14, 1), Date.UTC(2026, 11, 14, 2));
+  // 운영자 계정은 지난 날짜를 채울 때도 빼고 센다
+  db.prepare('INSERT INTO users (id, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?)').run('op1', 'hash-op1', Date.UTC(2026, 11, 12, 1), Date.UTC(2026, 11, 13, 1));
+  db.prepare("INSERT INTO chat_profiles (user_id, nick, nick_key, role, created_at, updated_at) VALUES ('op1', '운영', '운영', 'admin', 0, 0)").run();
   const env2 = { ...env, DB: createD1(db) };
   const me = await call(env2, 'GET', '/api/me', { token });
   assert.equal(me.status, 200, JSON.stringify(me.data));
@@ -1010,6 +1013,12 @@ test('방문자 수: 한 사람(기기)은 하루에 한 번만 세고, 누적�
   assert.equal((await call(env, 'GET', '/api/visitors', { token: a })).status, 403, '대화명만으로는 운영자가 아니다');
   assert.equal((await call(env, 'POST', '/api/admin/chat', { body: { nick: '방문운영', role: 'admin' }, headers: ADMIN_HDR })).status, 200);
   assert.equal((await call(env, 'GET', '/api/me', { token: a })).data.user.admin, true);
+
+  // 운영자는 세지 않는다: 어제 왔던 것으로 돌려 놓고 다시 와도 오늘 수는 그대로
+  env.DB._sqlite.prepare('UPDATE users SET last_seen_at = ? WHERE token_hash = ?').run(kstDayStart(Date.now()) - HOUR, await sha256Hex(a));
+  await call(env, 'GET', '/api/me', { token: a });
+  assert.deepEqual(visits(), { [yesterday]: 2, [today]: 2 }, '운영자는 세지 않는다');
+  assert.ok(env.DB._sqlite.prepare('SELECT last_seen_at FROM users WHERE token_hash = ?').get(await sha256Hex(a)).last_seen_at >= kstDayStart(Date.now()), '마지막으로 온 시각은 고친다');
 
   // 새로 온 사람 +1, 그 사람이 데이터를 지워도 센 수는 그대로
   const c = await newUser(env);

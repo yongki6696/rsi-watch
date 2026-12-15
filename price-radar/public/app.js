@@ -950,7 +950,7 @@ function visitorsBody(d) {
       tile('오늘 방문자', d.today, `어제 ${nf.format(d.yesterday)}명`),
       tile('누적 방문자', d.total, since ? `${since.m}월 ${since.d}일부터` : '오늘부터')),
     visitorsChart(d.days),
-    h('p', { class: 'fine', text: '앱을 연 사람(기기)을 한국 시간으로 하루에 한 번만 세요. 누적은 날마다 센 방문자를 모두 더한 수예요.' }),
+    h('p', { class: 'fine', text: '앱을 연 사람(기기)을 한국 시간으로 하루에 한 번만 세요. 누적은 날마다 센 방문자를 모두 더한 수예요. 운영자 계정(지금 이 기기)은 세지 않아요.' }),
     estimated ? h('p', { class: 'fine', text: `${kstWhen(d.exactFrom)}부터 정확히 세고 있어요. 그 전은 남아 있는 기록(처음 온 날, 마지막으로 온 날)으로 어림한 값이라 실제보다 적을 수 있어요.` }) : null,
   ];
 }
