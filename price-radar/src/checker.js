@@ -304,6 +304,10 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
   summary.sent += await flushPending(env, now, { maxPush });
   const interval = intEnv(env, 'CHECK_INTERVAL_MIN', 60, 10, 24 * 60) * MIN;
 
+  let last = null;
+  try { last = JSON.parse((await getMeta(db, 'last_run')) || 'null'); } catch { /* 무시 */ }
+  const hourly = !last || !last.hourlyAt || now - last.hourlyAt >= HOUR;
+
   let allowance = 2; let minRemaining = 0;
   if (!api.mock) {
     const plan = budgetPlan(api.budget.limit);
@@ -315,7 +319,17 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
   if (fresh) api = withRunCache(api);
 
   const changes = [];
-  if (allowance > 0) {
+  // 등록할 때 파트너스 링크 변환이 실패한 상품은 한 시간에 한 번 다시 만든다 (할 일이 없으면 API 호출 없음)
+  if (hourly && allowance > 0 && !api.mock) {
+    try {
+      const fixed = await repairPartnerLinks(env, api, minRemaining);
+      if (fixed !== null) { summary.calls++; summary.linksFixed = fixed; }
+    } catch (e) {
+      if (e.budget) summary.stopped = 'budget';
+      else { summary.calls++; console.log('[link] 실패:', e.message); }
+    }
+  }
+  if (allowance > 0 && !summary.stopped) {
     const { results: due } = await db.prepare(DUE_SQL).bind(now, Math.max(allowance * 4, 8)).all();
     for (const target of due) {
       if (summary.calls >= allowance) break;
@@ -352,9 +366,7 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
   summary.queued = n.queued;
 
   // 한 시간에 한 번: 오래된 기록 정리, 추적 수 집계
-  let last = null;
-  try { last = JSON.parse((await getMeta(db, 'last_run')) || 'null'); } catch { /* 무시 */ }
-  if (!last || !last.hourlyAt || now - last.hourlyAt >= HOUR) {
+  if (hourly) {
     await db.batch([
       db.prepare('DELETE FROM api_log WHERE t < ?').bind(now - 2 * 24 * HOUR),
       db.prepare('DELETE FROM search_cache WHERE fetched_at < ?').bind(now - 2 * 24 * HOUR),
@@ -371,6 +383,24 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
   summary.queries = db.used + 1;
   await setMeta(db, 'last_run', JSON.stringify(summary));
   return summary;
+}
+
+/** 파트너스 링크가 없는 상품의 링크를 딥링크 API 한 번으로 최대 20개까지 다시 만든다. 할 일이 없으면 null */
+async function repairPartnerLinks(env, api, minRemaining) {
+  const db = env.DB;
+  const { results } = await db.prepare('SELECT id, source_url FROM products WHERE partner_url IS NULL AND source_url IS NOT NULL AND watchers > 0 AND mock = 0 LIMIT 20').all();
+  if (!results.length) return null;
+  const links = await api.deeplink(results.map((r) => r.source_url), { minRemaining });
+  const pairs = [];
+  results.forEach((r, i) => {
+    const hit = links.find((d) => d.originalUrl === r.source_url) || (links.length === results.length ? links[i] : null);
+    if (hit && hit.shortenUrl) pairs.push([r.id, hit.shortenUrl]);
+  });
+  if (pairs.length) {
+    await db.prepare(`UPDATE products SET partner_url = (SELECT json_extract(value, '$[1]') FROM json_each(?1) WHERE json_extract(value, '$[0]') = products.id)
+      WHERE partner_url IS NULL AND id IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`).bind(JSON.stringify(pairs)).run();
+  }
+  return pairs.length;
 }
 
 /** 강제 확인 때도 같은 검색어는 한 번만 부르도록, 한 번의 실행 동안 결과를 기억한다 */

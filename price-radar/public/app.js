@@ -496,7 +496,9 @@ function updateDetail(fit) {
   E.err.hidden = w.status !== 'not_found';
   E.err.textContent = w.status === 'not_found' ? '쿠팡 검색 결과에서 이 상품을 여러 번 찾지 못했어요. 하루에 한 번만 다시 찾아봐요. 판매가 끝났거나 이름이 바뀌었을 수 있어요.' : '';
   drawChart(fit);
-  fill(E.buy, buyLink(w.url, w.kind === 'keyword' ? '최저가 상품 쿠팡에서 구매하기' : '쿠팡에서 구매하기'), w.url ? disclosure() : null);
+  fill(E.buy, w.url ? buyLink(w.url, w.kind === 'keyword' ? '최저가 상품 쿠팡에서 구매하기' : '쿠팡에서 구매하기')
+    : h('p', { class: 'fine center', text: w.kind === 'keyword' ? '다음 확인 때 최저가 상품의 구매 링크가 생겨요.' : '쿠팡 구매 링크를 만드는 중이에요. 잠시 후 다시 열어 주세요.' }),
+  w.url ? disclosure() : null);
   updateStats();
   if (document.activeElement !== E.target) E.target.value = w.targetPrice ? String(w.targetPrice) : '';
   E.targetClear.hidden = !w.targetPrice;

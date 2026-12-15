@@ -189,6 +189,27 @@ test('검색 결과에 없는 상품은 3번 못 찾으면 "찾을 수 없음"',
   assert.equal(me.data.watches[0].status, 'not_found');
 });
 
+test('파트너스 링크를 못 만들면 일반 쿠팡 링크로 대신하지 않고, 정기 확인 때 다시 만든다', async () => {
+  const env = makeEnv();
+  const token = await newUser(env);
+  fake.state.failWith = { status: 500, body: { rCode: '500', rMessage: '일시 오류' } };
+  let w;
+  try {
+    w = await call(env, 'POST', '/api/watches', { token, body: { kind: 'product', productId: '777777', vendorItemId: '7771', keyword: '없는 상품' } });
+  } finally { fake.state.failWith = null; }
+  assert.equal(w.status, 201);
+  assert.equal(w.data.watch.partner, false);
+  assert.equal(w.data.watch.url, null, '수익이 안 나는 일반 쿠팡 링크(www.coupang.com)를 주지 않는다');
+  const s1 = await runChecks(env, { now: Date.now() + 60 * 1000 });
+  assert.equal(s1.linksFixed, 1);
+  const me = await call(env, 'GET', '/api/me', { token });
+  assert.match(me.data.watches[0].url, /^https:\/\/link\.coupang\.com\/a\//);
+  assert.equal(me.data.watches[0].partner, true);
+  // 한 시간 안에는 다시 찾지 않는다 (쿼리·호출 절약)
+  const s2 = await runChecks(env, { now: Date.now() + 2 * 60 * 1000 });
+  assert.equal(s2.linksFixed, undefined);
+});
+
 test('호출 한도: 정기 확인은 사용자 몫(30%)을 남기고, 다 쓰면 멈춘다', async () => {
   const env = makeEnv({ API_HOURLY_LIMIT: '4' }); // 예비 2회, 정기 확인은 1회씩
   const token = await newUser(env);

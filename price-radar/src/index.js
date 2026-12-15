@@ -100,7 +100,8 @@ function shapeWatch(r) {
   }
   return {
     ...base, name: r.p_name, price: r.p_price, prevPrice: r.p_prev, minPrice: r.p_min, maxPrice: r.p_max,
-    image: r.p_image, url: r.p_url || r.p_src, partner: Boolean(r.p_url), isRocket: Boolean(r.p_rocket),
+    // 일반 쿠팡 링크로는 수익이 나지 않으므로, 파트너스 링크가 없으면 링크를 주지 않는다 (정기 확인 때 다시 만든다)
+    image: r.p_image, url: r.p_url || null, partner: Boolean(r.p_url), isRocket: Boolean(r.p_rocket),
     status: r.p_status, lastFoundAt: r.p_found, lastCheckedAt: r.p_checked, changedAt: r.p_changed,
   };
 }
