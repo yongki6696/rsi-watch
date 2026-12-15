@@ -89,6 +89,21 @@ export function priceAt(hist, t) {
 }
 
 /** 기록(상세 화면) 또는 서버가 준 요약값(목록)으로 직전 대비 변동, 최저/최고가 등을 계산한다 */
+/**
+ * 내 알림 목록 묶기: 가격이 바뀐 상품(목록에 ▲·▼ 가 보이는 상품)은 moved 에 최근에 바뀐 순으로,
+ * 나머지(변동 없음·확인 전)는 still 에 받은 순서(추가한 순서) 그대로.
+ */
+export function groupByChange(items) {
+  const moved = [];
+  const still = [];
+  for (const it of items) {
+    const st = stats(it);
+    (st.price !== null && st.prevPrice ? moved : still).push(it);
+  }
+  moved.sort((a, b) => (b.changedAt || 0) - (a.changedAt || 0));
+  return { moved, still };
+}
+
 export function stats(item) {
   if (!item.history) {
     const price = item.price ?? null;

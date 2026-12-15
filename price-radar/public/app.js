@@ -1,5 +1,5 @@
 /* 쿠팡 가격추적 — 휴대폰 화면 */
-import { $, h, add, fill, won, dir, arrow, absWon, pctStr, pad, fmtDate, fmtShort, ago, minutesText, toast, stats } from './lib.js';
+import { $, h, add, fill, won, dir, arrow, absWon, pctStr, pad, fmtDate, fmtShort, ago, minutesText, toast, stats, groupByChange } from './lib.js';
 import { PriceChart, RANGES, hoverText } from './chart.js';
 import { priceStats, verdict, verdictText, roundUsual, MIN_DAYS, LOW_DAYS, USUAL_DAYS } from './verdict.js';
 import { NICK_MIN, NICK_MAX, MSG_MAX, nickProblem, cleanMessage, MENTION_RE } from './chat-rules.js';
@@ -307,6 +307,26 @@ function rowEl(w) {
     h('a', { class: 'chart-btn', href: `#/w/${w.id}`, 'aria-label': `${displayName(w)} 가격 차트` }, chartIcon(), h('span', { text: '차트' })));
 }
 
+const groupHead = (title, count, ...extra) => h('div', { class: 'group-head' },
+  h('h2', null, title, h('span', { class: 'group-count', text: String(count) })), ...extra);
+
+function homeLists() {
+  // 가격이 바뀐 상품은 위로 (최근에 바뀐 순), 변동 없는 상품은 아래에
+  const { moved, still } = groupByChange(S.watches);
+  if (!moved.length) return [h('section', { class: 'plist', 'aria-label': '내 알림' }, ...still.map(rowEl))];
+  const downs = moved.filter((w) => stats(w).change < 0).length;
+  const ups = moved.filter((w) => stats(w).change > 0).length;
+  return [
+    groupHead('가격 변동', moved.length,
+      downs ? h('span', { class: 'group-sum down', text: `▼ 내림 ${downs}` }) : null,
+      ups ? h('span', { class: 'group-sum up', text: `▲ 오름 ${ups}` }) : null,
+      h('span', { class: 'group-note', text: '최근에 바뀐 순' })),
+    h('section', { class: 'plist', 'aria-label': '가격이 바뀐 상품' }, ...moved.map(rowEl)),
+    still.length ? groupHead('변동 없음', still.length) : null,
+    still.length ? h('section', { class: 'plist', 'aria-label': '가격이 그대로인 상품' }, ...still.map(rowEl)) : null,
+  ];
+}
+
 function showHome() {
   S.view = 'home';
   const empty = h('div', { class: 'card empty' },
@@ -320,7 +340,7 @@ function showHome() {
     installCard(),
     h('div', { class: 'status-line', id: 'status-line', 'aria-live': 'polite' }),
     S.watches.length ? h('p', { class: 'price-note' }, `표시 가격은 ${PRICE_BASIS}예요. `, priceWhy()) : null,
-    S.watches.length ? h('section', { class: 'plist', 'aria-label': '내 알림' }, ...S.watches.map(rowEl)) : empty,
+    ...(S.watches.length ? homeLists() : [empty]),
     S.watches.length ? h('p', { class: 'muted center', text: `${S.watches.length} / ${S.config ? S.config.maxWatches : 30}개` }) : null,
     disclosure());
   renderStatusLine();

@@ -114,6 +114,12 @@ a { color: inherit; }
 
 /* ---------- 상품 목록 (내 알림) ---------- */
 .plist { border-top: 1px solid var(--line); }
+/* 내 알림: 가격 변동 / 변동 없음 묶음 제목 */
+.group-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 14px 2px 8px; }
+.group-head h2 { margin: 0; font-size: 16px; font-weight: 800; display: flex; align-items: center; gap: 6px; }
+.group-count { min-width: 22px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--chip); color: var(--text-2); font-size: 12px; font-weight: 800; line-height: 20px; text-align: center; }
+.group-sum { font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.group-note { margin-left: auto; font-size: 12px; color: var(--text-3); }
 .pcard { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; border-bottom: 1px solid var(--line); }
 .pcard-link { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; padding: 14px 0 14px 2px; text-decoration: none; color: inherit; }
 .pcard-link:active { background: var(--surface-2); }
