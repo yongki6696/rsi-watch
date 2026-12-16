@@ -71,6 +71,9 @@
 .lq-cov b{color:var(--lq-text);font-weight:600}
 .lq-covbar{height:4px;background:var(--lq-card2);border-radius:2px;margin-top:6px;overflow:hidden}
 .lq-covbar i{display:block;height:100%;background:#8a8a8a;border-radius:2px}
+.lq-cov2{margin-top:10px}
+.lq-cov3{margin-top:8px;color:var(--lq-text3)}
+.lq-srvmsg{margin:-4px 0 12px;font-size:12px;line-height:1.5;color:var(--lq-text2)}
 
 /* 차트 */
 .lq-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--lq-text2)}

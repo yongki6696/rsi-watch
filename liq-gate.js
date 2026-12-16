@@ -1,16 +1,18 @@
 /* RSIngTime · 비공개 입장
    로고(RSIngTime)를 3초 안에 5번 탭하면 비밀번호 창이 열리고,
    맞으면 이 기기에서 청산 레이더(liq.js)를 열 수 있어요.
-   비밀번호는 코드에 들어 있지 않고, 솔트를 넣은 PBKDF2 해시만 있어요. */
+   비밀번호는 코드에 들어 있지 않고, 솔트를 넣은 PBKDF2 해시만 있어요.
+   비밀번호가 맞으면 다른 솔트로 수집 서버용 키도 만들어 이 기기에만 저장해요 (서버에는 그 키의 해시만 있음). */
 (function () {
   'use strict';
   if (window.RSTLiqGate) return;
 
-  var VER = '1';
+  var VER = '2';
   var SALT = 'a66b12cbc285936b0cf5d9f182c3ef66';
   var ITER = 150000;
   var HASH = '96e14a4f7c519b2263605f03342bd5605a23a84feafa2fe833e72c09a5d8ff7f';
-  var K_OK = 'rst_liq_pass', K_FAIL = 'rst_liq_fail', K_CFG = 'rst_liq_cfg';
+  var KSALT = '2a0141e2f4251f13c8e324720e309e37';   // 수집 서버 키용 (공개해도 되는 값)
+  var K_OK = 'rst_liq_pass', K_KEY = 'rst_liq_key', K_FAIL = 'rst_liq_fail', K_CFG = 'rst_liq_cfg';
   var TAPS = 5, TAP_WINDOW = 3000, MAX_FAIL = 5, LOCK_MS = 5 * 60 * 1000, PIN_LEN = 6;
 
   function ls(k, v) {
@@ -21,6 +23,9 @@
     return null;
   }
   function unlocked() { return ls(K_OK) === HASH; }
+  function savedKey() { var k = ls(K_KEY); return k && /^[0-9a-f]{64}$/.test(k) ? k : null; }
+  // 예전 버전에서 잠금을 푼 기기는 서버 키가 없어서, 비밀번호를 한 번 더 넣어야 열려요
+  function ready() { return unlocked() && !!savedKey(); }
 
   // ── 청산 레이더 모듈 지연 로드 (잠금 해제된 기기에서만) ──
   var loading = null;
@@ -160,22 +165,24 @@
     for (var i = 0; i < a.length; i++) a[i] = parseInt(h.substr(i * 2, 2), 16);
     return a;
   }
-  function derive(p) {
+  function derive(p, salt) {
     var c = window.crypto && window.crypto.subtle;
     if (!c || typeof TextEncoder === 'undefined') return Promise.reject(new Error('nosubtle'));
     return c.importKey('raw', new TextEncoder().encode(p), 'PBKDF2', false, ['deriveBits'])
-      .then(function (k) { return c.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: fromHex(SALT), iterations: ITER }, k, 256); })
+      .then(function (k) { return c.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: fromHex(salt || SALT), iterations: ITER }, k, 256); })
       .then(hex);
   }
   function check(p) {
     busy = true; msg('확인 중…');
     derive(p).then(function (h) {
-      busy = false;
       if (h === HASH) {
-        ls(K_OK, HASH); ls(K_FAIL, null);
-        hidePin(); openView();
-        return;
+        return derive(p, KSALT).then(function (k) {
+          busy = false;
+          ls(K_OK, HASH); ls(K_KEY, k); ls(K_FAIL, null);
+          hidePin(); openView();
+        });
       }
+      busy = false;
       var f = failState(), n = (f.n || 0) + 1;
       if (n >= MAX_FAIL) { ls(K_FAIL, JSON.stringify({ n: 0, until: Date.now() + LOCK_MS })); }
       else ls(K_FAIL, JSON.stringify({ n: n }));
@@ -202,7 +209,7 @@
       taps = [];
       // 5번째 탭 뒤에 따라오는 click이 방금 뜬 창(배경·닫기 버튼)을 눌러 바로 닫히지 않게 막음
       if (e.type === 'touchend' && e.cancelable) e.preventDefault();
-      if (unlocked()) openView(); else showPin();
+      if (ready()) openView(); else showPin();
     }
   }
   var logo = document.querySelector('header .logo');
@@ -213,12 +220,13 @@
 
   window.RSTLiqGate = {
     version: VER,
-    unlocked: unlocked,
-    lock: function () { ls(K_OK, null); }
+    unlocked: ready,
+    key: function () { return ready() ? savedKey() : null; },
+    lock: function () { ls(K_OK, null); ls(K_KEY, null); }
   };
 
   // 잠금 해제된 기기: 라이징타임이 켜져 있는 동안 조용히 수집 (설정에서 끌 수 있음)
-  if (unlocked()) {
+  if (ready()) {
     var bg = true;
     try { bg = (JSON.parse(ls(K_CFG) || '{}') || {}).bg !== false; } catch (e) {}
     if (bg) setTimeout(function () { loadModule().then(function (m) { m.start(); }).catch(function () {}); }, 1500);

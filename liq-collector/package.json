@@ -1,0 +1,14 @@
+{
+  "name": "liq-collector",
+  "version": "1.0.0",
+  "private": true,
+  "description": "라이징타임 청산 레이더용 24시간 청산 수집 서버 (Cloudflare Worker + Durable Object)",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.173.1"
+  }
+}

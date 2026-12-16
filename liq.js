@@ -1,8 +1,10 @@
 /* RSIngTime · 청산 레이더 (비공개 화면)
-   - 코인: 바이낸스·바이빗·OKX 공개 청산 스트림에 휴대폰이 직접 연결해서 모아요.
-     합계는 이 기기에서 라이징타임이 켜져 있던 동안 모은 것만 들어가요 (수집 시간을 함께 보여줘요).
+   - 코인: 바이빗·OKX·게이트·비트겟은 수집 서버(liq-collector, 아시아)가 24시간 모은 것을 받아 와요.
+     바이낸스는 클라우드 서버 접속을 막아서, 이 기기에서 라이징타임이 켜져 있는 동안 휴대폰이 직접 모아요.
+     주식·원자재 같은 비코인 선물은 빼요 (바이낸스는 하루 한 번 받는 종목표로 골라요).
+     합계에는 수집 시간을 함께 보여줘요 (빠진 시간의 청산은 들어 있지 않아요).
    - 주식 선물: 하이퍼리퀴드 trade.xyz 의 주식·지수 무기한선물 미결제약정과 펀딩비.
-   liq-gate.js 가 잠금 해제된 기기에서만 이 파일을 불러와요. */
+   liq-gate.js 가 잠금 해제된 기기에서만 이 파일을 불러와요. 서버 데이터는 메모리에만 두고 저장하지 않아요. */
 (function () {
   'use strict';
   if (window.RSTLiq) return;
@@ -10,10 +12,19 @@
   // ═══ 설정 ═══
   var BKT = 5 * 60 * 1000;                  // 5분 단위로 모음
   var KEEP = 24 * 3600 * 1000 + BKT;        // 24시간 + 여유
-  var XS = ['BN', 'BY', 'OK'];
-  var XNAME = { BN: '바이낸스', BY: '바이빗', OK: 'OKX' };
-  var XTAG = { BN: '바이낸스', BY: '바이빗', OK: 'OKX' };
-  var K = { b: 'rst_liq_b', cov: 'rst_liq_cov', feed: 'rst_liq_feed', cfg: 'rst_liq_cfg', okm: 'rst_liq_okxmeta', bys: 'rst_liq_bybitsyms' };
+  var XS = ['BN'];                          // 이 기기에서 직접 모으는 거래소
+  var SX = ['BY', 'OK', 'GT', 'BG'];        // 수집 서버가 모으는 거래소
+  var ALLX = XS.concat(SX);
+  var XNAME = { BN: '바이낸스', BY: '바이빗', OK: 'OKX', GT: '게이트', BG: '비트겟' };
+  var XTAG = XNAME;
+  var K = { b: 'rst_liq_b', cov: 'rst_liq_cov', feed: 'rst_liq_feed', cfg: 'rst_liq_cfg', mode: 'rst_liq_mode', bntf: 'rst_liq_bntf' };
+  var OLD_KEYS = ['rst_liq_okxmeta', 'rst_liq_bybitsyms'];   // 예전 버전이 쓰던 저장값
+  var MODE = 'srv1';
+  var SRV = 'https://liq-collector.yongki6696.workers.dev';
+  var POLL_OPEN = 30000, POLL_BG = 60000;
+  // 바이낸스 종목표: 주식·원자재 선물(TradFi)을 골라내는 데 씀. 하루에 한 번 받아요 (압축 약 50KB)
+  var BN_INFO = ['https://www.binance.com/fapi/v1/exchangeInfo', 'https://fapi.binance.com/fapi/v1/exchangeInfo'];
+  var ALWAYS_COIN = { PAXG: 1, XAUT: 1 };   // 금 토큰은 코인으로 셈 (수집 서버와 같은 규칙)
   var WINS = {
     h1:  { n: 12, agg: 1, label: '1시간',  barLabel: '5분' },
     h4:  { n: 48, agg: 1, label: '4시간',  barLabel: '5분' },
@@ -22,14 +33,6 @@
   var MINS = [0, 10000, 100000, 1000000];
   var THRS = [250000, 500000, 1000000, 2000000, 5000000, 10000000];
   var DEF = { win: 'h1', min: 10000, alert: true, thr: 1000000, sound: false, notif: false, bg: true, tab: 'coin', cat: 'all' };
-
-  // 바이빗 심볼 목록을 못 받았을 때 쓰는 기본 목록 (없는 심볼은 구독이 실패해도 괜찮아요)
-  var BY_FALLBACK = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'DOGEUSDT', 'BNBUSDT', 'ADAUSDT', 'SUIUSDT', 'LINKUSDT', 'AVAXUSDT',
-    'LTCUSDT', 'DOTUSDT', 'TRXUSDT', 'BCHUSDT', 'TONUSDT', 'NEARUSDT', 'APTUSDT', 'ARBUSDT', 'OPUSDT', 'AAVEUSDT', 'UNIUSDT', 'ETCUSDT',
-    'FILUSDT', 'ATOMUSDT', 'INJUSDT', 'SEIUSDT', 'TIAUSDT', 'WLDUSDT', 'ENAUSDT', 'ONDOUSDT', 'HYPEUSDT', 'TAOUSDT', 'FETUSDT',
-    'RENDERUSDT', 'JUPUSDT', 'WIFUSDT', '1000PEPEUSDT', 'SHIB1000USDT', '1000BONKUSDT', 'TRUMPUSDT', 'FARTCOINUSDT', 'VIRTUALUSDT',
-    'PENGUUSDT', 'XLMUSDT', 'HBARUSDT', 'ICPUSDT', 'CRVUSDT', 'LDOUSDT', 'ORDIUSDT', 'STXUSDT', 'EIGENUSDT', 'STRKUSDT', 'ZECUSDT',
-    'ASTERUSDT', 'WLFIUSDT', 'BTCPERP', 'ETHPERP', 'SOLPERP'];
 
   // ═══ 유틸 ═══
   function now() { return Date.now(); }
@@ -103,16 +106,33 @@
   if (!WINS[cfg.win]) cfg.win = 'h1';
   var st = {
     loaded: false, running: false, open: false,
-    buckets: new Map(),            // 버킷 시작시각 → { c: {코인: [롱$, 숏$, 롱건수, 숏건수]}, x: {거래소: [롱$, 숏$]} }
-    cov: { BN: [], BY: [], OK: [] }, // 수집한 시간 구간 [[시작, 끝], ...]
-    feed: [],                      // 최근 청산 (새것이 앞)
+    buckets: new Map(),            // 바이낸스(이 기기): 버킷 시작시각 → { c: {코인: [롱$, 숏$, 롱건수, 숏건수]}, x: {거래소: [롱$, 숏$]} }
+    cov: { BN: [] },               // 이 기기에서 수집한 시간 구간 [[시작, 끝], ...]
+    feed: [],                      // 이 기기에서 받은 최근 청산 (새것이 앞)
     dirty: false, lastSave: 0, hi: -1, showTable: false
   };
+  // 수집 서버에서 받은 데이터 (메모리에만 둠)
+  var srv = {
+    b: new Map(), cov: {}, x: null, feed: [], tier: -1,
+    since: 0, fsince: 0, asince: 0, first: true, at: 0, now: 0, err: '', fails: 0,
+    busy: false, again: false, timer: null, ver: 0
+  };
+  // 바이낸스 주식·원자재 선물(TradFi) 심볼 목록 (rst_liq_bntf 에 저장, 하루마다 새로)
+  var bnTF = { set: null, at: 0, busy: false, retryAt: 0, q: [] };
   function saveCfg() { lsSet(K.cfg, cfg); }
 
+  // 예전 버전은 바이빗·OKX도 이 기기에서 모았어요. 이제는 서버가 모으니, 합계가 겹치지 않게 예전 기록을 한 번 비워요.
+  function migrate() {
+    try {
+      if (localStorage.getItem(K.mode) === MODE) return;
+      [K.b, K.cov, K.feed].concat(OLD_KEYS).forEach(function (k) { localStorage.removeItem(k); });
+      localStorage.setItem(K.mode, MODE);
+    } catch (e) {}
+  }
   function loadState() {
     if (st.loaded) return;
     st.loaded = true;
+    migrate();
     var lim = now() - KEEP;
     var raw = lsGet(K.b, []);
     if (Array.isArray(raw)) raw.forEach(function (r) {
@@ -126,6 +146,8 @@
     st.feed = Array.isArray(f) ? f.map(function (a) {
       return a && a.length >= 6 ? { t: a[0], x: a[1], c: a[2], s: a[3], u: a[4], p: a[5], r: a[0] } : null;
     }).filter(Boolean) : [];
+    var tf = lsGet(K.bntf, null);
+    if (tf && Array.isArray(tf.l) && tf.t > 0) { bnTF.set = new Set(tf.l); bnTF.at = tf.t; }
   }
   // 저장 공간 아끼기: 브라우저 저장소(사이트당 약 5MB)를 라이징타임 본 기능(관심 종목·RSI 알림 기록)과 같이 써요.
   // 본 기능의 저장이 실패하지 않도록, 끝난 5분 칸은 금액 큰 코인 COIN_CAP개만 따로 두고 나머지는 REST('_')에 합쳐요.
@@ -186,7 +208,7 @@
   function add(e) {
     if (!(e.u > 0) || !isFinite(e.u)) return;
     var r = now();
-    e.r = r;
+    e.r = r; e.la = r;
     var bt = Math.floor(r / BKT) * BKT;
     var b = st.buckets.get(bt);
     if (!b) { b = { c: {}, x: {} }; st.buckets.set(bt, b); }
@@ -280,123 +302,46 @@
         var o = e.o, q = +o.z || +o.q || 0, p = +o.ap || +o.p || 0;
         if (!(q > 0 && p > 0)) return;
         // S=SELL: 롱 포지션이 강제로 팔림 → 롱 청산
-        add({ t: +o.T || +e.E || now(), x: 'BN', c: coin(o.s), s: o.S === 'SELL' ? 'L' : 'S', u: q * p, p: p });
+        bnAdd({ t: +o.T || +e.E || now(), x: 'BN', c: coin(o.s), s: o.S === 'SELL' ? 'L' : 'S', u: q * p, p: p }, String(o.s || ''));
       });
     }
   };
 
-  // 바이빗: allLiquidation.{심볼} (모든 청산을 0.5초마다)
-  var H_BY = {
-    urls: ['wss://stream.bybit.com/v5/public/linear'],
-    pingEvery: 20000, stale: 70000,
-    open: function (ws, c) {
-      bybitSyms().then(function (list) { if (c.ws === ws) bybitSubscribe(c, ws, list); });
-    },
-    ping: function (c) { c.send({ op: 'ping' }); },
-    msg: function (data, ws, c) {
-      var m = JSON.parse(data);
-      if (m.op === 'subscribe') { if (m.success === false) bybitRetry(c, m.req_id); return; }
-      if (!m.topic || m.topic.indexOf('allLiquidation.') !== 0) return;
-      var arr = Array.isArray(m.data) ? m.data : (m.data ? [m.data] : []);
-      arr.forEach(function (d) {
-        var v = +d.v, p = +d.p;
-        if (!(v > 0 && p > 0)) return;
-        // 바이빗 문서: S가 Buy면 롱 포지션이 청산된 것
-        add({ t: +d.T || +m.ts || now(), x: 'BY', c: coin(d.s), s: d.S === 'Buy' ? 'L' : 'S', u: v * p, p: p });
-      });
+  // 바이낸스 주식·원자재 선물(TradFi)은 코인 청산에서 뺌. 종목표를 처음 받기 전에 온 청산은 잠깐 기다렸다가 반영
+  function bnAdd(e, sym) {
+    if (!bnTF.set) { if (bnTF.q.length < 500) bnTF.q.push([e, sym]); bnTFLoad(); return; }
+    if (bnTF.set.has(sym)) return;
+    add(e);
+  }
+  function bnTFLoad() {
+    var t = now();
+    if (bnTF.busy || t < bnTF.retryAt || (bnTF.set && bnTF.at && t - bnTF.at < 24 * 3600 * 1000)) return;
+    bnTF.busy = true;
+    function get(i) {
+      return fetchJSON(BN_INFO[i], 20000).catch(function (err) { if (i + 1 < BN_INFO.length) return get(i + 1); throw err; });
     }
-  };
-  function bybitSyms() {
-    var c = lsGet(K.bys, null);
-    if (c && c.t > now() - 12 * 3600 * 1000 && c.l && c.l.length) return Promise.resolve(c.l);
-    return fetchJSON('https://api.bybit.com/v5/market/tickers?category=linear', 8000).then(function (j) {
-      var list = ((j && j.result && j.result.list) || [])
-        .filter(function (r) { return r && r.symbol && +r.turnover24h > 0; })
-        .sort(function (a, b) { return b.turnover24h - a.turnover24h; })
-        .slice(0, 400).map(function (r) { return r.symbol; });
-      if (!list.length) throw new Error('empty');
-      lsSet(K.bys, { t: now(), l: list });
-      return list;
-    }).catch(function () { return BY_FALLBACK; });
-  }
-  function bybitSubscribe(c, ws, list) {
-    c.batches = {}; c.rid = 0;
-    var i = 0;
-    (function next() {
-      if (c.ws !== ws || ws.readyState !== 1) return;
-      var chunk = list.slice(i, i + 10);
-      if (!chunk.length) return;
-      var rid = 'b' + (++c.rid);
-      c.batches[rid] = chunk;
-      c.send({ req_id: rid, op: 'subscribe', args: chunk.map(function (s) { return 'allLiquidation.' + s; }) });
-      i += 10;
-      setTimeout(next, 60);
-    })();
-  }
-  function bybitRetry(c, rid) {
-    var chunk = c.batches && c.batches[rid];
-    if (!chunk || chunk.length < 2) return;   // 1개짜리가 실패하면 그 심볼은 없는 것
-    delete c.batches[rid];
-    chunk.forEach(function (s, k) {
-      var r = rid + '_' + k;
-      c.batches[r] = [s];
-      c.send({ req_id: r, op: 'subscribe', args: ['allLiquidation.' + s] });
+    get(0).then(function (j) {
+      if (!j || !Array.isArray(j.symbols) || !j.symbols.length) throw new Error('format');
+      var l = [];
+      j.symbols.forEach(function (s) {
+        if (!s || !s.symbol) return;
+        var sub = Array.isArray(s.underlyingSubType) ? s.underlyingSubType : [];
+        if ((s.contractType === 'TRADIFI_PERPETUAL' || sub.indexOf('TradFi') >= 0) && !ALWAYS_COIN[coin(s.symbol)]) l.push(s.symbol);
+      });
+      bnTF.set = new Set(l); bnTF.at = now();
+      lsSet(K.bntf, { t: bnTF.at, l: l });
+    }).catch(function () {
+      bnTF.retryAt = now() + 5 * 60 * 1000;             // 5분 뒤 다시
+      if (!bnTF.set) bnTF.set = new Set();             // 한 번도 못 받았으면 우선 모두 코인으로 셈
+    }).then(function () {
+      bnTF.busy = false;
+      var q = bnTF.q; bnTF.q = [];
+      q.forEach(function (a) { bnAdd(a[0], a[1]); });
     });
   }
 
-  // OKX: liquidation-orders (SWAP 전체), 수량은 계약 수라서 계약 크기로 달러 환산
-  var H_OK = {
-    urls: ['wss://ws.okx.com:8443/ws/v5/public', 'wss://ws.okx.com/ws/v5/public'],
-    pingEvery: 20000, stale: 70000,   // OKX는 30초 동안 조용하면 끊으니 20~25초마다 ping
-    open: function (ws, c) {
-      okxMeta();
-      c.send({ op: 'subscribe', args: [{ channel: 'liquidation-orders', instType: 'SWAP' }] });
-    },
-    ping: function (c) { c.send('ping'); },
-    msg: function (data) {
-      if (data === 'pong') return;
-      var m = JSON.parse(data);
-      if (!m || !m.arg || m.arg.channel !== 'liquidation-orders' || !Array.isArray(m.data)) return;
-      m.data.forEach(function (g) {
-        (g.details || []).forEach(function (d) { okxEvent(g.instId || '', d); });
-      });
-    }
-  };
-  var okm = null, okmAt = 0, okmTry = 0, okmLoading = null, okPend = [];
-  function okxMeta(force) {
-    if (!okm) { var c = lsGet(K.okm, null); if (c && c.m) { okm = c.m; okmAt = c.t || 0; } }
-    if (okm && !force && now() - okmAt < 24 * 3600 * 1000) return Promise.resolve(okm);
-    if (okmLoading) return okmLoading;
-    if (now() - okmTry < 60000) return Promise.resolve(okm);
-    okmTry = now();
-    okmLoading = fetchJSON('https://www.okx.com/api/v5/public/instruments?instType=SWAP', 10000).then(function (j) {
-      var m = {};
-      ((j && j.data) || []).forEach(function (r) { if (r && r.instId) m[r.instId] = [+r.ctVal || 0, r.ctType === 'inverse' ? 1 : 0]; });
-      if (Object.keys(m).length) { okm = m; okmAt = now(); lsSet(K.okm, { t: okmAt, m: m }); }
-      return okm;
-    }).catch(function () { return okm; }).then(function (r) { okmLoading = null; flushOk(); return r; });
-    return okmLoading;
-  }
-  function okxEvent(inst, d) {
-    var sz = +d.sz, p = +d.bkPx;
-    if (!(sz > 0 && p > 0)) return;
-    var mt = okm && okm[inst];
-    if (!mt || !mt[0]) {
-      if (okPend.length < 300) okPend.push([inst, d]);
-      if (!okmLoading && now() - okmAt > 10 * 60 * 1000) okxMeta(true);
-      return;
-    }
-    var u = mt[1] ? sz * mt[0] : sz * mt[0] * p;     // 인버스: 계약당 달러, 리니어: 계약당 코인
-    var side = d.side === 'sell' ? 'L' : d.side === 'buy' ? 'S' : (d.posSide === 'short' ? 'S' : 'L');
-    add({ t: +d.ts || +d.time || now(), x: 'OK', c: coin(inst), s: side, u: u, p: p });
-  }
-  function flushOk() {
-    if (!okm || !okPend.length) return;
-    var q = okPend; okPend = [];
-    q.forEach(function (a) { if (okm[a[0]]) okxEvent(a[0], a[1]); });
-  }
-
-  var conns = { BN: new Conn('BN', H_BN), BY: new Conn('BY', H_BY), OK: new Conn('OK', H_OK) };
+  // 바이빗·OKX·게이트·비트겟은 수집 서버가 모아요 (liq-collector)
+  var conns = { BN: new Conn('BN', H_BN) };
 
   // ═══ 수집 시작/정지 · 주기 작업 ═══
   var tickT = null;
@@ -404,6 +349,7 @@
     loadState();
     if (st.running) return;
     st.running = true;
+    bnTFLoad();
     XS.forEach(function (x) { conns[x].start(); });
     if (!tickT) tickT = setInterval(tick, 5000);
   }
@@ -431,6 +377,8 @@
       } else c.covOn = false;
     });
     if (t - st.lastSave > 15000) saveState();
+    bnTFLoad();
+    if (st.open && !document.hidden && !srv.busy && !srv.timer) srvPoll();
     if (st.open) { renderStatus(); if (t - lastMain > 4500) renderMain(); }
   }
   document.addEventListener('visibilitychange', function () {
@@ -438,8 +386,10 @@
       XS.forEach(function (x) { conns[x].covOn = false; });
       saveState(true);
       hiddenAt = now();
+      srvSchedule();
       return;
     }
+    if (st.open) srvPoll(); else srvSchedule();
     if (!st.running) return;
     var away = now() - (hiddenAt || now());
     XS.forEach(function (x) {
@@ -451,6 +401,86 @@
   });
   var hiddenAt = 0;
   window.addEventListener('pagehide', function () { saveState(true); });
+
+  // ═══ 수집 서버 (바이빗·OKX·게이트·비트겟, 24시간) ═══
+  // 화면이 열려 있으면 30초마다, 닫혀 있어도 휴대폰 알림을 켜 두면 1분마다 바뀐 것만 받아요.
+  function srvKey() {
+    try { return window.RSTLiqGate && window.RSTLiqGate.key ? window.RSTLiqGate.key() : null; } catch (e) { return null; }
+  }
+  function srvWanted() {
+    if (st.open && !document.hidden) return POLL_OPEN;
+    if (st.running && cfg.alert && cfg.notif) return POLL_BG;
+    return 0;
+  }
+  function srvSchedule(ms) {
+    clearTimeout(srv.timer); srv.timer = null;
+    var iv = ms != null ? ms : srvWanted();
+    if (iv) srv.timer = setTimeout(function () { srv.timer = null; srvPoll(); }, iv);
+  }
+  function srvReset() {
+    srv.ver++; clearTimeout(srv.timer);
+    srv.b = new Map(); srv.cov = {}; srv.x = null; srv.feed = []; srv.tier = -1;
+    srv.since = 0; srv.fsince = 0; srv.asince = 0; srv.first = true; srv.at = 0; srv.now = 0; srv.err = ''; srv.fails = 0;
+    srv.busy = false; srv.again = false; srv.timer = null;
+  }
+  function srvPoll() {
+    clearTimeout(srv.timer); srv.timer = null;
+    if (srv.busy) { srv.again = true; return; }
+    var k = srvKey();
+    if (!k) { srv.err = 'nokey'; changed(); return; }
+    var tier = MINS.indexOf(cfg.min); if (tier < 0) tier = 0;
+    var full = !srv.now, freset = full || tier !== srv.tier;
+    var body = { k: k, h: 24, min: MINS[tier], since: full ? 0 : srv.since, fsince: freset ? 0 : srv.fsince, asince: srv.asince };
+    var ver = srv.ver;
+    srv.busy = true; srv.again = false;
+    fetchJSON(SRV + '/v1/data', 20000, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(body) })
+      .then(function (j) {
+        if (ver !== srv.ver) return;
+        srvApply(j, full, freset, tier);
+      })
+      .catch(function (e) {   // 받기 실패 · 형식 오류 모두 여기로 (다음 확인은 그대로 예약)
+        if (ver !== srv.ver) return;
+        srv.err = /HTTP 401/.test(String(e && e.message)) ? 'key' : 'net';
+        srv.fails++;
+      })
+      .then(function () {
+        if (ver !== srv.ver) return;
+        srv.busy = false;
+        changed(true);
+        if (srv.again) srvPoll(); else srvSchedule();
+      });
+  }
+  function srvEv(a, la) { return { t: a[0], x: a[1], c: a[2], s: a[3], u: a[4], p: a[5], r: a[6], la: la }; }
+  function srvApply(j, full, freset, tier) {
+    if (!j || j.v !== 1 || !Array.isArray(j.b) || !(j.now > 0)) { srv.err = 'net'; srv.fails++; return; }
+    if (full) srv.b = new Map();
+    j.b.forEach(function (r) { if (r && r.length >= 4) srv.b.set(r[0], { c: r[2] || {}, x: r[3] || {} }); });
+    var lim = j.now - KEEP;
+    srv.b.forEach(function (b, t) { if (t < lim) srv.b.delete(t); });
+    srv.cov = j.cov || {}; srv.x = j.x || null;
+    srv.now = j.now; srv.since = j.now; srv.at = now(); srv.err = ''; srv.fails = 0;
+    // 최근 청산 (이 단계 금액 이상만 서버가 보내줌)
+    // 목록을 통째로 다시 받을 때(처음·금액 단계 변경)는 새 청산처럼 반짝이지 않게 la=0
+    var la = freset ? 0 : now(), evs = (j.f || []).map(function (a) { return srvEv(a, la); });
+    if (freset) { srv.feed = []; srv.fsince = 0; }
+    var seen = {};
+    srv.feed = evs.concat(srv.feed).filter(function (e) {
+      var key = e.r + e.x + e.c + e.u;
+      if (seen[key]) return false;
+      seen[key] = 1; return true;
+    });
+    srv.feed.sort(function (a, b) { return b.r - a.r; });
+    if (srv.feed.length > 300) srv.feed.length = 300;
+    evs.forEach(function (e) { if (e.r > srv.fsince) srv.fsince = e.r; });
+    srv.tier = tier;
+    // 큰 청산 알림: 처음 받은 목록은 이미 지난 것이라 알리지 않음
+    (j.a || []).forEach(function (a) {
+      var e = srvEv(a, la);
+      if (e.r > srv.asince) srv.asince = e.r;
+      if (!srv.first) alertCheck(e, 10 * 60 * 1000);
+    });
+    srv.first = false;
+  }
 
   // ═══ 구간 계산 ═══
   function coverage(from, to) {
@@ -472,13 +502,38 @@
     if (has) tot += ce - cs;
     return tot;
   }
+  // 서버가 모은 시간: 네 거래소 중 하나라도 모으고 있던 시간 + 거래소별 시간
+  function srvCoverage(from, to) {
+    var all = [], per = {};
+    SX.forEach(function (x) {
+      var arr = (srv.cov && srv.cov[x]) || [], iv = [];
+      var live = srv.x && srv.x[x] && srv.x[x].s === 'open' && now() - srv.at < 90000;
+      arr.forEach(function (a, k) {
+        var end = live && k === arr.length - 1 ? Math.max(a[1], Math.min(now(), a[1] + 90000)) : a[1];
+        var s0 = Math.max(a[0], from), e0 = Math.min(end, to);
+        if (e0 > s0) { iv.push([s0, e0]); all.push([s0, e0]); }
+      });
+      per[x] = mergeLen(iv);
+    });
+    return { all: mergeLen(all), x: per };
+  }
+  function mergeLen(iv) {
+    iv.sort(function (a, b) { return a[0] - b[0]; });
+    var tot = 0, cs = 0, ce = 0, has = false;
+    iv.forEach(function (a) {
+      if (!has || a[0] > ce) { if (has) tot += ce - cs; cs = a[0]; ce = a[1]; has = true; }
+      else if (a[1] > ce) ce = a[1];
+    });
+    if (has) tot += ce - cs;
+    return tot;
+  }
   function computeWin(key) {
     var w = WINS[key], t = now(), cur = Math.floor(t / BKT) * BKT;
     var start = cur - (w.n * w.agg - 1) * BKT;
     var bars = [];
     for (var i = 0; i < w.n; i++) bars.push({ t: start + i * w.agg * BKT, L: 0, S: 0 });
     var L = 0, S = 0, nL = 0, nS = 0, coins = {};
-    st.buckets.forEach(function (b, bt) {
+    function each(b, bt) {
       if (bt < start || bt > cur) return;
       var bar = bars[Math.floor((bt - start) / (w.agg * BKT))];
       Object.keys(b.c).forEach(function (c) {
@@ -489,19 +544,21 @@
         var cc = coins[c] || (coins[c] = [0, 0, 0]);
         cc[0] += v[0]; cc[1] += v[1]; cc[2] += v[2] + v[3];
       });
-    });
+    }
+    st.buckets.forEach(each);   // 바이낸스 (이 기기)
+    srv.b.forEach(each);        // 바이빗·OKX·게이트·비트겟 (서버)
     var rank = Object.keys(coins).map(function (c) {
       var v = coins[c]; return { c: c, L: v[0], S: v[1], n: v[2], T: v[0] + v[1] };
     }).sort(function (a, b) { return b.T - a.T; });
     return { key: key, w: w, start: start, end: t, L: L, S: S, T: L + S, n: nL + nS, bars: bars, rank: rank,
-      cov: coverage(start, t), span: t - start };
+      cov: coverage(start, t), scov: srvCoverage(start, t), span: t - start };
   }
 
   // ═══ 알림 (화면을 켜 둔 동안) ═══
   var alertQ = [], alertT = 0, lastNotif = 0, audio = null;
-  function alertCheck(e) {
+  function alertCheck(e, maxAge) {
     if (!cfg.alert || e.u < cfg.thr) return;
-    if (now() - (+e.t || now()) > 120000) return;   // 늦게 도착한 옛날 건은 알리지 않음
+    if (now() - (+e.t || now()) > (maxAge || 120000)) return;   // 늦게 도착한 옛날 건은 알리지 않음
     alertQ.push(e);
     if (!alertT) alertT = setTimeout(flushAlerts, 1200);
   }
@@ -596,6 +653,7 @@
         // ── 코인 청산 ──
         '<section id="lq-p-coin">' +
           '<div class="lq-status" id="lq-status"></div>' +
+          '<div class="lq-srvmsg" id="lq-srvmsg" hidden></div>' +
           '<div class="lq-seg" id="lq-win" role="group" aria-label="구간">' +
             Object.keys(WINS).map(function (k) { return '<button type="button" data-win="' + k + '">' + WINS[k].label + '</button>'; }).join('') +
           '</div>' +
@@ -641,16 +699,17 @@
               '<label class="lq-sw2"><input type="checkbox" id="lq-sound" aria-label="소리"><span></span></label></div>' +
             '<div class="lq-row"><div class="lq-row-l">휴대폰 알림<small id="lq-notif-s">라이징타임이 켜져 있을 때 다른 화면에 있어도 알림을 띄워요</small></div>' +
               '<label class="lq-sw2"><input type="checkbox" id="lq-notif" aria-label="휴대폰 알림"><span></span></label></div>' +
-            '<div class="lq-row"><div class="lq-row-l">계속 수집<small>라이징타임이 켜져 있으면 이 화면을 닫아도 모아요</small></div>' +
+            '<div class="lq-row"><div class="lq-row-l">바이낸스 계속 수집<small>라이징타임이 켜져 있으면 이 화면을 닫아도 바이낸스를 모아요. 다른 거래소는 서버가 늘 모아요</small></div>' +
               '<label class="lq-sw2"><input type="checkbox" id="lq-bg" aria-label="계속 수집"><span></span></label></div>' +
-            '<div class="lq-row"><div class="lq-row-l">모은 데이터 지우기</div>' +
+            '<div class="lq-row"><div class="lq-row-l">이 기기 데이터 지우기<small>이 기기에 모은 바이낸스 기록만 지워요</small></div>' +
               '<button class="lq-btn danger" type="button" data-act="clear">지우기</button></div>' +
           '</div>' +
           '<div class="lq-notes">' +
-            '<p>· 합계는 이 기기에서 라이징타임이 켜져 있던 시간에 모은 데이터예요. 꺼져 있던 시간의 청산은 빠져 있어요.</p>' +
-            '<p>· 바이낸스는 코인마다 1초에 가장 큰 청산 1건만 보내줘서, 급락·급등 때는 실제보다 적게 잡혀요.</p>' +
-            '<p>· 금액은 청산 수량 × 청산 가격(달러)이에요. 바이빗·OKX는 파산 가격 기준이에요.</p>' +
-            '<p>· 저장 공간을 아끼려고 지난 시간은 5분마다 금액 큰 코인 25개만 따로 남겨요. 합계에는 모든 코인이 들어가요.</p>' +
+            '<p>· 바이빗·OKX·게이트·비트겟은 아시아(싱가포르)의 수집 서버가 24시간 모아요. 바이낸스는 클라우드 서버 접속을 막아서, 이 기기에서 라이징타임이 켜져 있던 시간만 들어가요.</p>' +
+            '<p>· 주식·ETF·금·원유·외환 선물은 빼고 코인만 모아요. 거래소가 붙인 분류를 따르고, 금 토큰(PAXG·XAUT)은 코인으로 쳐요. 비트겟은 서버가 분류를 받아 올 수 없어서, 같은 종목을 바이빗·게이트·OKX가 어떻게 분류했는지로 가려요(어디에도 없는 작은 종목은 빼요).</p>' +
+            '<p>· 바이낸스·비트겟은 코인마다 1초에 가장 큰 청산만 보내주고, OKX도 일부만 보내줘요. 그래서 급락·급등 때는 실제보다 적게 잡혀요. 바이빗(거래대금 상위 400개 코인)·게이트는 모든 청산이 들어와요.</p>' +
+            '<p>· 금액은 청산 수량 × 가격(달러)이에요. 바이빗·OKX는 파산 가격, 바이낸스·게이트는 체결 가격, 비트겟은 거래소가 주는 금액이에요. 시간은 청산이 일어난 시각 기준이에요(바이낸스는 받은 시각).</p>' +
+            '<p>· 지난 시간은 5분마다 금액 큰 코인만 따로 남기고(서버 40개, 이 기기 25개) 나머지는 합쳐 둬요. 합계에는 모든 코인이 들어가요.</p>' +
           '</div>' +
         '</section>' +
 
@@ -695,12 +754,12 @@
       }
       if (b.hasAttribute('data-tab')) { setTab(b.getAttribute('data-tab')); return; }
       if (b.hasAttribute('data-win')) { cfg.win = b.getAttribute('data-win'); st.hi = -1; saveCfg(); renderMain(); return; }
-      if (b.hasAttribute('data-min')) { cfg.min = +b.getAttribute('data-min'); saveCfg(); lastFeedTop = null; renderFeed(); renderSettings(); return; }
+      if (b.hasAttribute('data-min')) { cfg.min = +b.getAttribute('data-min'); saveCfg(); lastFeedTop = null; renderFeed(); renderSettings(); srvPoll(); return; }
       if (b.hasAttribute('data-cat')) { cfg.cat = b.getAttribute('data-cat'); stock.all = false; saveCfg(); renderStock(); return; }
     }
     root.addEventListener('click', act);
 
-    $('#lq-alert').addEventListener('change', function () { cfg.alert = this.checked; saveCfg(); });
+    $('#lq-alert').addEventListener('change', function () { cfg.alert = this.checked; saveCfg(); });   // 백그라운드 확인 주기는 닫을 때 다시 정해요
     $('#lq-thr').addEventListener('change', function () { cfg.thr = +this.value; saveCfg(); });
     $('#lq-sound').addEventListener('change', function () { cfg.sound = this.checked; saveCfg(); ensureAudio(); if (cfg.sound) beep('S'); });
     $('#lq-bg').addEventListener('change', function () { cfg.bg = this.checked; saveCfg(); });
@@ -729,18 +788,40 @@
     root.scrollTop = 0;
   }
 
+  function srvChip(x, t) {
+    var sx = srv.x && srv.x[x];
+    if (!srv.at) return srv.err ? ['bad', '서버 오류'] : ['warn', '불러오는 중'];
+    if (t - srv.at > 2.5 * POLL_OPEN) return ['bad', '서버 응답 없음'];
+    if (!sx) return ['', '—'];
+    if (sx.s === 'open') return ['good', '연결'];
+    if (sx.s === 'connecting') return ['warn', '연결 중'];
+    if (sx.s === 'wait') return ['bad', '재연결 중'];
+    return ['', '꺼짐'];
+  }
   function renderStatus() {
     var box = $('#lq-status'); if (!box) return;
-    var anyOpen = false;
-    box.innerHTML = XS.map(function (x) {
-      var c = conns[x], cls, txt;
-      if (c.state === 'open') { anyOpen = true; cls = 'good'; txt = '연결'; }
-      else if (c.state === 'connecting') { cls = 'warn'; txt = '연결 중'; }
-      else if (c.state === 'wait') { cls = 'bad'; txt = '재연결 ' + Math.max(1, Math.ceil(((c.nextAt || now()) - now()) / 1000)) + '초'; }
-      else { cls = ''; txt = '꺼짐'; }
-      return '<span class="lq-chip"><span class="lq-dot ' + cls + '"></span><b>' + XNAME[x] + '</b>' + esc(txt) + '</span>';
+    var anyOpen = false, t = now();
+    box.innerHTML = ALLX.map(function (x) {
+      var cls, txt, who = '';
+      if (x === 'BN') {
+        var c = conns[x];
+        who = '이 기기 · ';
+        if (c.state === 'open') { anyOpen = true; cls = 'good'; txt = '연결'; }
+        else if (c.state === 'connecting') { cls = 'warn'; txt = '연결 중'; }
+        else if (c.state === 'wait') { cls = 'bad'; txt = '재연결 ' + Math.max(1, Math.ceil(((c.nextAt || now()) - now()) / 1000)) + '초'; }
+        else { cls = ''; txt = '꺼짐'; }
+      } else {
+        var r = srvChip(x, t); cls = r[0]; txt = r[1];
+        if (cls === 'good') anyOpen = true;
+      }
+      return '<span class="lq-chip"><span class="lq-dot ' + cls + '"></span><b>' + XNAME[x] + '</b>' + esc(who + txt) + '</span>';
     }).join('');
     var live = $('#lq-live'); if (live) live.classList.toggle('on', anyOpen);
+    var m = $('#lq-srvmsg'), msg = '';
+    if (srv.err === 'key' || srv.err === 'nokey') msg = '수집 서버 키가 맞지 않아요. 위의 잠금을 누르고 비밀번호를 다시 넣어 주세요.';
+    else if (srv.err && srv.at) msg = '수집 서버에 잠시 연결하지 못했어요. ' + ago(srv.at) + ' 받은 데이터를 보여줘요.';
+    else if (srv.err) msg = '수집 서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요. 잠시 뒤 다시 시도해요.';
+    if (m) { m.hidden = !msg; m.textContent = msg; }
   }
 
   function renderMain() {
@@ -754,7 +835,7 @@
     // 큰 숫자
     $('#lq-hero-l').textContent = '최근 ' + s.w.label + ' 청산';
     var hero = $('#lq-hero'); hero.textContent = usd(s.T); hero.setAttribute('data-v', Math.round(s.T));
-    $('#lq-hero-s').textContent = s.n ? s.n.toLocaleString('ko-KR') + '건' : '아직 모인 청산이 없어요';
+    $('#lq-hero-s').textContent = s.n ? s.n.toLocaleString('ko-KR') + '건' : (srv.at ? '이 구간에 모인 청산이 없어요' : '불러오는 중…');
     var kL = $('#lq-kL'), kS = $('#lq-kS');
     kL.textContent = usd(s.L); kL.setAttribute('data-v', Math.round(s.L));
     kS.textContent = usd(s.S); kS.setAttribute('data-v', Math.round(s.S));
@@ -764,11 +845,17 @@
     sp.classList.toggle('lq-nodata', !s.T);
     sp.innerHTML = s.T ? ((s.L > 0 ? '<i class="L" style="flex:' + s.L + ' 1 0"></i>' : '') + (s.S > 0 ? '<i class="S" style="flex:' + s.S + ' 1 0"></i>' : '')) : '';
     sp.setAttribute('aria-label', s.T ? '롱 ' + Math.round(s.L / s.T * 100) + '%, 숏 ' + Math.round(s.S / s.T * 100) + '%' : '데이터 없음');
-    // 수집 시간
-    var covPct = s.span ? Math.min(100, s.cov / s.span * 100) : 0;
-    $('#lq-cov').innerHTML = '이 기기에서 모은 시간 <b>' + dur(s.cov) + '</b> / ' + s.w.label +
-      (covPct < 95 ? ' · 빠진 시간의 청산은 합계에 없어요' : '') +
-      '<div class="lq-covbar"><i style="width:' + covPct.toFixed(1) + '%"></i></div>';
+    // 수집 시간: 서버(네 거래소) / 바이낸스(이 기기)
+    var sAll = s.span ? Math.min(100, s.scov.all / s.span * 100) : 0;
+    var bnPct = s.span ? Math.min(100, s.cov / s.span * 100) : 0;
+    var weak = SX.filter(function (x) { return s.span && s.scov.x[x] / s.span < 0.95 && s.scov.x[x] < s.scov.all - 60000; });
+    $('#lq-cov').innerHTML =
+      '<div>서버(바이빗·OKX·게이트·비트겟) <b>' + dur(s.scov.all) + '</b> / ' + s.w.label +
+        (weak.length ? ' · ' + weak.map(function (x) { return XNAME[x] + ' ' + dur(s.scov.x[x]); }).join(', ') : '') + '</div>' +
+      '<div class="lq-covbar"><i style="width:' + sAll.toFixed(1) + '%"></i></div>' +
+      '<div class="lq-cov2">바이낸스(이 기기) <b>' + dur(s.cov) + '</b> / ' + s.w.label + '</div>' +
+      '<div class="lq-covbar"><i style="width:' + bnPct.toFixed(1) + '%"></i></div>' +
+      (sAll < 95 || bnPct < 95 || weak.length ? '<div class="lq-cov3">빠진 시간의 청산은 합계에 없어요</div>' : '');
     renderChart(s);
     renderTable(s);
     renderRank(s);
@@ -892,17 +979,23 @@
       '</div>';
     }).join('');
   }
+  function feedList() {
+    var min = cfg.min, out = [];
+    st.feed.forEach(function (e) { if (e.u >= min) out.push(e); });
+    srv.feed.forEach(function (e) { if (e.u >= min) out.push(e); });
+    out.sort(function (a, b) { return b.t - a.t; });   // 청산이 일어난 시각 순 (OKX는 늦게 도착하기도 함)
+    return out;
+  }
   function renderFeed() {
     if (!root || !st.open) return;
-    var box = $('#lq-feed'), min = cfg.min, rows = [], shown = 0, total = 0, topKey = null;
-    for (var i = 0; i < st.feed.length; i++) {
-      var e = st.feed[i];
-      if (e.u < min) continue;
+    var box = $('#lq-feed'), list = feedList(), rows = [], shown = 0, total = 0, topKey = null;
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
       total++;
       if (shown >= 60) continue;
       var key = e.r + e.x + e.c + Math.round(e.u);
       if (!topKey) topKey = key;
-      var isNew = lastFeedTop !== null && shown < 8 && e.r > (renderFeed.at || 0);
+      var isNew = lastFeedTop !== null && shown < 8 && (e.la || 0) > (renderFeed.at || 0);
       shown++;
       rows.push('<div class="lq-ev' + (e.u >= 1e6 ? ' big' : '') + (isNew ? ' new' : '') + '">' +
         '<span class="lq-ev-t">' + hms(e.t) + '</span>' +
@@ -913,7 +1006,7 @@
     }
     renderFeed.at = now();
     lastFeedTop = topKey || '';
-    box.innerHTML = rows.join('') || '<div class="lq-empty">' + (st.running ? '청산이 들어오면 여기에 바로 보여요' : '수집이 꺼져 있어요') + '</div>';
+    box.innerHTML = rows.join('') || '<div class="lq-empty">' + (st.running || srv.at ? '청산이 들어오면 여기에 보여요' : '불러오는 중…') + '</div>';
     $('#lq-feedn').textContent = total ? '최근 ' + Math.min(total, 60) + '건' : '';
     var mins = root.querySelectorAll('[data-min]');
     for (var j = 0; j < mins.length; j++) mins[j].setAttribute('aria-pressed', String(+mins[j].getAttribute('data-min') === cfg.min));
@@ -931,8 +1024,8 @@
     else s.textContent = '라이징타임이 켜져 있을 때 다른 화면에 있어도 알림을 띄워요';
   }
   function clearData() {
-    if (!window.confirm('이 기기에 모은 청산 데이터를 모두 지울까요?')) return;
-    st.buckets = new Map(); st.feed = []; st.cov = { BN: [], BY: [], OK: [] };
+    if (!window.confirm('이 기기에 모은 바이낸스 청산 기록을 지울까요?\n(수집 서버가 모은 다른 거래소 데이터는 그대로예요)')) return;
+    st.buckets = new Map(); st.feed = []; st.cov = { BN: [] };
     XS.forEach(function (x) { conns[x].covOn = false; });
     st.dirty = true; saveState(true);
     renderMain(); renderFeed();
@@ -1047,7 +1140,6 @@
   function open() {
     build();
     startCollect();
-    okxMeta();
     if (st.open) return;
     st.open = true; root.hidden = false; openedAt = now();
     prevOverflow = document.documentElement.style.overflow;
@@ -1057,6 +1149,7 @@
     setTab(cfg.tab);
     lastFeedTop = null;
     renderMain(); renderFeed();
+    srvPoll();
   }
   function close() {
     if (!st.open) return;
@@ -1066,10 +1159,12 @@
     mainToasts(false);
     stockStop();
     if (!cfg.bg) stopCollect(); else saveState(true);
+    srvSchedule();
   }
   function lock() {
     close();
     stopCollect();
+    srvReset();
     if (window.RSTLiqGate) window.RSTLiqGate.lock();
   }
 
@@ -1077,8 +1172,8 @@
     open: open,
     close: close,
     lock: lock,
-    start: function () { startCollect(); okxMeta(); },
-    stop: stopCollect,
+    start: function () { startCollect(); srvSchedule(); },
+    stop: function () { stopCollect(); srvSchedule(); },
     _coin: coin
   };
 })();

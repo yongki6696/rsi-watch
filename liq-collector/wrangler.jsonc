@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // 주소: https://liq-collector.<계정>.workers.dev
+  "name": "liq-collector",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-01",
+  // 수집기 1개 (SQLite 저장소). 무료 플랜은 SQLite 방식만 돼요.
+  "durable_objects": { "bindings": [{ "name": "COL", "class_name": "Collector" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Collector"] }],
+  // 10분마다 수집기가 살아 있는지 확인 (평소에는 수집기가 20초마다 스스로 깨어나요)
+  "triggers": { "crons": ["*/10 * * * *"] }
+  // 비밀값 KEY_HASH 는 배포 뒤에 따로 넣어요 (README 참고). 코드나 이 파일에는 넣지 않아요.
+}
