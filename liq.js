@@ -4,7 +4,7 @@
      주식·원자재 같은 비코인 선물은 빼요 (바이낸스는 하루 한 번 받는 종목표로 골라요).
      합계에는 수집 시간을 함께 보여줘요 (빠진 시간의 청산은 들어 있지 않아요).
    - 주식 선물: 하이퍼리퀴드 trade.xyz 의 주식·지수 무기한선물 미결제약정과 펀딩비.
-   liq-gate.js 가 잠금 해제된 기기에서만 이 파일을 불러와요. 서버 데이터는 메모리에만 두고 저장하지 않아요. */
+   방문자 수를 탭하면(한 번 연 기기는 라이징타임이 켜질 때) liq-gate.js 가 이 파일을 불러와요. 서버 데이터는 메모리에만 두고 저장하지 않아요. */
 (function () {
   'use strict';
   if (window.RSTLiq) return;
@@ -417,12 +417,6 @@
     var iv = ms != null ? ms : srvWanted();
     if (iv) srv.timer = setTimeout(function () { srv.timer = null; srvPoll(); }, iv);
   }
-  function srvReset() {
-    srv.ver++; clearTimeout(srv.timer);
-    srv.b = new Map(); srv.cov = {}; srv.x = null; srv.feed = []; srv.tier = -1;
-    srv.since = 0; srv.fsince = 0; srv.asince = 0; srv.first = true; srv.at = 0; srv.now = 0; srv.err = ''; srv.fails = 0;
-    srv.busy = false; srv.again = false; srv.timer = null;
-  }
   function srvPoll() {
     clearTimeout(srv.timer); srv.timer = null;
     if (srv.busy) { srv.again = true; return; }
@@ -641,7 +635,6 @@
       '<div class="lq-top"><div class="lq-top-in">' +
         '<button class="lq-ibtn" data-act="close" type="button" aria-label="닫기">‹ 닫기</button>' +
         '<div class="lq-title"><span class="lq-live" id="lq-live"></span>청산 레이더</div>' +
-        '<button class="lq-ibtn" data-act="lock" type="button" aria-label="잠그기">잠금</button>' +
       '</div></div>' +
       '<div class="lq-toasts" id="lq-toasts" aria-live="polite"></div>' +
       '<div class="lq-wrap">' +
@@ -741,12 +734,11 @@
     // 스크롤 화면이라 touchend 대신 click만 씀: 스크롤하다 버튼 위에서 손을 떼도 눌리지 않음
     function act(e) {
       var b = e.target.closest('button'); if (!b || !root.contains(b)) return;
-      if (now() - openedAt < 350) return;   // 로고를 누른 손가락의 클릭이 열리자마자 버튼을 누르지 않게
+      if (now() - openedAt < 350) return;   // 방문자 수를 누른 손가락의 클릭이 열리자마자 버튼을 누르지 않게
       ensureAudio();
       if (b.hasAttribute('data-act')) {
         var a = b.getAttribute('data-act');
         if (a === 'close') close();
-        else if (a === 'lock') lock();
         else if (a === 'table') { st.showTable = !st.showTable; renderMain(); }
         else if (a === 'clear') clearData();
         else if (a === 'more') { stock.all = true; renderStock(); }
@@ -818,7 +810,7 @@
     }).join('');
     var live = $('#lq-live'); if (live) live.classList.toggle('on', anyOpen);
     var m = $('#lq-srvmsg'), msg = '';
-    if (srv.err === 'key' || srv.err === 'nokey') msg = '수집 서버 키가 맞지 않아요. 위의 잠금을 누르고 비밀번호를 다시 넣어 주세요.';
+    if (srv.err === 'key' || srv.err === 'nokey') msg = '수집 서버 키가 맞지 않아요. 라이징타임을 새로고침해 주세요.';
     else if (srv.err && srv.at) msg = '수집 서버에 잠시 연결하지 못했어요. ' + ago(srv.at) + ' 받은 데이터를 보여줘요.';
     else if (srv.err) msg = '수집 서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요. 잠시 뒤 다시 시도해요.';
     if (m) { m.hidden = !msg; m.textContent = msg; }
@@ -1124,10 +1116,10 @@
       '<div class="lq-empty">이 분류에 해당하는 종목이 없어요</div>';
   }
 
-  // ═══ 열기 · 닫기 · 잠금 ═══
+  // ═══ 열기 · 닫기 ═══
   var prevOverflow = '', openedAt = 0, prevToast = null;
   // 라이징타임 본 알림(RSI 경보 토스트, z-index 999)이 이 화면(10000) 뒤에 가려지지 않게, 열려 있는 동안만
-  // 위로 올리고 이 화면의 상단 바(닫기·잠금) 아래에 놓음. 닫으면 원래대로 되돌림.
+  // 위로 올리고 이 화면의 상단 바(닫기) 아래에 놓음. 닫으면 원래대로 되돌림.
   function mainToasts(up) {
     var el = document.getElementById('toasts'); if (!el) return;
     if (up) {
@@ -1161,17 +1153,10 @@
     if (!cfg.bg) stopCollect(); else saveState(true);
     srvSchedule();
   }
-  function lock() {
-    close();
-    stopCollect();
-    srvReset();
-    if (window.RSTLiqGate) window.RSTLiqGate.lock();
-  }
 
   window.RSTLiq = {
     open: open,
     close: close,
-    lock: lock,
     start: function () { startCollect(); srvSchedule(); },
     stop: function () { stopCollect(); srvSchedule(); },
     _coin: coin
