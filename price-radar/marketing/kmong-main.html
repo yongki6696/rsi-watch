@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 652px; height: 488px; }
+  body { word-break: keep-all; font-family: "Noto Sans KR", "Apple SD Gothic Neo", sans-serif; background: #ffffff; color: #111; overflow: hidden; position: relative; }
+  .bg { position: absolute; right: -80px; top: -60px; width: 420px; height: 620px; border-radius: 48px; background: linear-gradient(160deg, #eaf1ff 0%, #d9e6ff 100%); transform: rotate(8deg); }
+  .left { position: absolute; left: 36px; top: 48px; width: 330px; }
+  .chip { display: inline-block; font-size: 15px; font-weight: 800; color: #2f66e8; background: #eaf1ff; border-radius: 999px; padding: 6px 14px; letter-spacing: -0.2px; }
+  h1 { margin-top: 18px; font-size: 41px; line-height: 1.22; font-weight: 900; letter-spacing: -1.6px; }
+  h1 .down { color: #2f66e8; }
+  .sub { margin-top: 14px; font-size: 18px; line-height: 1.45; font-weight: 700; color: #444; letter-spacing: -0.4px; }
+  .checks { margin-top: 26px; display: grid; gap: 9px; }
+  .check { display: flex; align-items: center; gap: 9px; font-size: 17px; font-weight: 800; letter-spacing: -0.4px; }
+  .check i { width: 24px; height: 24px; border-radius: 50%; background: #2f66e8; color: #fff; font-style: normal; font-size: 14px; display: grid; place-items: center; }
+  .phone { position: absolute; left: 392px; top: 40px; width: 226px; height: 470px; border-radius: 36px; background: #111; padding: 10px; box-shadow: 0 18px 40px rgba(20, 40, 90, 0.25); }
+  .screen { width: 100%; height: 100%; border-radius: 28px; background: #f3f5f9; overflow: hidden; position: relative; padding: 34px 10px 0; }
+  .time { position: absolute; top: 10px; left: 0; right: 0; text-align: center; font-size: 12px; font-weight: 700; color: #555; }
+  .noti { background: #fff; border-radius: 16px; padding: 10px 11px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08); }
+  .noti-top { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: #777; font-weight: 600; }
+  .noti-top b { width: 16px; height: 16px; border-radius: 4px; background: #2f66e8; color: #fff; font-size: 10px; display: grid; place-items: center; }
+  .noti-top span:last-child { margin-left: auto; }
+  .noti-title { margin-top: 6px; font-size: 14px; font-weight: 900; letter-spacing: -0.4px; color: #1b64be; }
+  .noti-body { margin-top: 3px; font-size: 11.5px; line-height: 1.45; color: #333; font-weight: 600; }
+  .card { margin-top: 10px; background: #fff; border-radius: 16px; padding: 11px 11px 8px; }
+  .card-name { font-size: 11.5px; font-weight: 700; color: #333; }
+  .card-price { margin-top: 2px; display: flex; align-items: baseline; gap: 6px; }
+  .card-price b { font-size: 19px; font-weight: 900; letter-spacing: -0.5px; }
+  .card-price span { font-size: 11.5px; font-weight: 800; color: #1b64be; }
+  svg { display: block; margin-top: 6px; }
+  .goal { margin-top: 10px; background: #fff; border-radius: 14px; padding: 10px 11px; font-size: 11.5px; font-weight: 800; color: #222; letter-spacing: -0.3px; }
+  .tag { position: absolute; bottom: 12px; right: 14px; font-size: 10.5px; color: #8f8f8f; font-weight: 600; }
+  .note { position: absolute; left: 36px; bottom: 18px; font-size: 11px; color: #8f8f8f; font-weight: 600; }
+</style></head>
+<body>
+  <div class="bg"></div>
+  <div class="left">
+    <span class="chip">쿠팡 상품 가격 알림 웹앱</span>
+    <h1>쿠팡 가격<br><span class="down">내리면</span><br>폰으로 알려드려요</h1>
+    <p class="sub">장바구니 상품, 매일 들어가 확인할<br>필요 없이 앱이 대신 지켜봐요</p>
+    <div class="checks">
+      <div class="check"><i>✓</i>링크만 붙여 넣으면 끝</div>
+      <div class="check"><i>✓</i>회원가입 없음 · 월 이용료 없음</div>
+      <div class="check"><i>✓</i>아이폰 · 갤럭시 모두 OK</div>
+    </div>
+  </div>
+  <div class="phone"><div class="screen">
+    <div class="time">오후 2:14</div>
+    <div class="noti">
+      <div class="noti-top"><b>₩</b><span>가격 알림</span><span>지금</span></div>
+      <div class="noti-title">▼ 3,200원 내렸어요</div>
+      <div class="noti-body">생수 2L × 12개<br>판매가 12,900원 → 9,700원</div>
+    </div>
+    <div class="card">
+      <div class="card-name">생수 2L × 12개</div>
+      <div class="card-price"><b>9,700원</b><span>▼ 3,200원</span></div>
+      <svg width="164" height="78" viewBox="0 0 164 78" aria-hidden="true">
+        <line x1="0" y1="74" x2="164" y2="74" stroke="#e7e7e7" stroke-width="1"/>
+        <path d="M4 28 H30 V16 H58 V24 H84 V12 H108 V34 H132 V60 H156" fill="none" stroke="#2f66e8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+        <circle cx="156" cy="60" r="4.5" fill="#2f66e8" stroke="#fff" stroke-width="2"/>
+      </svg>
+    </div>
+    <div class="goal">🎯 목표가 10,000원 도달!</div>
+    <div class="tag">예시 화면</div>
+  </div></div>
+  <div class="note">쿠팡 공식 서비스가 아니에요 · 판매가 기준(할인 전)</div>
+</body></html>
