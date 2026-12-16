@@ -416,11 +416,6 @@ export function openAdd(prefill = '', auto = false) {
       findBtn.disabled = false;
     }
 
-    function keywordButton(keyword) {
-      if (!keyword) return null;
-      return h('button', { class: 'btn ghost wide', type: 'button', onclick: () => addWatch({ kind: 'keyword', keyword }, close) }, `‘${keyword}’ 검색 최저가로 알림 받기`);
-    }
-
     function show(r) {
       if (r.needName) {
         const name = h('input', { type: 'text', class: 'input', placeholder: '예: 탐사 샘물 2L', 'aria-label': '상품 이름' });
@@ -436,8 +431,7 @@ export function openAdd(prefill = '', auto = false) {
           h('p', { class: 'ok-text', text: '이 상품이 맞나요?' }),
           itemRow(r.match, []),
           h('div', { class: 'inline' }, target, h('span', { class: 'muted', text: '원 이하면 알림 (판매가 기준)' })),
-          h('button', { class: 'btn wide', type: 'button', text: '이 상품 알림 받기', onclick: () => addWatch({ kind: 'product', productId: r.match.productId, vendorItemId: r.match.vendorItemId, keyword: r.keyword, targetPrice: target.value.replace(/[^\d]/g, '') || null }, close) }),
-          keywordButton(r.keyword));
+          h('button', { class: 'btn wide', type: 'button', text: '이 상품 알림 받기', onclick: () => addWatch({ kind: 'product', productId: r.match.productId, vendorItemId: r.match.vendorItemId, keyword: r.keyword, targetPrice: target.value.replace(/[^\d]/g, '') || null }, close) }));
         return;
       }
       const parts = [];
@@ -456,7 +450,6 @@ export function openAdd(prefill = '', auto = false) {
       } else if (!r.unavailable && !r.productId) {
         parts.push(h('p', { class: 'muted', text: '검색 결과가 없어요. 다른 이름으로 찾아보세요.' }));
       }
-      parts.push(keywordButton(r.keyword));
       fill(out, ...parts);
     }
 
