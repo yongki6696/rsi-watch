@@ -257,9 +257,52 @@ function bindDirect(sel, inp) {
   sync();
 }
 
+// 아이폰 홈 화면 앱: 입력칸 키보드가 내려간 뒤 아래 고정 메뉴가 키보드 높이만큼 떠서 주문을 가리는 iOS 버그
+//   1) 키보드가 닫히면 스크롤을 1px 움직였다 되돌리고 메뉴를 다시 그려서 iOS 가 화면 배치를 다시 계산하게 함
+//   2) 그래도 화면(레이아웃) 높이가 키보드 높이만큼 줄어든 채로 남아 있으면, 그만큼 메뉴를 아래로 내려 실제 화면 맨 아래에 붙임
+function fixIosKeyboardLayout() {
+  const vv = window.visualViewport;
+  const root = document.documentElement;
+  const typing = () => {
+    const el = document.activeElement;
+    return !!el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !el.readOnly && !el.disabled;
+  };
+  const compensate = () => {
+    let gap = 0;
+    if (vv && !typing() && window.matchMedia('(max-width: 899px)').matches) {
+      const g = Math.round(vv.offsetTop + vv.height - window.innerHeight);
+      if (g > 40) gap = g;
+    }
+    root.style.setProperty('--kb-fix', `${gap}px`);
+  };
+  const relayout = () => {
+    if (typing()) return;
+    const x = window.scrollX;
+    const y = window.scrollY;
+    window.scrollTo(x, y > 0 ? y - 1 : y + 1);
+    window.scrollTo(x, y);
+    const nav = document.querySelector('.nav');
+    if (nav) {
+      nav.style.display = 'none';
+      void nav.offsetHeight; // 다시 그리기
+      nav.style.display = '';
+    }
+    compensate();
+  };
+  const later = () => {
+    setTimeout(relayout, 60);
+    setTimeout(relayout, 450); // 키보드가 다 내려간 뒤 한 번 더
+  };
+  document.addEventListener('focusout', later);
+  vv?.addEventListener('resize', () => (typing() ? compensate() : later()));
+  window.addEventListener('pageshow', later);
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && later());
+}
+
 // ===================== 부팅 / 인증 =====================
 async function boot() {
   registerSW();
+  fixIosKeyboardLayout();
   try {
     const st = await api('GET', '/api/auth/status');
     if (st.setupRequired) return renderAuth(true);
