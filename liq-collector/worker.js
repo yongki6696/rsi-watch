@@ -6,6 +6,8 @@
    - 5분 칸 합계를 7일 보관 + 최근 청산 목록 + 큰 청산(알림용) 목록
    - 주식·ETF·원자재·외환 선물은 거래소가 붙인 분류로 골라서 빼고 코인만 모아요.
      비트겟은 종목 정보 주소가 Cloudflare 서버 접속을 막아서, 같은 종목을 바이빗·게이트·OKX가 어떻게 분류했는지로 가려요.
+   - 청산 지도용: BTC 5분 가격(게이트, 안 되면 바이빗)과 BTC 미결제약정(OKX·바이빗·게이트 USDT 무기한)을 7일 보관.
+     휴대폰이 이 기록으로 '어느 가격에 청산이 몰려 있는지'를 추정해서 그려요 (/v1/heat).
    데이터는 키를 가진 기기만 받을 수 있어요. 서버에는 키의 SHA-256 해시만 KEY_HASH 비밀값으로 들어 있어요.
    기존 라이징타임·최저가 레이더(price-radar)와는 따로 도는 별도 Worker 예요. */
 
@@ -31,6 +33,16 @@ const DATA_V = 3;                          // 저장 데이터 번호: 2부터 �
 const META_V = 3;                          // 종목 정보 저장 형식 번호 (3: 바이빗 전체 분류 + 게이트·OKX 종목표)
 const XR_MS = 12 * 3600 * 1000;            // 게이트·OKX 종목표는 12시간마다 새로 (못 받으면 5분 뒤 다시)
 
+// 청산 지도: BTC 5분 가격 + 미결제약정 기록
+const HEAT_V = 1;                          // /v1/heat 응답 형식 번호
+const HEAT_KEEP = 7 * 24 * 3600 * 1000;    // 7일 보관
+const HEAT_GRACE = 70000;                  // 5분 칸이 바뀌고 70초 뒤에 미결제약정 조회 (OKX는 약 1분, 게이트는 약 2분 뒤에 그 칸을 내요)
+const HEAT_PX_MS = 60000;                  // 가격은 1분마다 새로
+const HEAT_RETRY = 60000;                  // 실패하면 1분 뒤부터 (연달아 실패하면 최대 10분 간격)
+const HSRC = ['px', 'ok', 'bb', 'gt'];     // 가격 · OKX · 바이빗 · 게이트 미결제약정
+const HMAX = { px: 1000, ok: 100, bb: 200, gt: 1000 };   // 거래소가 한 번에 주는 최대 칸 수
+const HCOL = { px: ['po', 'ph', 'pl', 'pc'], ok: ['ok'], bb: ['bb'], gt: ['gt'] };
+
 // 주식·ETF·원자재·외환·채권 선물은 '코인 청산'에서 뺌. 거래소가 붙인 분류 이름으로 고름
 const TRADFI = /^(stocks?|etfs?|equit(y|ies)|commodit(y|ies)|metals?|forex|fx|ind(ex|ices)|bonds?|funds?|tradfi)$/i;
 const ALWAYS_COIN = { PAXG: 1, XAUT: 1 };  // 금 토큰은 바이낸스·바이빗처럼 코인으로 셈
@@ -46,6 +58,12 @@ const EP = {
   gateLiq: 'https://api.gateio.ws/api/v4/futures/usdt/liq_orders',
   gateContract: 'https://api.gateio.ws/api/v4/futures/usdt/contracts/',
   gateList: 'https://api.gateio.ws/api/v4/futures/usdt/contracts',
+  // 청산 지도 (BTC USDT 무기한, 5분)
+  hmPxGt: 'https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=BTC_USDT&interval=5m',
+  hmPxBb: 'https://api.bybit.com/v5/market/kline?category=linear&symbol=BTCUSDT&interval=5',
+  hmOk: 'https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId=BTC-USDT-SWAP&period=5m',
+  hmBb: 'https://api.bybit.com/v5/market/open-interest?category=linear&symbol=BTCUSDT&intervalTime=5min',
+  hmGt: 'https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract=BTC_USDT&interval=5m',
   trace: 'https://www.cloudflare.com/cdn-cgi/trace'
 };
 
@@ -286,6 +304,9 @@ export class Collector {
     this.bgCls = new Map(); this.bgPend = [];   // 비트겟 종목별 판단 [비코인 0/1, 근거] · 분류표를 처음 받기 전에 온 청산
     this.refDirty = false;
     this.gate = { to: 0, at: 0, okAt: 0, fail: 0, err: '', rows: 0 };
+    // 청산 지도 기록: 거래소별 가장 오래된·최근 칸, 지난 기록을 다 받았는지, 마지막 성공·오류
+    this.heat = { first: {}, last: {}, done: {}, at: {}, tried: {}, err: {}, fails: {}, retry: {} };
+    HSRC.forEach(s => { const H = this.heat; H.first[s] = 0; H.last[s] = 0; H.done[s] = false; H.at[s] = 0; H.tried[s] = 0; H.err[s] = ''; H.fails[s] = 0; H.retry[s] = 0; });
     this.lastFlush = 0; this.lastPrune = 0; this.started = Date.now(); this.colo = ''; this.coloAt = 0;
     this.metaDirty = false; this.iv = null; this.ticking = false;
     this.socks = { BY: new Sock(this, 'BY', H_BY), OK: new Sock(this, 'OK', H_OK), BG: new Sock(this, 'BG', H_BG) };
@@ -298,6 +319,13 @@ export class Collector {
   init() {
     this.sql.exec('CREATE TABLE IF NOT EXISTS b (t INTEGER PRIMARY KEY, m INTEGER NOT NULL, j TEXT NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID');
+    // 청산 지도: 5분 칸마다 OKX 가격(시가·고가·저가·종가)과 거래소별 BTC 미결제약정(BTC 개수)
+    this.sql.exec('CREATE TABLE IF NOT EXISTS h (t INTEGER PRIMARY KEY, po REAL, ph REAL, pl REAL, pc REAL, ok REAL, bb REAL, gt REAL)');
+    for (const s of HSRC) {
+      const c = HCOL[s][HCOL[s].length - 1];
+      const r = this.sql.exec('SELECT MIN(t) AS a, MAX(t) AS b FROM h WHERE ' + c + ' IS NOT NULL').one();
+      this.heat.first[s] = (r && r.a) || 0; this.heat.last[s] = (r && r.b) || 0;
+    }
     const kv = {};
     for (const r of this.sql.exec('SELECT k, v FROM kv')) kv[r.k] = r.v;
     let s = parseJSON(kv.st) || {};
@@ -511,6 +539,117 @@ export class Collector {
     }
   }
 
+  // ═══ 청산 지도: BTC 5분 가격 + 미결제약정 ═══
+  // 가격은 1분마다, 미결제약정은 5분 칸이 바뀌고 70초 뒤에 받아요 (거래소가 그 칸을 아직 안 냈으면 1분마다 다시 봐요).
+  // 비어 있는 지난 기록(7일까지)은 알람마다 거래소별로 한 쪽씩 채워요.
+  async heatTick(now) {
+    const H = this.heat, jobs = [];
+    if (now >= H.retry.px && now - H.at.px >= HEAT_PX_MS - 1000) jobs.push(this.heatGet('px', 'new', now));
+    const bnd = Math.floor((now - HEAT_GRACE) / BKT) * BKT;
+    for (const s of ['ok', 'bb', 'gt']) {
+      if (H.last[s] < bnd && now >= H.retry[s] && now - H.tried[s] >= HEAT_PX_MS - 1000) jobs.push(this.heatGet(s, 'new', now));
+    }
+    const want = now - HEAT_KEEP + BKT;
+    for (const s of HSRC) if (!H.done[s] && H.first[s] && H.first[s] > want && now >= H.retry[s]) jobs.push(this.heatGet(s, 'old', now));
+    if (jobs.length) await Promise.all(jobs);
+  }
+  // alt: 가격을 게이트 대신 바이빗에서 (OKX 봉 주소는 Cloudflare 서버에 자주 429를 줘서 안 써요)
+  heatUrl(s, mode, n, edge, now, alt) {
+    const e = this.ep, oldest = now - HEAT_KEEP;
+    if (s === 'px') {
+      const from = Math.max(oldest, edge - 1000 * BKT);
+      if (alt) return e.hmPxBb + (mode === 'new' ? '&limit=' + n : '&limit=1000&start=' + from + '&end=' + (edge - 1));
+      return e.hmPxGt + (mode === 'new' ? '&limit=' + n : '&from=' + Math.floor(from / 1000) + '&to=' + Math.floor((edge - BKT) / 1000));
+    }
+    if (mode === 'new') {
+      if (s === 'ok') return e.hmOk + '&limit=' + n;
+      if (s === 'bb') return e.hmBb + '&limit=' + n;
+      return e.hmGt + '&limit=' + n;
+    }
+    // edge 보다 오래된 칸들 (OKX end 는 그 시각 '이전', 바이빗은 구간, 게이트는 from 부터 앞으로)
+    if (s === 'ok') return e.hmOk + '&limit=100&end=' + edge;
+    if (s === 'bb') return e.hmBb + '&limit=200&startTime=' + Math.max(oldest, edge - 200 * BKT) + '&endTime=' + (edge - 1);
+    return e.hmGt + '&limit=1000&from=' + Math.floor(Math.max(oldest, edge - 999 * BKT) / 1000);
+  }
+  heatParse(s, j, alt) {
+    const out = [];
+    const bybit = () => { if (!j || j.retCode !== 0 || !j.result || !Array.isArray(j.result.list)) throw new Error('format ' + String((j && j.retMsg) || '').slice(0, 60)); return j.result.list; };
+    if (s === 'px') {
+      if (alt) {   // 바이빗 봉: [시작(ms), 시가, 고가, 저가, 종가, …] 새것부터
+        for (const a of bybit()) if (Array.isArray(a)) { const v = [+a[1], +a[2], +a[3], +a[4]]; if (v.every(x => x > 0)) out.push([+a[0], v]); }
+      } else {     // 게이트 봉: {t(초), o, h, l, c} 옛것부터
+        if (!Array.isArray(j)) throw new Error('format');
+        for (const a of j) { const v = a ? [+a.o, +a.h, +a.l, +a.c] : []; if (v.length && v.every(x => x > 0)) out.push([+a.t * 1000, v]); }
+      }
+    } else if (s === 'ok') {
+      if (!j || String(j.code) !== '0' || !Array.isArray(j.data)) throw new Error('format ' + String((j && j.msg) || '').slice(0, 60));
+      for (const a of j.data) if (Array.isArray(a) && +a[2] > 0) out.push([+a[0], [+a[2]]]);          // oiCcy: BTC 개수
+    } else if (s === 'bb') {
+      for (const a of bybit()) if (a && +a.openInterest > 0) out.push([+a.timestamp, [+a.openInterest]]);   // BTC 개수
+    } else {
+      if (!Array.isArray(j)) throw new Error('format');
+      for (const a of j) {
+        const m = +(a && a.mark_price), u = +(a && a.open_interest_usd);
+        if (m > 0 && u > 0) out.push([+a.time * 1000, [u / m]]);  // 달러 → BTC 개수
+      }
+    }
+    return out.filter(r => r[0] > 0 && r[0] % BKT === 0);
+  }
+  heatStore(s, rows, now, mode) {
+    const H = this.heat, cols = HCOL[s], lim = now - HEAT_KEEP - BKT;
+    const q = 'INSERT INTO h (t, ' + cols.join(', ') + ') VALUES (?' + ', ?'.repeat(cols.length) + ') ON CONFLICT(t) DO UPDATE SET ' +
+      cols.map(c => c + ' = excluded.' + c).join(', ');
+    // 이미 저장한 칸은 다시 쓰지 않아요 (저장 행 쓰기 한도 아끼기): 가격은 지금·직전 봉만 고쳐 쓰고, 미결제약정은 새 칸만
+    const from = mode === 'new' && H.last[s] ? (s === 'px' ? H.last[s] - BKT : H.last[s] + 1) : -Infinity;
+    const to = mode === 'old' && H.first[s] ? H.first[s] - 1 : Infinity;
+    let n = 0;
+    for (const r of rows) {
+      const t = r[0];
+      if (t < lim || t > now + BKT || t < from || t > to) continue;
+      this.sql.exec(q, t, ...r[1].map(v => s === 'px' ? Math.round(v * 10) / 10 : Math.round(v * 100) / 100));
+      if (!H.first[s] || t < H.first[s]) H.first[s] = t;
+      if (t > H.last[s]) H.last[s] = t;
+      n++;
+    }
+    return n;
+  }
+  async heatGet(s, mode, now) {
+    const H = this.heat;
+    try {
+      let n = 0;
+      if (mode === 'new') {
+        H.tried[s] = now;
+        n = Math.max(3, Math.min(HMAX[s], H.last[s] ? Math.ceil((now - H.last[s]) / BKT) + 2 : HMAX[s]));
+      }
+      const before = H.first[s];
+      let rows = null, err = null;
+      for (const alt of s === 'px' ? [false, true] : [false]) {   // 가격: 게이트가 안 되면 바로 바이빗
+        try { rows = this.heatParse(s, await getJSON(this.heatUrl(s, mode, n, H.first[s], now, alt), 12000), alt); H.pxAlt = alt; break; }
+        catch (e) { err = err || e; if (s === 'px' && !alt) this.err('HM', 'px gate ' + msgOf(e)); }
+      }
+      if (!rows) throw err;
+      this.heatStore(s, rows, now, mode);
+      if (mode === 'old' && !(H.first[s] < before)) H.done[s] = true;     // 더 오래된 기록을 주지 않음 (정리할 때 다시 한 번 확인)
+      H.at[s] = Date.now(); H.err[s] = ''; H.fails[s] = 0;
+    } catch (e) {
+      H.err[s] = msgOf(e); H.fails[s]++;
+      H.retry[s] = Date.now() + Math.min(10, H.fails[s]) * HEAT_RETRY;
+      this.err('HM', s + ' ' + H.err[s]);
+    }
+  }
+  // 휴대폰이 받는 청산 지도 기록: since 이후 칸들 [시각, 시가, 고가, 저가, 종가, OKX, 바이빗, 게이트 미결제약정(BTC)]
+  heatData(q) {
+    const now = Date.now(), H = this.heat;
+    const since = Math.max(now - HEAT_KEEP, +q.since || 0);
+    const parts = [];
+    for (const r of this.sql.exec('SELECT t, po, ph, pl, pc, ok, bb, gt FROM h WHERE t >= ? ORDER BY t', since)) {
+      parts.push('[' + r.t + ',' + [r.po, r.ph, r.pl, r.pc, r.ok, r.bb, r.gt].map(v => v == null ? 'null' : String(v)).join(',') + ']');
+    }
+    const st = {};
+    HSRC.forEach(s => { st[s] = { at: H.at[s], last: H.last[s], err: H.err[s] }; });
+    return '{"v":' + HEAT_V + ',"now":' + now + ',"step":' + BKT + ',"st":' + JSON.stringify(st) + ',"r":[' + parts.join(',') + ']}';
+  }
+
   // ═══ 비트겟: 코인인지 가리기 ═══
   // 비트겟의 종목 정보 주소(REST)는 Cloudflare 서버 접속을 막아서, 같은 종목을 다른 거래소가 어떻게 분류했는지로 판단해요.
   // 판단 순서: 금 토큰 → 코인 · 이름에 STOCK → 주식 · 바이빗 같은 심볼 → 게이트 X_USDT → OKX X-USDT-SWAP
@@ -660,6 +799,8 @@ export class Collector {
       try { await this.gatePoll(now); }
       catch (e) { this.gate.fail++; this.gate.err = msgOf(e); this.err('GT', 'poll ' + this.gate.err); }
       await this.gateMeta();
+      try { await this.heatTick(Date.now()); }
+      catch (e) { this.err('HM', msgOf(e)); }
       if (!this.colo && now - this.coloAt > 3600 * 1000) await this.findColo();
       now = Date.now();
       if (now - this.lastFlush >= FLUSH_MS) this.flush(now);
@@ -715,6 +856,14 @@ export class Collector {
     this.lastPrune = now;
     const lim = now - KEEP;
     this.sql.exec('DELETE FROM b WHERE t < ?', lim - BKT);
+    const hl = now - HEAT_KEEP - BKT;
+    this.sql.exec('DELETE FROM h WHERE t < ?', hl);
+    for (const s of HSRC) {
+      this.heat.done[s] = false;     // 지난 기록을 못 받았던 거래소는 한 번 더 시도
+      if (!this.heat.first[s] || this.heat.first[s] >= hl) continue;
+      const r = this.sql.exec('SELECT MIN(t) AS a FROM h WHERE ' + HCOL[s][HCOL[s].length - 1] + ' IS NOT NULL').one();
+      this.heat.first[s] = (r && r.a) || 0;
+    }
     XS.forEach(x => {
       const arr = this.cov[x].filter(iv => iv[1] >= lim);
       if (arr.length && arr[0][0] < lim) arr[0][0] = lim;
@@ -735,6 +884,7 @@ export class Collector {
     if (path === '/ensure' || path === '/v1/start') return Response.json(this.status(false));
     if (path === '/v1/status') return Response.json(this.status(true));
     if (path === '/v1/data') return new Response(this.data(q), { headers: { 'Content-Type': 'application/json' } });
+    if (path === '/v1/heat') return new Response(this.heatData(q), { headers: { 'Content-Type': 'application/json' } });
     return new Response('not found', { status: 404 });
   }
 
@@ -802,6 +952,12 @@ export class Collector {
     const xg = this.xr ? this.xr.gt : new Map(), xo = this.xr ? this.xr.ok : new Map();
     o.xref = { loaded: !!this.xr, done: this.xrDone, gate: xg.size, gateTF: count1(xg), okx: xo.size, okxTF: count1(xo), coins: this.ci.size,
       age: this.xrAt ? now - this.xrAt : null, next: this.xrNext - now };
+    const H = this.heat;
+    o.heat = { rows: this.sql.exec('SELECT COUNT(*) AS n FROM h').one().n, pxSrc: this.heat.pxAlt ? 'bybit' : 'gate' };
+    HSRC.forEach(s => {
+      o.heat[s] = { firstAgo: H.first[s] ? now - H.first[s] : null, lastAgo: H.last[s] ? now - H.last[s] : null, done: H.done[s],
+        okAgo: H.at[s] ? now - H.at[s] : null, err: H.err[s], fails: H.fails[s] };
+    });
     o.mem = this.mem.size; o.seen = this.seen.size;
     o.feed = this.feed.map(f => f.length); o.al = this.al.length;
     o.rows = this.sql.exec('SELECT COUNT(*) AS n FROM b').one().n;
@@ -833,7 +989,7 @@ export default {
     const url = new URL(req.url);
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
     if (req.method === 'GET' && url.pathname === '/') return reply('ok', 200, 'text/plain');
-    const route = { '/v1/data': 1, '/v1/status': 1, '/v1/start': 1 }[url.pathname];
+    const route = { '/v1/data': 1, '/v1/heat': 1, '/v1/status': 1, '/v1/start': 1 }[url.pathname];
     if (req.method !== 'POST' || !route) return reply('{"err":"not_found"}', 404);
     const text = await req.text();
     if (text.length > 4000) return reply('{"err":"too_big"}', 413);
