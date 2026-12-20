@@ -1,8 +1,9 @@
 /* 쿠팡 가격추적 — 휴대폰 화면 */
-import { $, h, add, fill, won, dir, arrow, absWon, pctStr, pad, fmtDate, fmtShort, ago, minutesText, toast, stats, groupByChange, nf, HOUR } from './lib.js';
+import { $, h, add, fill, won, dir, arrow, absWon, pctStr, pad, fmtDate, fmtShort, ago, minutesText, toast, stats, groupByChange, nf, HOUR, DAY } from './lib.js';
 import { PriceChart, RANGES, hoverText } from './chart.js';
 import { priceStats, verdict, verdictText, roundUsual, MIN_DAYS, LOW_DAYS, USUAL_DAYS } from './verdict.js';
 import { NICK_MIN, NICK_MAX, MSG_MAX, nickProblem, cleanMessage, MENTION_RE } from './chat-rules.js';
+import { installPlatform, openOutsideUrl, androidBrowser, isIosDevice } from './install.js';
 
 const S = {
   token: null,
@@ -17,7 +18,8 @@ const S = {
   range: pref('range', '1M'),
   ctype: pref('ctype', 'area'),
   push: 'unknown', // on | off | unsupported | ios-install | denied | unconfigured
-  installEvent: null,
+  installEvent: null, // 안드로이드 Chrome 등이 준 설치 창 (beforeinstallprompt)
+  onInstallReady: null, // 홈 화면 추가 안내가 열려 있을 때 설치 창이 생기면 다시 그린다
 };
 
 // ---------- 저장소 ----------
@@ -259,11 +261,7 @@ function demoBanner() {
 
 function pushCard() {
   if (S.push === 'on' || S.push === 'unconfigured' || S.push === 'unknown') return null;
-  if (S.push === 'ios-install') {
-    return h('div', { class: 'card tip' },
-      h('b', { text: '아이폰은 홈 화면에 추가해야 알림이 와요' }),
-      h('ol', null, h('li', { text: 'Safari 아래쪽 공유 버튼(□↑)을 누르고' }), h('li', { text: '"홈 화면에 추가"를 고른 뒤' }), h('li', { text: '홈 화면에 생긴 아이콘으로 열어 주세요.' })));
-  }
+  if (S.push === 'ios-install') return null; // 홈 화면 추가 카드(installCard)가 안내한다
   if (S.push === 'denied') return h('div', { class: 'card tip' }, h('b', { text: '알림이 차단돼 있어요' }), h('p', { text: '휴대폰 설정 → 앱/브라우저 → 알림에서 허용해 주세요.' }));
   if (S.push === 'unsupported') return null;
   return h('div', { class: 'card tip' },
@@ -271,11 +269,207 @@ function pushCard() {
     h('button', { class: 'btn', type: 'button', text: '알림 켜기', onclick: enablePush }));
 }
 
+// ---------- 홈 화면에 추가 ----------
+// 안드로이드는 브라우저의 설치 창을 바로 띄우고, 아이폰은 애플이 막아 두어서 Safari 메뉴 순서를 그림과 함께 안내한다.
+// 카카오톡 같은 앱 안 화면에서는 홈 화면 추가도 알림도 안 되므로 Safari·Chrome 으로 넘긴다 (?install=1 로 열리면 안내를 바로 띄움).
+const INSTALL_SNOOZE = 7 * DAY; // 홈 카드의 ✕ 를 누르면 이 기간 동안 숨긴다 (설정에는 늘 있음)
+const APP_ICON = '/icons/icon-192.png?v=3';
+const installWhere = () => installPlatform({
+  ua: navigator.userAgent, platform: navigator.platform, touchPoints: navigator.maxTouchPoints,
+  standalone: standalone(), canPrompt: Boolean(S.installEvent),
+});
+const appLink = () => `${location.origin}/?install=1`;
+const outsideUrl = () => openOutsideUrl(navigator.userAgent, appLink());
+// 앱 안 화면에서 넘어갈 브라우저 (카카오톡은 기본 인터넷 앱을, 다른 앱은 Chrome 을 연다)
+function outsideName(where) {
+  if (isIos()) return { name: 'Safari', ro: 'Safari로', topic: 'Safari는' };
+  return where === 'kakao' ? { name: '인터넷 앱', ro: '인터넷 앱으로', topic: '인터넷 앱은' } : { name: 'Chrome', ro: 'Chrome으로', topic: 'Chrome은' };
+}
+
+function installButtonText(where) {
+  if (where === 'kakao') return `${outsideName(where).ro} 열기`;
+  if (where === 'inapp') return outsideUrl() ? 'Chrome으로 열기' : 'Safari로 여는 방법';
+  if (where === 'desktop') return '이 컴퓨터에 설치';
+  return '홈 화면에 추가';
+}
+
+function installCopy(where) {
+  const ios = isIos();
+  if (where === 'kakao') return ['카카오톡 안에서는 알림을 받을 수 없어요', ios ? 'Safari로 열어 홈 화면에 추가해 주세요.' : 'Chrome 같은 인터넷 앱으로 열어 홈 화면에 추가해 주세요.'];
+  if (where === 'inapp') return ['이 화면에서는 알림을 받을 수 없어요', ios ? 'Safari로 열어 홈 화면에 추가해 주세요.' : 'Chrome으로 열어 홈 화면에 추가해 주세요.'];
+  if (where === 'ios' || where === 'ios-other') return ['홈 화면에 앱 추가하기', '아이폰은 홈 화면에 추가해야 가격 알림이 와요.'];
+  if (where === 'desktop') return ['이 컴퓨터에 앱으로 설치', '바탕화면에서 바로 열 수 있어요.'];
+  return ['홈 화면에 앱 추가하기', '아이콘을 누르면 앱처럼 바로 열려요.'];
+}
+
 function installCard() {
-  if (!S.installEvent) return null;
-  return h('div', { class: 'card tip' },
-    h('div', null, h('b', { text: '홈 화면에 앱으로 설치' }), h('p', { text: '쿠팡 앱의 "공유"에서 바로 이 앱을 고를 수 있어요.' })),
-    h('button', { class: 'btn ghost', type: 'button', text: '설치', onclick: async () => { const ev = S.installEvent; S.installEvent = null; ev.prompt(); await ev.userChoice; rerender(); } }));
+  const where = installWhere();
+  if (!where || where === 'installed') return null;
+  // 안드로이드에서 이미 설치했으면(이 기기에 기록) 브라우저로 들어와도 다시 권하지 않는다
+  if (where === 'android' && !S.installEvent && pref('installed', null)) return null;
+  if (Number(pref('installHide', 0)) > Date.now()) return null;
+  const [title, sub] = installCopy(where);
+  return h('div', { class: 'card tip install' },
+    h('div', { class: 'install-top' },
+      h('img', { class: 'install-icon', src: APP_ICON, alt: '', width: '46', height: '46' }),
+      h('div', null, h('b', { text: title }), h('p', { text: sub }))),
+    h('button', { class: 'btn wide install-go', type: 'button', text: `📲 ${installButtonText(where)}`, onclick: () => startInstall(where) }),
+    h('button', { class: 'install-x', type: 'button', 'aria-label': '홈 화면 추가 안내 닫기', text: '✕', onclick: () => {
+      setPref('installHide', String(Date.now() + INSTALL_SNOOZE));
+      toast('설정 화면에서 언제든 다시 추가할 수 있어요.');
+      rerender();
+    } }));
+}
+
+function startInstall(where = installWhere()) {
+  if (where === 'kakao' || (where === 'inapp' && outsideUrl())) {
+    location.href = outsideUrl();
+    // 바깥 브라우저가 열리면 이 화면은 가려진다. 그대로 보이면 직접 여는 방법을 안내
+    setTimeout(() => { if (document.visibilityState === 'visible') openInstallGuide(where); }, 1800);
+    return;
+  }
+  if (S.installEvent && (where === 'android' || where === 'desktop')) { promptInstall(); return; }
+  openInstallGuide(where);
+}
+
+let installToastShown = false;
+function markInstalled() {
+  setPref('installed', String(Date.now()));
+  if (installToastShown) return;
+  installToastShown = true;
+  toast('홈 화면에 추가했어요. "쿠팡 가격추적" 아이콘으로 열어 보세요.', { ms: 6000 });
+}
+
+// 브라우저의 설치 창. 누른 그 순간(사용자 동작 안)에 불러야 해서 prompt() 를 await 앞에서 부른다
+async function promptInstall() {
+  const ev = S.installEvent;
+  if (!ev) return;
+  S.installEvent = null; // 같은 설치 창은 한 번만 띄울 수 있다
+  try {
+    await ev.prompt();
+    const choice = await ev.userChoice;
+    if (choice && choice.outcome === 'accepted') markInstalled();
+  } catch { /* 이미 띄웠거나 브라우저가 거절함 */ }
+  rerender();
+}
+
+const ICONS = {
+  share: '<path d="M12 3v12M8 7l4-4 4 4M9 10H7a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1h-2"/>',
+  plus: '<path d="M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zM12 8.5v7M8.5 12h7"/>',
+  down: '<path d="M12 4v15M6 13l6 6 6-6"/>',
+  more: '<circle cx="5.5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.7" fill="currentColor" stroke="none"/>',
+};
+function icon(name) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24');
+  s.setAttribute('aria-hidden', 'true');
+  s.setAttribute('fill', 'none');
+  s.setAttribute('stroke', 'currentColor');
+  s.setAttribute('stroke-width', '2');
+  s.setAttribute('stroke-linecap', 'round');
+  s.setAttribute('stroke-linejoin', 'round');
+  s.innerHTML = ICONS[name];
+  return s;
+}
+const key = (...kids) => h('span', { class: 'key' }, ...kids);
+const appKey = () => key(h('img', { src: APP_ICON, alt: '' }));
+const step = (...kids) => h('li', null, ...kids);
+const stepSub = (...kids) => h('span', { class: 'sub' }, ...kids);
+
+// 홈 화면 앱·다른 브라우저는 이 화면과 저장 공간이 따로라, 이미 추가한 상품은 기기 코드로 옮긴다
+function moveBox(topic, place) {
+  if (!S.watches.length || !S.token) return null;
+  const code = h('code', { class: 'code', hidden: true, text: S.token });
+  return h('div', { class: 'move-box' },
+    h('b', { text: `지금 목록 ${S.watches.length}개도 옮기려면` }),
+    h('p', { text: `${topic} 여기와 따로 저장돼요. 코드를 복사해 두었다가 ${place} → '다른 기기 코드 입력'에 붙여 넣으면 목록이 그대로 옮겨져요. 이 코드는 다른 사람에게 알려주지 마세요.` }),
+    h('button', { class: 'btn ghost small', type: 'button', text: '내 기기 코드 복사', onclick: async () => {
+      try { await navigator.clipboard.writeText(S.token); toast('코드를 복사했어요.'); } catch { code.hidden = false; toast('코드를 길게 눌러 복사해 주세요.'); }
+    } }),
+    code);
+}
+
+function linkBox(name) {
+  const url = appLink();
+  return [
+    h('p', { class: 'fine', text: `주소를 복사해 ${name} 주소창에 붙여 넣어도 돼요.` }),
+    h('code', { class: 'code', text: url }),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn ghost small', type: 'button', text: '주소 복사', onclick: async () => {
+      try { await navigator.clipboard.writeText(url); toast('주소를 복사했어요.'); } catch { toast('위 주소를 길게 눌러 복사해 주세요.'); }
+    } })),
+  ];
+}
+
+function installSteps(where, close) {
+  const ios = isIos();
+  if (where === 'kakao' || where === 'inapp') {
+    const out = outsideUrl();
+    const o = outsideName(where);
+    return [
+      h('p', { class: 'install-lead', text: `${where === 'kakao' ? '카카오톡' : '이 앱'} 안의 화면에서는 홈 화면에 추가하거나 가격 알림을 받을 수 없어요. ${o.ro} 열어 주세요.` }),
+      out ? h('button', { class: 'btn wide', type: 'button', text: `📲 ${installButtonText(where)}`, onclick: () => { location.href = out; } }) : null,
+      out ? h('div', { class: 'sub-h', text: '안 열리면 직접 여세요' }) : null,
+      h('ol', { class: 'steps' },
+        step('화면 위나 아래의 ', key(icon('more')), ' 또는 ', key(icon('share')), ' 버튼을 누르세요.'),
+        step(ios ? "'Safari로 열기'를 누르세요." : "'다른 브라우저로 열기'(또는 'Chrome으로 열기')를 누르세요."),
+        step("열린 화면 맨 위의 '홈 화면에 추가' 버튼을 누르세요.")),
+      ...linkBox(o.name),
+      moveBox(o.topic, `${o.name}에서 연 이 앱의 설정`),
+    ];
+  }
+  if (where === 'ios' || where === 'ios-other') {
+    const safari = where === 'ios';
+    return [
+      h('p', { class: 'install-lead', text: '아이폰은 애플 정책상 버튼 하나로 바로 추가되지 않아요. 아래 순서대로 누르면 1분이면 끝나요.' }),
+      h('ol', { class: 'steps' },
+        safari
+          ? step('Safari 맨 아래 ', key(icon('share')), ' 공유 버튼을 누르세요.', stepSub('공유 버튼이 안 보이면 ', key(icon('more')), ' 버튼을 먼저 누르세요. 아이패드는 화면 위쪽에 있어요.'))
+          : step('주소창 옆이나 ', key(icon('more')), ' 메뉴 안의 ', key(icon('share')), ' 공유 버튼을 누르세요.'),
+        step('목록을 위로 올려 ', key(icon('plus')), " '홈 화면에 추가'를 누르세요."),
+        step("오른쪽 위 '추가'를 누르면 끝!", stepSub("'웹 앱으로 열기'가 보이면 켠 채로 두세요.")),
+        step('홈 화면의 ', appKey(), " '쿠팡 가격추적'으로 열고 설정에서 '알림 켜기'를 누르세요.")),
+      safari ? null : h('p', { class: 'fine', text: "'홈 화면에 추가'가 안 보이면 Safari에서 열어 주세요." }),
+      ...(safari ? [] : linkBox('Safari')),
+      moveBox('홈 화면 앱은', '홈 화면 앱의 설정'),
+      safari && /iPhone|iPod/.test(navigator.userAgent) ? h('div', { class: 'hint-down' }, h('span', { text: 'Safari 메뉴는 화면 맨 아래에 있어요' }), icon('down')) : null,
+    ];
+  }
+  if (where === 'desktop') {
+    return [
+      S.installEvent ? h('button', { class: 'btn wide', type: 'button', text: '📲 지금 바로 설치', onclick: async () => { await promptInstall(); close(); } }) : null,
+      h('p', { class: 'install-lead', text: "주소창 오른쪽의 설치 아이콘이나 브라우저 메뉴의 '앱 설치'를 눌러도 돼요." }),
+    ];
+  }
+  const b = androidBrowser(navigator.userAgent);
+  return [
+    S.installEvent
+      ? h('button', { class: 'btn wide', type: 'button', text: '📲 지금 바로 설치', onclick: async () => { await promptInstall(); close(); } })
+      : null,
+    h('p', { class: 'install-lead', text: S.installEvent ? "위 버튼을 누르고 '설치'를 누르면 끝이에요. 버튼이 안 되면 아래처럼 해 주세요." : '아래 순서대로 누르면 홈 화면에 아이콘이 생겨요.' }),
+    h('ol', { class: 'steps' }, ...(b === 'samsung' ? [
+      step('화면 아래쪽 ', key('≡'), ' 메뉴를 누르세요.'),
+      step("'현재 페이지 추가'(또는 '페이지 추가') → '홈 화면'을 누르세요."),
+      step("'추가'를 누르면 홈 화면에 ", appKey(), ' 아이콘이 생겨요.'),
+    ] : [
+      step('오른쪽 위(또는 아래)의 ', key('⋮'), ' 메뉴를 누르세요.'),
+      step(b === 'firefox' ? "'설치' 또는 '홈 화면에 추가'를 누르세요." : "'홈 화면에 추가' 또는 '앱 설치'를 누르세요."),
+      step("'설치'를 누르면 홈 화면에 ", appKey(), ' 아이콘이 생겨요.'),
+    ])),
+    b === 'chrome' ? h('p', { class: 'fine', text: "설치하면 쿠팡 앱에서 상품 → 공유 → '쿠팡 가격추적'을 골라 바로 등록할 수도 있어요." }) : null,
+  ];
+}
+
+function openInstallGuide(where = installWhere()) {
+  if (!where || where === 'installed') return;
+  openSheet((sheet, close) => {
+    const body = h('div', { class: 'install-guide' });
+    const draw = () => fill(body, ...installSteps(where, close));
+    draw();
+    // 안내를 보는 사이에 브라우저가 설치 창을 준비하면 '지금 바로 설치' 버튼을 보여 준다
+    S.onInstallReady = () => { if (body.isConnected) draw(); };
+    const title = where === 'kakao' || where === 'inapp' ? `${outsideName(where).ro} 열기` : where === 'desktop' ? '이 컴퓨터에 설치' : '홈 화면에 추가하기';
+    add(sheet, sheetHead(title, close), body);
+  });
 }
 
 function renderStatusLine() {
@@ -334,11 +528,12 @@ function showHome() {
     h('div', { class: 'empty-icon', text: '📡' }),
     h('h3', { text: '가격을 지켜볼 상품을 추가해 보세요' }),
     h('p', { text: '쿠팡 앱에서 상품 → 공유 → 링크 복사 후 붙여넣거나, 상품 이름을 입력하면 돼요.' }),
-    h('button', { class: 'btn', type: 'button', text: '+ 상품 추가', onclick: () => openAdd() }));
+    h('button', { class: 'btn', type: 'button', text: '+ 상품 추가', onclick: () => openAdd() }),
+    standalone() ? h('p', { class: 'fine', text: `${isIos() ? 'Safari·카카오톡' : '카카오톡 같은 다른 앱'}에서 추가해 둔 상품이 있나요? 그쪽 설정의 '내 기기 코드'를 복사해 여기 설정 → '다른 기기 코드 입력'에 넣으면 옮겨 와요.` }) : null);
   fill($('#view'),
     demoBanner(),
-    pushCard(),
     installCard(),
+    pushCard(),
     h('div', { class: 'status-line', id: 'status-line', 'aria-live': 'polite' }),
     S.watches.length ? h('p', { class: 'price-note' }, `표시 가격은 ${PRICE_BASIS}예요. `, priceWhy()) : null,
     ...(S.watches.length ? homeLists() : [empty]),
@@ -791,7 +986,7 @@ function b64uToBytes(s) {
   const bin = atob(p + '='.repeat((4 - (p.length % 4)) % 4));
   return Uint8Array.from(bin, (c) => c.charCodeAt(0));
 }
-const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isIos = () => isIosDevice({ ua: navigator.userAgent, platform: navigator.platform, touchPoints: navigator.maxTouchPoints });
 const standalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 
 async function swReady() {
@@ -849,6 +1044,8 @@ async function testPushNow() {
 // ---------- 설정 ----------
 function showSettings() {
   S.view = 'settings';
+  const where = installWhere();
+  const canInstall = Boolean(where) && where !== 'installed';
   const pushLine = {
     on: '켜져 있어요', off: '꺼져 있어요', denied: '휴대폰 설정에서 차단돼 있어요', 'ios-install': '홈 화면에 추가한 앱에서 켤 수 있어요',
     unsupported: '이 브라우저는 알림을 지원하지 않아요', unconfigured: '운영자가 아직 알림을 설정하지 않았어요', unknown: '확인 중',
@@ -879,6 +1076,7 @@ function showSettings() {
       h('h3', { text: '알림' }),
       h('p', null, '상태: ', h('b', { text: pushLine }), S.user && S.user.devices ? ` · 등록 기기 ${S.user.devices}대` : ''),
       h('div', { class: 'btn-row' },
+        canInstall ? h('button', { class: S.push === 'ios-install' ? 'btn' : 'btn ghost', type: 'button', text: `📲 ${installButtonText(where)}`, onclick: () => startInstall(where) }) : null,
         S.push === 'off' ? h('button', { class: 'btn', type: 'button', text: '알림 켜기', onclick: async () => { await enablePush(); showSettings(); } }) : null,
         S.push === 'on' ? h('button', { class: 'btn ghost', type: 'button', text: '테스트 알림 보내기', onclick: testPushNow }) : null,
         S.push === 'on' ? h('button', { class: 'btn ghost', type: 'button', text: '이 기기 알림 끄기', onclick: async () => { await disablePush(); showSettings(); } }) : null),
@@ -887,7 +1085,7 @@ function showSettings() {
       h('p', { class: 'fine', text: '고르면 지금 있는 상품 모두와 앞으로 추가하는 상품에 적용돼요. 상품마다 따로 바꾸려면 상품의 차트 화면에서 고르세요.' }),
       h('label', { class: 'switch' }, night, '밤 9시~아침 8시에도 바로 받기'),
       h('p', { class: 'fine', text: '꺼 두면 밤사이 알림은 아침 8시 이후에 모아서 보내요.' }),
-      isIos() && !standalone() ? h('p', { class: 'fine', text: '아이폰: Safari 공유 버튼 → "홈 화면에 추가" 후 그 아이콘으로 열어야 알림을 받을 수 있어요.' }) : null),
+      isIos() && !standalone() ? h('p', { class: 'fine', text: '아이폰은 홈 화면에 추가한 앱(아이콘)으로 열어야 알림을 받을 수 있어요.' }) : null),
     h('section', { class: 'card section' },
       h('h3', { text: '내 기기 코드' }),
       h('p', { class: 'fine', text: '회원가입 없이 이 기기에 목록이 저장돼요. 다른 기기(또는 홈 화면 앱)로 옮기려면 이 코드를 그 기기에 입력하세요. 다른 사람에게 알려주지 마세요.' }),
@@ -1408,7 +1606,14 @@ function route() {
 }
 
 // ---------- 시작 ----------
-window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); S.installEvent = e; if (S.view === 'home') showHome(); });
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  S.installEvent = e;
+  if (S.onInstallReady) S.onInstallReady();
+  if (S.view === 'home') showHome();
+});
+// 브라우저 메뉴로 설치해도 알 수 있다 (안드로이드 Chrome 등)
+window.addEventListener('appinstalled', () => { S.installEvent = null; markInstalled(); rerender(); });
 window.addEventListener('hashchange', route);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
@@ -1456,6 +1661,11 @@ $('#searchbar').addEventListener('click', () => openAdd());
   }
   await refreshPush();
   if (S.view === 'home') showHome();
+  // 카카오톡 등에서 'Safari로 열기'로 넘어온 경우: 홈 화면 추가 안내를 바로 띄운다
+  if (new URLSearchParams(location.search).has('install')) {
+    history.replaceState(null, '', `/${location.hash}`);
+    openInstallGuide();
+  }
   setInterval(poll, 180 * 1000); // 무료 플랜의 DB 읽기 한도를 아끼려고 3분마다 (화면이 보일 때만)
   setInterval(() => { if (S.view === 'home') renderStatusLine(); }, 30 * 1000);
 })();
