@@ -14,6 +14,9 @@ const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 export const INTERACTIVE_SHARE = 0.3; // 한도의 30%는 사용자가 직접 찾는 검색용으로 남겨 둔다
 export const RUNS_PER_HOUR = 12; // wrangler.jsonc 의 cron 주기(5분)와 맞춘다
+const SWEEP_PER_RUN = 3; // 정각 직전 두 번의 실행에서 남은 호출을 쓸 때, 한 번에 쓰는 최대 수
+const EMPTY_KEEP = 10 * 60 * 1000; // 결과가 0개였던 검색은 잠깐만 기억한다 (다시 찾으면 쿠팡에 다시 물어본다)
+const LINK_TRIES = 4; // 딥링크로 수익 링크를 못 만든 상품은 이만큼만 다시 시도한다 (같은 실패로 매시간 호출을 버리지 않게)
 const QUERY_STOP_TARGETS = 26; // 이만큼 쿼리를 썼으면 새 상품 확인은 다음 실행으로
 const QUERY_STOP_FEED = 20; // 특가 목록 갱신은 여유가 많을 때만
 const QUERY_STOP_STATS = 30; // 평소 가격 다시 계산은 그 실행에 쿼리 여유가 있을 때만
@@ -34,9 +37,28 @@ export async function syncMode(env) {
   return mode;
 }
 
+/**
+ * 한 시간(정각~정각) 호출 한도를 정기 확인과 사용자 검색이 나눠 쓰는 계획.
+ * reserve: 사용자 검색용으로 남겨 두는 수, perRun: 정기 확인 한 번에 쓰는 수,
+ * cronPerHour: 정기 확인이 한 시간에 쓰는 수 (예상치 expectedPerHour 는 정각 직전에 남는 사용자 몫까지 쓴다고 보고 계산)
+ */
 export function budgetPlan(limit) {
   const reserve = Math.ceil(limit * INTERACTIVE_SHARE);
-  return { reserve, perRun: Math.max(1, Math.ceil((limit - reserve) / RUNS_PER_HOUR)), cronPerHour: Math.max(1, limit - reserve) };
+  const cronPerHour = Math.max(1, limit - reserve);
+  return { reserve, perRun: Math.max(1, Math.ceil(cronPerHour / RUNS_PER_HOUR)), cronPerHour, expectedPerHour: Math.max(1, limit - Math.ceil(reserve / 2)) };
+}
+
+/**
+ * 이번 정기 확인이 쓸 수 있는 호출 수.
+ * 평소에는 사용자 몫(reserve)을 남기고, 정각 직전(50분·55분 실행)에는 남은 사용자 몫도 쓴다
+ * — 한도는 정각에 다시 채워지므로 남겨 둬도 사라진다. 50분에는 1번은 남겨 둔다.
+ * @returns {{allowance:number, minRemaining:number}} minRemaining: 호출할 때 남아 있어야 하는 수 (남겨 둘 수 + 1)
+ */
+export function cronAllowance(plan, st, now) {
+  const minute = Math.floor((now % (60 * MIN)) / MIN);
+  const keep = minute >= 55 ? 0 : minute >= 50 ? Math.min(1, plan.reserve) : plan.reserve;
+  const most = minute >= 50 ? Math.max(plan.perRun, SWEEP_PER_RUN) : plan.perRun;
+  return { allowance: Math.max(0, Math.min(most, st.remaining - keep)), minRemaining: keep + 1 };
 }
 
 const cacheUpsert = (db, key, items, now) => db.prepare('INSERT INTO search_cache (keyword, results, fetched_at) VALUES (?, ?, ?) ON CONFLICT(keyword) DO UPDATE SET results = excluded.results, fetched_at = excluded.fetched_at')
@@ -50,14 +72,52 @@ export async function searchCached(env, api, keyword, { maxAgeMs = 15 * MIN, min
   const key = normalizeKeyword(keyword);
   if (!key) return { items: [], cached: true, fetchedAt: now, write: null };
   const row = await env.DB.prepare('SELECT results, fetched_at FROM search_cache WHERE keyword = ?').bind(key).first();
-  if (row && now - row.fetched_at < maxAgeMs && !(api.mock && hintProductId)) {
-    return { items: JSON.parse(row.results), cached: true, fetchedAt: row.fetched_at, write: null };
+  if (row && !(api.mock && hintProductId)) {
+    const items = JSON.parse(row.results);
+    // 0개였던 결과는 잠깐만 믿는다 (쿠팡이 한도에 걸리면 오류 대신 빈 결과를 주기 때문)
+    if (now - row.fetched_at < (items.length ? maxAgeMs : Math.min(maxAgeMs, EMPTY_KEEP))) return { items, cached: true, fetchedAt: row.fetched_at, write: null };
   }
   if (beforeCall) await beforeCall();
   const items = await api.search(keyword, { minRemaining, hintProductId, hintVendorItemId });
   const write = cacheUpsert(env.DB, key, items, now);
   if (!deferWrite) await env.DB.batch([write]);
   return { items, cached: false, fetchedAt: now, write: deferWrite ? write : null };
+}
+
+const squash = (v) => String(v || '').toLowerCase().replace(/\s+/g, '');
+const likeText = (v) => `%${String(v).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+/**
+ * 쿠팡 검색을 지금 부를 수 없을 때(한도·오류) 또는 빈 결과가 왔을 때,
+ * 최근에 받아 둔 검색 결과와 추적 중인 상품에서 이름(과 분류)으로 찾는다. API 호출 없이 쿼리 2개.
+ * @returns {Promise<Array<object>>} 상품 목록 (seenAt: 그 가격을 확인한 시각, 최근 것부터)
+ */
+export async function localSearch(db, keyword, { limit = 10 } = {}) {
+  const tokens = normalizeKeyword(keyword).split(' ').map(squash).filter(Boolean);
+  if (!tokens.length) return [];
+  const like = likeText(tokens.reduce((a, b) => (b.length > a.length ? b : a)));
+  const { results: tracked } = await db.prepare(`SELECT id, name, image, partner_url, is_rocket, price, last_found_at FROM products
+      WHERE status = 'ok' AND price IS NOT NULL AND partner_url IS NOT NULL AND name LIKE ? ESCAPE '\\' ORDER BY watchers DESC, last_found_at DESC LIMIT 30`).bind(like).all();
+  const { results: cached } = await db.prepare("SELECT results, fetched_at FROM search_cache WHERE results LIKE ? ESCAPE '\\' ORDER BY fetched_at DESC LIMIT 20").bind(like).all();
+  const found = new Map();
+  const put = (it, seenAt) => {
+    if (!it || !it.productId || !it.price || !it.url) return;
+    const hay = squash(`${it.name} ${it.category || ''}`);
+    if (!tokens.every((t) => hay.includes(t))) return;
+    const k = itemKey(it);
+    const old = found.get(k);
+    if (!old || old.seenAt < seenAt) found.set(k, { ...it, seenAt });
+  };
+  for (const r of tracked) {
+    const [productId, vendorItemId = null] = String(r.id).split(':');
+    put({ productId, vendorItemId, name: r.name, price: r.price, image: r.image, url: r.partner_url, isRocket: Boolean(r.is_rocket) }, r.last_found_at || 0);
+  }
+  for (const r of cached) {
+    let list = [];
+    try { list = JSON.parse(r.results); } catch { /* 무시 */ }
+    for (const it of list) put(it, r.fetched_at);
+  }
+  return [...found.values()].sort((a, b) => b.seenAt - a.seenAt).slice(0, limit);
 }
 
 /**
@@ -441,10 +501,8 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
 
   let allowance = 2; let minRemaining = 0;
   if (!api.mock) {
-    const plan = budgetPlan(api.budget.limit);
     const st = await api.budget.state(now);
-    allowance = Math.max(0, Math.min(plan.perRun, st.remaining - plan.reserve));
-    minRemaining = plan.reserve + 1;
+    ({ allowance, minRemaining } = cronAllowance(budgetPlan(api.budget.limit), st, now));
     if (st.pausedUntil > now) { allowance = 0; summary.stopped = 'paused'; }
   }
   if (fresh) api = withRunCache(api);
@@ -533,21 +591,40 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
   return summary;
 }
 
-/** 파트너스 링크가 없는 상품의 링크를 딥링크 API 한 번으로 최대 20개까지 다시 만든다. 할 일이 없으면 null */
+/** 딥링크로 수익 링크를 못 만든 상품에 시도 횟수를 더한다 */
+export const bumpLinkTries = (db, ids) => db.prepare(`UPDATE products SET link_tries = link_tries + 1 WHERE id IN ${IN_JSON}`).bind(JSON.stringify(ids));
+
+/**
+ * 파트너스 링크가 없는 상품의 링크를 딥링크 API 로 다시 만든다. 할 일이 없으면 null.
+ * 처음 시도하는 상품끼리는 한 번에 최대 20개, 한 번이라도 실패한 상품은 하나씩
+ * (바꿀 수 없는 주소 하나 때문에 묶음 전체가 매시간 실패하지 않게). LINK_TRIES 번 실패하면 그만둔다
+ * — 그 상품이 검색 결과에 나오면 검색 결과의 파트너스 링크가 대신 저장된다.
+ */
 async function repairPartnerLinks(env, api, minRemaining) {
   const db = env.DB;
-  const { results } = await db.prepare('SELECT id, source_url FROM products WHERE partner_url IS NULL AND source_url IS NOT NULL AND watchers > 0 AND mock = 0 LIMIT 20').all();
+  const { results } = await db.prepare(`SELECT id, source_url, link_tries FROM products WHERE partner_url IS NULL AND source_url IS NOT NULL AND watchers > 0 AND mock = 0
+      AND link_tries < ${LINK_TRIES} ORDER BY link_tries, created_at LIMIT 20`).all();
   if (!results.length) return null;
-  const links = await api.deeplink(results.map((r) => r.source_url), { minRemaining });
-  const pairs = [];
-  results.forEach((r, i) => {
-    const hit = links.find((d) => d.originalUrl === r.source_url) || (links.length === results.length ? links[i] : null);
-    if (hit && hit.shortenUrl) pairs.push([r.id, hit.shortenUrl]);
-  });
-  if (pairs.length) {
-    await db.prepare(`UPDATE products SET partner_url = (SELECT json_extract(value, '$[1]') FROM json_each(?1) WHERE json_extract(value, '$[0]') = products.id)
-      WHERE partner_url IS NULL AND id IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`).bind(JSON.stringify(pairs)).run();
+  const batch = results[0].link_tries === 0 ? results.filter((r) => r.link_tries === 0) : results.slice(0, 1);
+  let links;
+  try {
+    links = await api.deeplink(batch.map((r) => r.source_url), { minRemaining });
+  } catch (e) {
+    if (!e.budget) await bumpLinkTries(db, batch.map((r) => r.id)).run();
+    throw e;
   }
+  const pairs = []; const failed = [];
+  batch.forEach((r, i) => {
+    const hit = links.find((d) => d.originalUrl === r.source_url) || (links.length === batch.length ? links[i] : null);
+    if (hit && hit.shortenUrl) pairs.push([r.id, hit.shortenUrl]); else failed.push(r.id);
+  });
+  const stmts = [];
+  if (pairs.length) {
+    stmts.push(db.prepare(`UPDATE products SET partner_url = (SELECT json_extract(value, '$[1]') FROM json_each(?1) WHERE json_extract(value, '$[0]') = products.id)
+      WHERE partner_url IS NULL AND id IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`).bind(JSON.stringify(pairs)));
+  }
+  if (failed.length) stmts.push(bumpLinkTries(db, failed));
+  if (stmts.length) await db.batch(stmts);
   return pairs.length;
 }
 

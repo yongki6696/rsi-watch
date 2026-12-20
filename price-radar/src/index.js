@@ -3,13 +3,13 @@
 //  - 그 밖의 주소 : public/ 폴더의 화면 파일
 //  - 10분마다 : 가격 확인 (checker.js)
 import { ensureSchema, getMeta, setMeta, hitLimit, refreshWatchers, history, countingDb, countVisit, countFirstVisit, visitorStats } from './db.js';
-import { makeApi, partnersConfigured, Budget, ApiError, itemKey } from './coupang.js';
+import { makeApi, partnersConfigured, Budget, ApiError, itemKey, DEFAULT_HOURLY_LIMIT } from './coupang.js';
 import { parseInput, parseProductUrl, isShortLink, idsFromLinkPage, normalizeKeyword, keywordFromName, cleanName } from './parse.js';
-import { runChecks, searchCached, applyResults, refreshFeed, FEEDS, budgetPlan, testPush, ALERT_RULES } from './checker.js';
+import { runChecks, searchCached, applyResults, refreshFeed, FEEDS, budgetPlan, testPush, ALERT_RULES, localSearch, bumpLinkTries } from './checker.js';
 import { verdict, roundUsual } from '../public/verdict.js';
 import { vapidKeys, validEndpoint } from './push.js';
 import { chatRoute, rememberDeleted } from './chat.js';
-import { json, HttpError, randomToken, sha256Hex, intEnv, toInt, kstDayStart } from './util.js';
+import { json, HttpError, randomToken, sha256Hex, intEnv, toInt, kstDayStart, kstHour } from './util.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -123,13 +123,13 @@ function shapeWatch(r) {
 }
 
 async function statusInfo(env) {
-  const limit = intEnv(env, 'API_HOURLY_LIMIT', 20, 1, 1000);
+  const limit = intEnv(env, 'API_HOURLY_LIMIT', DEFAULT_HOURLY_LIMIT, 1, 1000);
   let last = null;
   try { last = JSON.parse((await getMeta(env.DB, 'last_run')) || 'null'); } catch { /* 무시 */ }
   const plan = budgetPlan(limit);
   const active = last && last.active ? last.active : 0;
   const interval = intEnv(env, 'CHECK_INTERVAL_MIN', 60, 10, 1440);
-  const cycleMin = Math.max(interval, Math.ceil((active / plan.cronPerHour) * 60));
+  const cycleMin = Math.max(interval, Math.ceil((active / plan.expectedPerHour) * 60));
   return {
     mode: partnersConfigured(env) ? 'live' : 'mock',
     lastRunAt: last ? last.at : null,
@@ -140,6 +140,23 @@ async function statusInfo(env) {
 
 function itemCard(x) {
   return { productId: x.productId, vendorItemId: x.vendorItemId || null, name: x.name, price: x.price, image: x.image, url: x.url, isRocket: x.isRocket };
+}
+/** 최근에 확인해 둔 상품(쿠팡 검색 대신) — 그 가격을 확인한 시각을 함께 준다 */
+const seenCard = (x) => ({ ...itemCard(x), seenAt: x.seenAt || null });
+
+/** 한국 시각으로 '오전 9시' 같은 정각 이름 */
+function clockName(ms) {
+  const h = kstHour(ms);
+  if (h === 0) return '밤 12시';
+  if (h === 12) return '낮 12시';
+  return h < 12 ? `오전 ${h}시` : `오후 ${h - 12}시`;
+}
+
+/** 이번 시간의 쿠팡 검색 한도를 다 썼을 때의 안내 (정각에 다시 채워진다) */
+function budgetMessage(limit, resetAt, now) {
+  if (!resetAt) return '지금은 쿠팡 검색이 몰려 있어요. 잠시 후 다시 찾아 주세요.';
+  const mins = Math.max(1, Math.ceil((resetAt - now) / MIN));
+  return `이번 시간의 쿠팡 검색 한도(1시간 ${limit}번)를 다 썼어요. ${clockName(resetAt)}(${mins}분 뒤)부터 다시 찾을 수 있어요.`;
 }
 
 const productLink = (productId, itemId, vendorItemId) => {
@@ -317,6 +334,7 @@ async function route(request, env, url, ctx) {
     // 한 사람이 1시간에 쿠팡 검색을 부를 수 있는 횟수 (전체 호출 한도를 여러 사람이 나눠 쓰도록)
     const perHour = intEnv(env, 'SEARCHES_PER_HOUR', 20, 1, 1000);
     let res;
+    let trouble = null; // 쿠팡 검색을 지금 부를 수 없는 이유
     try {
       res = await searchCached(env, api, keyword, {
         maxAgeMs: 30 * MIN,
@@ -328,13 +346,23 @@ async function route(request, env, url, ctx) {
         },
       });
     } catch (e) {
-      // 검색 한도에 걸려도 막지 않는다: 링크의 상품은 먼저 등록해 두고, 가격은 정기 확인 때 찾는다
-      if (e && e.limited) return json({ productId, vendorItemId, keyword, shortLink, results: [], limited: true, unavailable: true, message: `지금은 검색을 많이 해서 바로 찾을 수 없어요 (1시간에 ${perHour}번까지).` });
-      if (e && e.budget) return json({ productId, vendorItemId, keyword, shortLink, results: [], budget: true, unavailable: true, message: e.message });
-      if (e instanceof ApiError) return json({ productId, vendorItemId, keyword, shortLink, results: [], unavailable: true, message: '지금은 쿠팡에서 가격을 가져오지 못했어요. 잠시 후 다시 시도해 주세요.' });
-      throw e;
+      if (e && e.limited) trouble = { limited: true, message: `지금은 검색을 많이 해서 바로 찾을 수 없어요 (1시간에 ${perHour}번까지).` };
+      else if (e && e.budget) trouble = { budget: true, resetAt: e.resetAt || null, message: e.paused ? e.message : budgetMessage(intEnv(env, 'API_HOURLY_LIMIT', DEFAULT_HOURLY_LIMIT, 1, 1000), e.resetAt, now) };
+      else if (e instanceof ApiError) trouble = { message: '지금은 쿠팡에서 가격을 가져오지 못했어요. 잠시 후 다시 시도해 주세요.' };
+      else throw e;
+    }
+    if (trouble) {
+      // 검색 한도에 걸려도 막지 않는다: 링크의 상품은 먼저 등록해 두고(가격은 정기 확인 때 찾는다),
+      // 그동안은 최근에 확인해 둔 상품 중에서 이름이 맞는 것을 보여 준다
+      const seen = await localSearch(db, keyword);
+      return json({ productId, vendorItemId, keyword, shortLink, unavailable: true, ...trouble, results: seen.map(seenCard), fallback: seen.length > 0 });
     }
     await applyResults(env, keyword, res.items, now);
+    if (!res.items.length) {
+      // 쿠팡이 0개를 줬을 때: 최근에 확인해 둔 상품 중에서라도 찾아 보여 준다
+      const seen = await localSearch(db, keyword);
+      return json({ productId, vendorItemId, keyword, shortLink, match: null, empty: true, results: seen.map(seenCard), fallback: seen.length > 0, mock: Boolean(api.mock) });
+    }
     // 링크에 옵션이 있으면 정확히 그 옵션만, 없으면 같은 상품의 첫 결과를 맞는 상품으로 본다
     const optionInfo = res.items.some((i) => i.vendorItemId); // 결과에 옵션 번호가 아예 없으면 상품 번호로 맞춘다
     const match = productId ? res.items.find((i) => (vendorItemId && optionInfo ? itemKey(i) === key : i.productId === productId)) : null;
@@ -382,6 +410,11 @@ async function route(request, env, url, ctx) {
         const feed = await db.prepare('SELECT data FROM feed_cache WHERE key = ?').bind(body.feedKey).first();
         if (feed) item = pick(JSON.parse(feed.data));
       }
+      if (!item) {
+        // 다른 검색어로 받아 둔 결과에서도 찾는다 (최근에 확인한 상품 목록에서 고른 경우 등). productId 는 숫자만이라 LIKE 에 그대로 넣어도 된다
+        const { results: rows } = await db.prepare('SELECT results FROM search_cache WHERE results LIKE ? ORDER BY fetched_at DESC LIMIT 5').bind(`%"productId":"${productId}"%`).all();
+        for (const r of rows) { item = pick(JSON.parse(r.results)); if (item) break; }
+      }
       ref = item ? itemKey(item) : vendorItemId ? `${productId}:${vendorItemId}` : productId;
       // 앞으로의 확인은 그 옵션의 정확한 이름으로 검색해야 같은 옵션이 잘 잡힌다
       const searchKeyword = item ? keywordFromName(item.name) || keyword : keyword;
@@ -402,10 +435,15 @@ async function route(request, env, url, ctx) {
       }
       // 수익 링크가 없으면 일반 링크를 파트너스 링크로 바꿔 둔다 (가능할 때만)
       if (!mock && !(item && item.url) && !(existing && existing.partner_url)) {
+        let made = false;
         try {
           const [d] = await makeApi(env).deeplink([link]);
-          if (d && d.shortenUrl) await db.prepare('UPDATE products SET partner_url = ? WHERE id = ?').bind(d.shortenUrl, ref).run();
-        } catch { /* 다음에 다시 */ }
+          if (d && d.shortenUrl) { await db.prepare('UPDATE products SET partner_url = ? WHERE id = ?').bind(d.shortenUrl, ref).run(); made = true; }
+        } catch (e) {
+          if (e && e.budget) made = null; // 한도 때문이면 주소 탓이 아니다 — 다음 정기 확인 때 다른 상품과 함께 다시
+        }
+        // 링크를 못 만들었으면 정기 확인 때는 이 상품만 따로 다시 시도한다 (다른 상품 링크까지 함께 실패하지 않게)
+        if (made === false) await bumpLinkTries(db, [ref]).run();
       }
     }
     // 새 상품은 설정에서 고른 알림 규칙으로 (이미 있던 상품을 다시 추가하면 규칙은 그대로)

@@ -19,7 +19,10 @@ export const CATEGORIES = [
 ];
 
 export class BudgetError extends Error {
-  constructor(message = '지금은 가격 조회가 몰려 있어요. 잠시 후 다시 시도해 주세요.') { super(message); this.name = 'BudgetError'; this.budget = true; }
+  /** @param {{resetAt?:number|null, paused?:boolean}} [o] resetAt: 다시 부를 수 있게 되는 시각 */
+  constructor(message = '지금은 가격 조회가 몰려 있어요. 잠시 후 다시 시도해 주세요.', { resetAt = null, paused = false } = {}) {
+    super(message); this.name = 'BudgetError'; this.budget = true; this.resetAt = resetAt; this.paused = paused;
+  }
 }
 export class ApiError extends Error {
   constructor(message, status = 0) { super(message); this.name = 'ApiError'; this.status = status; }
@@ -90,18 +93,28 @@ function normalizeItem(x) {
 
 const listOf = (data) => (Array.isArray(data) ? data : (data && (data.productData || data.products)) || []);
 
-/** 지난 1시간 동안의 호출 수로 한도를 지킨다 */
+export const HOUR_MS = 3600 * 1000;
+/** 이번 시간(정각부터)이 시작된 시각. 한국 시간은 UTC+9 라 정각이 같다 */
+export const hourStart = (ms) => Math.floor(ms / HOUR_MS) * HOUR_MS;
+
+// 쿠팡 검색 API 는 정각부터 한 시간에 12번쯤 넘게 부르면 오류 없이 "빈 결과"를 준다 (다음 정각까지).
+// 실제 기록(2026-12-20~21)으로 확인: 그 시간의 13번째 호출부터 '생수', '아이폰' 같은 검색도 0개가 왔다.
+// 그래서 한도를 정각~정각 한 시간 단위로 세고, 여유를 두어 기본 10번으로 한다
+export const DEFAULT_HOURLY_LIMIT = 10;
+
+/** 이번 시간(정각~정각)에 부른 횟수로 한도를 지킨다 */
 export class Budget {
   constructor(env) {
     this.db = env.DB;
-    this.limit = intEnv(env, 'API_HOURLY_LIMIT', 20, 1, 1000);
+    this.limit = intEnv(env, 'API_HOURLY_LIMIT', DEFAULT_HOURLY_LIMIT, 1, 1000);
   }
-  /** 멈춤 여부와 지난 1시간 사용량을 쿼리 한 번으로 */
+  /** 멈춤 여부와 이번 시간 사용량을 쿼리 한 번으로. resetAt: 한도가 다시 채워지는 시각(다음 정각) */
   async state(now = Date.now()) {
-    const row = await this.db.prepare("SELECT (SELECT value FROM meta WHERE key = 'api_paused_until') AS paused, (SELECT COUNT(*) FROM api_log WHERE t > ?) AS used")
-      .bind(now - 3600 * 1000).first();
+    const start = hourStart(now);
+    const row = await this.db.prepare("SELECT (SELECT value FROM meta WHERE key = 'api_paused_until') AS paused, (SELECT COUNT(*) FROM api_log WHERE t >= ?) AS used")
+      .bind(start).first();
     const used = row ? row.used : 0;
-    return { pausedUntil: Number(row && row.paused) || 0, used, remaining: Math.max(0, this.limit - used) };
+    return { pausedUntil: Number(row && row.paused) || 0, used, remaining: Math.max(0, this.limit - used), resetAt: start + HOUR_MS };
   }
   async used(now = Date.now()) { return (await this.state(now)).used; }
   async remaining(now = Date.now()) { return (await this.state(now)).remaining; }
@@ -131,8 +144,8 @@ export class PartnersApi {
   async call(method, sub, { query = {}, body, kind = 'other', minRemaining = 1 } = {}) {
     const now = Date.now();
     const st = await this.budget.state(now);
-    if (st.pausedUntil > now) throw new BudgetError('쿠팡 API 사용을 잠시 멈춘 상태예요. 조금 뒤 자동으로 다시 시도해요.');
-    if (st.remaining < minRemaining) throw new BudgetError();
+    if (st.pausedUntil > now) throw new BudgetError('쿠팡 API 사용을 잠시 멈춘 상태예요. 조금 뒤 자동으로 다시 시도해요.', { resetAt: st.pausedUntil, paused: true });
+    if (st.remaining < minRemaining) throw new BudgetError(undefined, { resetAt: st.resetAt });
     const path = `${API_PATH}${sub}`;
     const qs = buildQuery(query);
     const headers = {
@@ -152,6 +165,7 @@ export class PartnersApi {
     }
     const rCode = data && data.rCode !== undefined ? String(data.rCode) : null;
     const msg = (data && (data.rMessage || data.message)) || '';
+    this.last = { status: res.status, rCode, msg: String(msg).slice(0, 120), body: data }; // 빈 결과가 오면 원인을 남기려고
     if (!res.ok || (rCode !== null && rCode !== '0')) {
       const text = `${res.status} ${rCode || ''} ${msg}`.trim();
       if (res.status === 429 || /limit|exceed|too many|초과|제한/i.test(msg)) await this.budget.pause(60 * 60 * 1000, `호출 한도 초과: ${text}`);
@@ -164,7 +178,19 @@ export class PartnersApi {
 
   async search(keyword, { limit = 10, minRemaining = 1 } = {}) {
     const data = await this.call('GET', '/products/search', { query: { keyword, limit, subId: this.subId }, kind: 'search', minRemaining });
-    return listOf(data).map(normalizeItem).filter(Boolean);
+    const items = listOf(data).map(normalizeItem).filter(Boolean);
+    if (!items.length) await this.noteEmpty('search', keyword);
+    return items;
+  }
+
+  /** 쿠팡이 오류 없이 빈 결과를 줬을 때 받은 응답을 남겨 둔다 (운영자가 원인을 볼 수 있게, meta.last_empty_api) */
+  async noteEmpty(kind, what) {
+    const l = this.last || {};
+    let raw = '';
+    try { raw = JSON.stringify(l.body === undefined ? null : l.body).slice(0, 400); } catch { /* 무시 */ }
+    try {
+      await setMeta(this.env.DB, 'last_empty_api', JSON.stringify({ t: Date.now(), kind, what: String(what || '').slice(0, 60), status: l.status || null, rCode: l.rCode || null, msg: l.msg || '', raw }));
+    } catch { /* 기록 실패는 무시 */ }
   }
 
   async goldbox({ minRemaining = 1 } = {}) {
@@ -179,8 +205,12 @@ export class PartnersApi {
 
   /** 일반 쿠팡 링크 → 수익이 나는 파트너스 링크 */
   async deeplink(urls, { minRemaining = 1 } = {}) {
-    const data = await this.call('POST', '/deeplink', { body: { coupangUrls: urls.slice(0, 20), subId: this.subId || undefined }, kind: 'deeplink', minRemaining });
-    return listOf(data).map((x) => ({ originalUrl: x.originalUrl, shortenUrl: x.shortenUrl, landingUrl: x.landingUrl }));
+    const list = urls.slice(0, 20);
+    const data = await this.call('POST', '/deeplink', { body: { coupangUrls: list, subId: this.subId || undefined }, kind: 'deeplink', minRemaining });
+    const links = listOf(data).map((x) => ({ originalUrl: x.originalUrl, shortenUrl: x.shortenUrl, landingUrl: x.landingUrl }));
+    const made = links.filter((x) => x.shortenUrl).length;
+    if (made < list.length) await this.noteEmpty('deeplink', `${made}/${list.length}`);
+    return links;
   }
 }
 

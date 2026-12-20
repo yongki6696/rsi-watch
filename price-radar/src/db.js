@@ -3,7 +3,7 @@
 
 import { kstDay, kstDayStart } from './util.js';
 
-const SCHEMA_VERSION = '5';
+const SCHEMA_VERSION = '6';
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -175,6 +175,8 @@ const COLUMNS = [
   [4, 'subscriptions', 'last_try_at', 'INTEGER'],
   [4, 'subscriptions', 'last_status', 'INTEGER'],
   [4, 'subscriptions', 'last_ok_at', 'INTEGER'],
+  // (v6) 딥링크로 수익 링크를 만들지 못한 횟수 (바꿀 수 없는 주소를 매시간 다시 시도하지 않게)
+  [6, 'products', 'link_tries', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 // 방문자: 한 사람(기기)을 한국 날짜로 하루에 한 번만 센다. 누가 왔는지는 남기지 않고 날짜별 합계만 둔다.

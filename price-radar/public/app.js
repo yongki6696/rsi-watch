@@ -559,7 +559,8 @@ function itemRow(it, actions, { link = false } = {}) {
     thumb(it.image, it.name, 'sm'),
     h('div', { class: 'row-main' },
       h('div', { class: 'name small', text: it.name }),
-      h('div', { class: 'meta' }, h('b', { class: 'price', text: won(it.price) }), it.isRocket ? h('span', { class: 'rocket', text: '로켓배송' }) : null)),
+      h('div', { class: 'meta' }, h('b', { class: 'price', text: won(it.price) }), it.isRocket ? h('span', { class: 'rocket', text: '로켓배송' }) : null,
+        it.seenAt ? h('span', { class: 'seen', text: `${ago(it.seenAt)} 확인한 가격` }) : null)),
   ];
   return h('div', { class: 'item' },
     link && it.url ? h('a', { class: 'item-main', ...buyAttrs(it.url) }, ...parts) : h('div', { class: 'item-main' }, ...parts),
@@ -638,12 +639,14 @@ export function openAdd(prefill = '', auto = false) {
         if (r.unavailable) parts.push(h('p', { class: 'fine', text: '등록해 두면 가격은 보통 1시간 안에 자동으로 확인해요. 그동안 목록에는 "가격 찾는 중"으로 보여요.' }));
       }
       if (r.results && r.results.length) {
-        parts.push(h('p', { class: 'list-title', text: r.productId ? '비슷한 상품' : '이 중에 찾는 상품이 있나요?' }));
+        parts.push(h('p', { class: 'list-title', text: r.fallback ? '최근에 확인한 상품 중에서 찾았어요' : r.productId ? '비슷한 상품' : '이 중에 찾는 상품이 있나요?' }));
+        // 쿠팡 검색을 지금 못 불러서(한도·오류·빈 결과) 이 앱이 받아 둔 상품에서 찾은 목록
+        if (r.fallback) parts.push(h('p', { class: 'fine', text: `${r.empty ? '쿠팡 검색에서 결과를 받지 못해서' : '쿠팡 검색 대신'}, 이 앱이 최근에 확인해 둔 상품에서 찾았어요. 가격은 확인한 때 기준이라 지금과 조금 다를 수 있어요.` }));
         parts.push(h('div', { class: 'items' }, ...r.results.map((it) => itemRow(it, [
           h('button', { class: 'btn small', type: 'button', text: '이거예요', onclick: () => addWatch({ kind: 'product', productId: it.productId, vendorItemId: it.vendorItemId, keyword: r.keyword }, close) }),
         ]))));
       } else if (!r.unavailable && !r.productId) {
-        parts.push(h('p', { class: 'muted', text: '검색 결과가 없어요. 다른 이름으로 찾아보세요.' }));
+        parts.push(h('p', { class: 'muted', text: '쿠팡 검색 결과가 없어요. 이름을 조금 짧게 바꾸거나, 쿠팡 앱에서 상품 링크를 복사해 붙여 넣어 보세요.' }));
       }
       fill(out, ...parts);
     }

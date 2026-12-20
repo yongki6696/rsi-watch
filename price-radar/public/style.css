@@ -175,6 +175,7 @@ a { color: inherit; }
 .badge.kw { background: var(--warn-bg); color: var(--warn-text); }
 .badge.err { background: transparent; color: var(--err-text); padding: 0; }
 .rocket { font-size: 12px; font-weight: 800; color: var(--blue); font-style: italic; letter-spacing: -0.3px; }
+.meta .seen { color: var(--text-2); font-size: 11px; }
 .px-now { font-weight: 800; white-space: nowrap; }
 .chg { font-size: 13px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .up { color: var(--up-text); } .down { color: var(--down-text); } .flat { color: var(--text-3); }

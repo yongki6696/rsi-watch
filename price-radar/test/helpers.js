@@ -123,6 +123,8 @@ export function startFakePartners({ accessKey = 'test-access', secretKey = 'test
       };
     };
     if (req.method === 'GET' && u.pathname === `${API_PATH}/products/search`) {
+      // 실제 쿠팡처럼: 한 시간 한도를 넘기면 오류 없이 빈 결과
+      if (state.emptySearch) return send(200, { rCode: '0', rMessage: '', data: { landingUrl: 'https://link.coupang.com/a/test', productData: [] } });
       const kw = (u.searchParams.get('keyword') || '').toLowerCase();
       const limit = Number(u.searchParams.get('limit') || 10);
       const hits = Object.entries(state.catalog).filter(([, p]) => p.keywords.some((k) => kw.includes(k.toLowerCase()) || k.toLowerCase().includes(kw)));
@@ -139,7 +141,11 @@ export function startFakePartners({ accessKey = 'test-access', secretKey = 'test
       req.on('data', (c) => { raw += c; });
       req.on('end', () => {
         const body = JSON.parse(raw || '{}');
-        send(200, { rCode: '0', rMessage: '', data: (body.coupangUrls || []).map((x) => ({ originalUrl: x, shortenUrl: `https://link.coupang.com/a/dl${calls.length}`, landingUrl: x })) });
+        const urls = body.coupangUrls || [];
+        calls[calls.length - 1].urls = urls;
+        // 바꿀 수 없는 상품 주소가 하나라도 있으면 묶음 전체가 실패한다 (실제로 본 응답: 200, rCode 400 "url convert failed")
+        if ((state.badLinks || []).some((id) => urls.some((x) => x.includes(`/products/${id}`)))) return send(200, { rCode: '400', rMessage: 'url convert failed' });
+        return send(200, { rCode: '0', rMessage: '', data: urls.map((x) => ({ originalUrl: x, shortenUrl: `https://link.coupang.com/a/dl${calls.length}`, landingUrl: x })) });
       });
       return undefined;
     }

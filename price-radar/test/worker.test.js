@@ -4,9 +4,10 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import worker from '../src/index.js';
-import { runChecks, flushPending } from '../src/checker.js';
+import { runChecks, flushPending, budgetPlan, cronAllowance } from '../src/checker.js';
+import { Budget } from '../src/coupang.js';
 import { notifyAdmins, notifyMentioned } from '../src/chat.js';
-import { countFirstVisit } from '../src/db.js';
+import { countFirstVisit, ensureSchema } from '../src/db.js';
 import { createD1, startFakePartners, makeSubscriptionKeys, decryptPush, makeVapidKeys, LINK_PAGE } from './helpers.js';
 import { sha256Hex, kstDay, kstDayStart } from '../src/util.js';
 
@@ -206,6 +207,7 @@ test('파트너스 링크를 못 만들면 일반 쿠팡 링크로 대신하지 
   assert.equal(w.status, 201);
   assert.equal(w.data.watch.partner, false);
   assert.equal(w.data.watch.url, null, '수익이 안 나는 일반 쿠팡 링크(www.coupang.com)를 주지 않는다');
+  assert.equal(env.DB._sqlite.prepare("SELECT link_tries FROM products WHERE id = '777777:7771'").get().link_tries, 1, '정기 확인 때는 이 상품만 따로 다시 시도');
   const s1 = await runChecks(env, { now: Date.now() + 60 * 1000 });
   assert.equal(s1.linksFixed, 1);
   const me = await call(env, 'GET', '/api/me', { token });
@@ -336,6 +338,143 @@ test('호출 한도: 정기 확인은 사용자 몫(30%)을 남기고, 다 쓰�
   assert.ok(r.data.budget || r.data.results, JSON.stringify(r.data));
   const bad = await call(env, 'GET', '/api/admin/stats', { headers: { 'X-Admin-Token': 'wrong' } });
   assert.equal(bad.status, 403);
+});
+
+const MIN_MS = 60 * 1000;
+const hourOf = (ms) => Math.floor(ms / HOUR) * HOUR;
+
+test('호출 한도는 정각~정각 한 시간 단위: 정기 확인은 사용자 몫(3번)을 남기고, 정각 직전에는 남은 몫까지 쓴다', async () => {
+  const plan = budgetPlan(10);
+  assert.deepEqual(plan, { reserve: 3, perRun: 1, cronPerHour: 7, expectedPerHour: 8 });
+  const at = (m) => Date.UTC(2026, 11, 21, 3, m, 13); // 한국 시각 낮 12시 m분 13초 (cron 이 도는 때)
+  assert.deepEqual(cronAllowance(plan, { remaining: 10 }, at(0)), { allowance: 1, minRemaining: 4 });
+  assert.deepEqual(cronAllowance(plan, { remaining: 3 }, at(40)), { allowance: 0, minRemaining: 4 }, '사용자 몫만 남으면 쉰다');
+  assert.deepEqual(cronAllowance(plan, { remaining: 3 }, at(50)), { allowance: 2, minRemaining: 2 }, '50분: 1번만 남기고 쓴다');
+  assert.deepEqual(cronAllowance(plan, { remaining: 3 }, at(55)), { allowance: 3, minRemaining: 1 }, '55분: 정각에 다시 채워지니 남은 것을 쓴다');
+  assert.deepEqual(cronAllowance(plan, { remaining: 0 }, at(55)), { allowance: 0, minRemaining: 1 });
+  // 한 시간에 10번을 넘지 않는다: 매 실행(5분)마다 계획대로 쓰면 정확히 10번
+  let used = 0;
+  for (let m = 0; m < 60; m += 5) used += cronAllowance(plan, { remaining: 10 - used }, at(m)).allowance;
+  assert.equal(used, 10);
+
+  const env = makeEnv({ API_HOURLY_LIMIT: '10' });
+  await ensureSchema(env.DB);
+  const start = Date.UTC(2026, 11, 21, 3);
+  for (const t of [start - 1000, start - 1, start, start + 30 * MIN_MS]) env.DB._sqlite.prepare("INSERT INTO api_log (t, kind, ok) VALUES (?, 'search', 1)").run(t);
+  const st = await new Budget(env).state(start + 40 * MIN_MS);
+  assert.deepEqual({ used: st.used, remaining: st.remaining, resetAt: st.resetAt }, { used: 2, remaining: 8, resetAt: start + HOUR }, '지난 시간(11시대)에 부른 것은 세지 않는다');
+  assert.equal(new Budget({ DB: env.DB }).limit, 10, '기본 한도 10번');
+});
+
+test('한도를 다 쓰면 다음 정각 시각을 알려 주고, 그동안은 최근에 확인한 상품에서 찾아 보여 준다 (고르면 API 호출 없이 그대로 등록)', async () => {
+  const env = makeEnv({ API_HOURLY_LIMIT: '4' }); // 사용자 몫 2번, 정기 확인 2번
+  const token = await newUser(env);
+  const r1 = await call(env, 'POST', '/api/resolve', { token, body: { text: '생수' } });
+  assert.equal(r1.data.results.length, 2);
+  const r2 = await call(env, 'POST', '/api/resolve', { token, body: { text: '이어폰' } });
+  assert.equal(r2.data.results.length, 1);
+  for (const it of [...r1.data.results.map((x) => [x, '생수']), [r2.data.results[0], '이어폰']]) {
+    const w = await call(env, 'POST', '/api/watches', { token, body: { kind: 'product', productId: it[0].productId, vendorItemId: it[0].vendorItemId, keyword: it[1] } });
+    assert.equal(w.status, 201);
+  }
+  // 정기 확인: 20분에는 사용자 몫(2번)만 남아 있어 쉬고, 55분에는 남은 2번을 쓴다
+  env.DB._sqlite.exec('UPDATE products SET next_check_at = 0');
+  const start = hourOf(Date.now());
+  const s1 = await runChecks(env, { now: start + 20 * MIN_MS });
+  assert.equal(s1.calls, 0, JSON.stringify(s1));
+  const s2 = await runChecks(env, { now: start + 55 * MIN_MS });
+  assert.equal(s2.calls, 2, JSON.stringify(s2));
+  // 이제 이번 시간 한도를 다 썼다
+  const r3 = await call(env, 'POST', '/api/resolve', { token, body: { text: '생수 6개' } });
+  assert.equal(r3.status, 200);
+  assert.equal(r3.data.budget, true);
+  assert.equal(r3.data.unavailable, true);
+  assert.equal(r3.data.resetAt, start + HOUR);
+  assert.match(r3.data.message, /1시간 4번/);
+  assert.match(r3.data.message, /(오전|오후|낮|밤) \d+시\(\d+분 뒤\)부터 다시 찾을 수 있어요/);
+  assert.equal(r3.data.fallback, true);
+  assert.deepEqual(r3.data.results.map((x) => x.name), ['다른 생수 2L 6개']);
+  assert.ok(r3.data.results[0].seenAt > 0, '언제 확인한 가격인지 함께 준다');
+  // 다른 사용자가 고르면: 받아 둔 결과에서 찾아 가격·수익 링크와 함께 바로 등록 (쿠팡 호출 없음)
+  const other = await newUser(env);
+  const r4 = await call(env, 'POST', '/api/resolve', { token: other, body: { text: '샘물 12개' } });
+  assert.equal(r4.data.fallback, true);
+  const pick = r4.data.results[0];
+  assert.equal(pick.name, '테스트 샘물 2L 12개');
+  const n0 = fake.calls.length;
+  const w = await call(env, 'POST', '/api/watches', { token: other, body: { kind: 'product', productId: pick.productId, vendorItemId: pick.vendorItemId, keyword: r4.data.keyword } });
+  assert.equal(w.status, 201);
+  assert.equal(w.data.watch.status, 'ok');
+  assert.ok(w.data.watch.price > 0);
+  assert.equal(w.data.watch.partner, true);
+  assert.equal(fake.calls.length, n0);
+  // 다음 정각에 한도가 다시 채워진다
+  assert.equal((await new Budget(env).state(start + HOUR + 1000)).remaining, 4);
+});
+
+test('쿠팡이 빈 결과를 주면 10분만 기억하고 다시 묻고, 받은 응답을 남기고, 그동안은 최근에 확인한 상품에서 찾아 보여 준다', async () => {
+  const env = makeEnv();
+  const token = await newUser(env);
+  await call(env, 'POST', '/api/resolve', { token, body: { text: '생수' } }); // 생수 결과 2개를 받아 둔다
+  fake.state.emptySearch = true;
+  let r;
+  try { r = await call(env, 'POST', '/api/resolve', { token, body: { text: '샘물 12개' } }); } finally { fake.state.emptySearch = false; }
+  assert.equal(r.status, 200);
+  assert.equal(r.data.empty, true);
+  assert.equal(r.data.fallback, true);
+  assert.deepEqual(r.data.results.map((x) => x.name), ['테스트 샘물 2L 12개']);
+  const note = JSON.parse(env.DB._sqlite.prepare("SELECT value FROM meta WHERE key = 'last_empty_api'").get().value);
+  assert.equal(note.kind, 'search');
+  assert.equal(note.what, '샘물 12개');
+  assert.equal(note.rCode, '0');
+  assert.equal(note.status, 200);
+  assert.match(note.raw, /"productData":\[\]/);
+  // 10분 안에는 쿠팡에 다시 묻지 않는다
+  const n0 = fake.calls.length;
+  const again = await call(env, 'POST', '/api/resolve', { token, body: { text: '샘물 12개' } });
+  assert.equal(fake.calls.length, n0);
+  assert.equal(again.data.empty, true);
+  // 10분이 지나면 다시 묻는다 (이번에는 결과가 온다)
+  env.DB._sqlite.prepare('UPDATE search_cache SET fetched_at = fetched_at - ? WHERE keyword = ?').run(11 * MIN_MS, '샘물 12개');
+  const later = await call(env, 'POST', '/api/resolve', { token, body: { text: '샘물 12개' } });
+  assert.equal(fake.calls.length, n0 + 1);
+  assert.equal(later.data.results[0].name, '테스트 샘물 2L 12개');
+  assert.ok(!later.data.fallback && !later.data.empty);
+  // 결과가 있는 검색은 그대로 30분 동안 다시 묻지 않는다
+  await call(env, 'POST', '/api/resolve', { token, body: { text: '샘물 12개' } });
+  assert.equal(fake.calls.length, n0 + 1);
+  // 받아 둔 것에도 없으면 예전처럼 "결과 없음"
+  const none = await call(env, 'POST', '/api/resolve', { token, body: { text: '없는물건 상품' } });
+  assert.equal(none.data.empty, true);
+  assert.equal(none.data.fallback, false);
+  assert.deepEqual(none.data.results, []);
+});
+
+test('수익 링크로 못 바꾸는 상품 주소가 있어도 다른 상품 링크는 만들어지고, 그 주소는 4번까지만 시도한다', async () => {
+  const env = makeEnv();
+  await ensureSchema(env.DB);
+  const db = env.DB._sqlite;
+  const add = db.prepare("INSERT INTO products (id, name, source_url, status, created_at, watchers) VALUES (?, ?, ?, 'pending', ?, 1)");
+  add.run('555:5', '못 바꾸는 상품', 'https://www.coupang.com/vp/products/555?vendorItemId=5', 1);
+  add.run('666:6', '좋은 상품', 'https://www.coupang.com/vp/products/666?vendorItemId=6', 2);
+  const rows = () => db.prepare('SELECT id, link_tries, partner_url FROM products ORDER BY id').all().map((x) => ({ ...x }));
+  const deeplinks = () => fake.calls.filter((c) => c.path.endsWith('/deeplink'));
+  const base = nextKstHour(Date.now(), 14) + 10 * MIN_MS; // 오후 2시 10분
+  fake.state.badLinks = ['555'];
+  try {
+    const n0 = deeplinks().length;
+    await runChecks(env, { now: base }); // 처음에는 둘을 한 번에 → 555 때문에 묶음 전체가 실패
+    assert.equal(deeplinks().length, n0 + 1);
+    assert.deepEqual(deeplinks().at(-1).urls.length, 2);
+    assert.deepEqual(rows().map((x) => x.link_tries), [1, 1]);
+    for (let i = 1; i <= 6; i++) await runChecks(env, { now: base + i * HOUR }); // 그 뒤로는 하나씩
+    const [bad, good] = rows();
+    assert.match(good.partner_url, /^https:\/\/link\.coupang\.com\/a\//, '좋은 상품은 링크가 만들어진다');
+    assert.equal(bad.partner_url, null);
+    assert.equal(bad.link_tries, 4);
+    assert.equal(deeplinks().length, n0 + 5, '묶음 1번 + 하나씩 4번(555 실패·666 성공·555 실패 2번), 그 뒤로는 부르지 않는다');
+    assert.ok(deeplinks().slice(n0 + 1).every((c) => c.urls.length === 1));
+  } finally { fake.state.badLinks = []; }
 });
 
 test('키가 틀리면 API 사용을 잠시 멈추고 사용자에게 알려준다', async () => {
@@ -625,7 +764,7 @@ test('평소 가격은 정기 확인과 다른 실행에서 계산해 두고, �
   assert.equal(cfg.data.feeds[0].key, 'drops');
 });
 
-test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 표만 더한다 (v3 대화방 표, v4 알림 규칙·푸시 결과 열, v5 방문자 표 포함)', async () => {
+test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 표만 더한다 (v3 대화방 표, v4 알림 규칙·푸시 결과 열, v5 방문자 표, v6 링크 시도 횟수 열 포함)', async () => {
   const v1 = `CREATE TABLE users (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER, night_ok INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE watches (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, target_price INTEGER,
       notify_drop INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, last_notified_at INTEGER, UNIQUE (user_id, kind, ref));
@@ -647,7 +786,9 @@ test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 
   assert.equal(me.data.user.unread, 0);
   const cols = env.DB._sqlite.prepare("SELECT name FROM pragma_table_info('watches')").all().map((r) => r.name);
   assert.ok(cols.includes('alert_rule'));
-  assert.equal(env.DB._sqlite.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '5');
+  assert.equal(env.DB._sqlite.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '6');
+  const pcols = env.DB._sqlite.prepare("SELECT name FROM pragma_table_info('products')").all().map((r) => r.name);
+  assert.ok(pcols.includes('link_tries'));
   const visits = Object.fromEntries(env.DB._sqlite.prepare('SELECT day, n FROM visits').all().map((x) => [x.day, x.n]));
   assert.deepEqual(visits, { '1970-01-01': 1, '2026-11-26': 1, '2026-12-14': 1, [kstDay(Date.now())]: 1 }, '지난 날짜는 기록으로 채우고, 오늘 온 old1 은 오늘 +1');
   assert.ok(Number(env.DB._sqlite.prepare("SELECT value FROM meta WHERE key = 'visits_from'").get().value) > 0);
@@ -670,12 +811,12 @@ test('예전(v1) 데이터베이스는 데이터를 그대로 두고 새 열과 
   assert.ok(cols2.includes('alerts_seen_at'));
 });
 
-test('v4 → v5 업데이트는 쿼리를 적게 써서, 배포 뒤 첫 요청(내 알림 열기)도 무료 플랜 한도(50개) 안에 끝난다', async () => {
+test('v4 → v6 업데이트는 쿼리를 적게 써서, 배포 뒤 첫 요청(내 알림 열기)도 무료 플랜 한도(50개) 안에 끝난다', async () => {
   const env = makeEnv();
   const token = await newUser(env);
   // 업데이트 전(v4) 상태로 되돌린다: 방문자 표가 없고, 사람은 어제 마지막으로 왔다
   const db = env.DB._sqlite;
-  db.exec("DROP TABLE visits; DELETE FROM meta WHERE key = 'visits_from'; UPDATE meta SET value = '4' WHERE key = 'schema_version'");
+  db.exec("DROP TABLE visits; DELETE FROM meta WHERE key = 'visits_from'; UPDATE meta SET value = '4' WHERE key = 'schema_version'; ALTER TABLE products DROP COLUMN link_tries");
   db.prepare('UPDATE users SET created_at = ?, last_seen_at = ?').run(Date.UTC(2026, 11, 14, 1), Date.UTC(2026, 11, 14, 2));
   // 운영자 계정은 지난 날짜를 채울 때도 빼고 센다
   db.prepare('INSERT INTO users (id, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?)').run('op1', 'hash-op1', Date.UTC(2026, 11, 12, 1), Date.UTC(2026, 11, 13, 1));
@@ -684,7 +825,8 @@ test('v4 → v5 업데이트는 쿼리를 적게 써서, 배포 뒤 첫 요청(�
   const me = await call(env2, 'GET', '/api/me', { token });
   assert.equal(me.status, 200, JSON.stringify(me.data));
   assert.ok(env2.DB.count <= 40, `쿼리 ${env2.DB.count}개`);
-  assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '5');
+  assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '6');
+  assert.ok(db.prepare("SELECT name FROM pragma_table_info('products')").all().some((r) => r.name === 'link_tries'));
   const visits = Object.fromEntries(db.prepare('SELECT day, n FROM visits').all().map((x) => [x.day, x.n]));
   assert.deepEqual(visits, { '2026-12-14': 1, [kstDay(Date.now())]: 1 });
 });
