@@ -110,6 +110,8 @@ export function startFakePartners({ accessKey = 'test-access', secretKey = 'test
     const bad = verifyCoupangSignature(req, accessKey, secretKey);
     if (bad) return send(401, { rCode: '401', rMessage: `Unauthorized: ${bad}` });
     if (state.failWith) return send(state.failWith.status, state.failWith.body);
+    // 오류 표시 없이 읽을 수 없는 응답 (실제로 본 것: 200, 본문을 JSON 으로 읽을 수 없음)
+    if (state.garbled) { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end(''); }
     // 실제 파트너스 링크처럼 옵션 번호(itemId, vendorItemId)와 매번 바뀌는 추적값(traceid)을 넣는다.
     // 카탈로그 키는 '상품번호' 또는 '상품번호:옵션번호'
     const item = ([key, p]) => {

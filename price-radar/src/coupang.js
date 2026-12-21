@@ -173,7 +173,12 @@ export class PartnersApi {
       else await setMeta(this.env.DB, 'last_api_error', JSON.stringify({ t: now, message: text.slice(0, 300) }));
       throw new ApiError(`쿠팡 API 오류: ${text}`, res.status);
     }
-    return data ? data.data : null;
+    if (data === null) {
+      // 오류 표시 없이 읽을 수 없는 응답(빈 본문 등)이 왔다 — "결과 0개"로 보지 않는다 (추적 상품을 '못 찾음'으로 세지 않고 조금 뒤 다시 확인)
+      await setMeta(this.env.DB, 'last_api_error', JSON.stringify({ t: now, message: `${res.status} 읽을 수 없는 응답 (${kind})` }));
+      throw new ApiError(`쿠팡 API 오류: ${res.status} 읽을 수 없는 응답`, res.status);
+    }
+    return data.data;
   }
 
   async search(keyword, { limit = 10, minRemaining = 1 } = {}) {

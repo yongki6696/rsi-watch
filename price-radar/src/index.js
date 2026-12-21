@@ -5,7 +5,7 @@
 import { ensureSchema, getMeta, setMeta, hitLimit, refreshWatchers, history, countingDb, countVisit, countFirstVisit, visitorStats } from './db.js';
 import { makeApi, partnersConfigured, Budget, ApiError, itemKey, DEFAULT_HOURLY_LIMIT } from './coupang.js';
 import { parseInput, parseProductUrl, isShortLink, idsFromLinkPage, normalizeKeyword, keywordFromName, cleanName } from './parse.js';
-import { runChecks, searchCached, applyResults, refreshFeed, FEEDS, budgetPlan, testPush, ALERT_RULES, localSearch, bumpLinkTries } from './checker.js';
+import { runChecks, searchCached, applyResults, refreshFeed, FEEDS, budgetPlan, testPush, ALERT_RULES, localSearch, bumpLinkTries, checkIntervalMin, checkCycles, quietWait, feedsPerHour } from './checker.js';
 import { verdict, roundUsual } from '../public/verdict.js';
 import { vapidKeys, validEndpoint } from './push.js';
 import { chatRoute, rememberDeleted } from './chat.js';
@@ -128,13 +128,17 @@ async function statusInfo(env) {
   try { last = JSON.parse((await getMeta(env.DB, 'last_run')) || 'null'); } catch { /* 무시 */ }
   const plan = budgetPlan(limit);
   const active = last && last.active ? last.active : 0;
-  const interval = intEnv(env, 'CHECK_INTERVAL_MIN', 60, 10, 1440);
-  const cycleMin = Math.max(interval, Math.ceil((active / plan.expectedPerHour) * 60));
+  const alerted = Math.min(active, last && last.alerted ? last.alerted : 0);
+  const interval = checkIntervalMin(env);
+  // 알림을 받을 사람이 있는 상품을 먼저 확인하고, 나머지는 남는 횟수로 (특가 목록 갱신 몫은 뺀다)
+  const c = checkCycles(alerted, active - alerted, plan.expectedPerHour - feedsPerHour(), interval / 60, quietWait(interval * MIN) / HOUR);
   return {
     mode: partnersConfigured(env) ? 'live' : 'mock',
     lastRunAt: last ? last.at : null,
     pausedUntil: Number(await getMeta(env.DB, 'api_paused_until')) || 0,
-    cycleMin, // 상품 하나를 다시 확인하기까지 걸리는 대략의 시간(분)
+    cycleMin: Math.ceil(c.alert * 60), // 알림을 켠 상품 하나를 다시 확인하기까지 걸리는 대략의 시간(분)
+    quietCycleMin: Math.ceil(c.quiet * 60), // 알림을 받는 사람이 없는 상품
+    intervalMin: interval,
   };
 }
 
@@ -387,7 +391,7 @@ async function route(request, env, url, ctx) {
       const cached = await db.prepare('SELECT results FROM search_cache WHERE keyword = ?').bind(id).first();
       if (cached) {
         await applyResults(env, label, JSON.parse(cached.results), now,
-          [db.prepare('UPDATE keywords SET next_check_at = ? WHERE id = ?').bind(now + intEnv(env, 'CHECK_INTERVAL_MIN', 60, 10, 1440) * MIN, id)]);
+          [db.prepare('UPDATE keywords SET next_check_at = ? WHERE id = ?').bind(now + checkIntervalMin(env) * MIN, id)]);
       }
     } else {
       const productId = String(body.productId || '');
@@ -422,7 +426,7 @@ async function route(request, env, url, ctx) {
       if (!searchKeyword && !(existing && existing.search_keyword)) throw new HttpError(400, '상품 이름을 함께 알려주세요. 이름으로 쿠팡에서 가격을 찾아요.');
       const link = productLink(productId, item ? item.itemId : null, item ? item.vendorItemId : vendorItemId);
       if (!existing) {
-        const interval = intEnv(env, 'CHECK_INTERVAL_MIN', 60, 10, 1440) * MIN;
+        const interval = checkIntervalMin(env) * MIN;
         const stmts = [db.prepare(`INSERT INTO products (id, name, image, partner_url, source_url, search_keyword, price, min_price, max_price, changed_at,
             is_rocket, status, created_at, last_found_at, last_checked_at, next_check_at, mock) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .bind(ref, item ? item.name : (keyword || null), item ? item.image : null, item ? item.url : null,

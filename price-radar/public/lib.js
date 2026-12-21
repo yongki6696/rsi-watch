@@ -63,7 +63,9 @@ export function ago(t) {
 export function minutesText(m) {
   if (m < 60) return `${m}분`;
   const hh = Math.round(m / 60);
-  return hh < 24 ? `${hh}시간` : `${Math.round(hh / 24)}일`;
+  if (hh < 24) return `${hh}시간`;
+  const dd = Math.round(hh / 24);
+  return dd === 1 ? '하루' : `${dd}일`;
 }
 
 export const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();

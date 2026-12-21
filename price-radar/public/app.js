@@ -117,11 +117,21 @@ function openPriceInfo() {
         h('div', null, h('span', { class: 'why-k', text: '와우쿠폰할인' }), h('span', { text: '−5,000원' })),
         h('div', null, h('span', { class: 'why-k', text: '쿠팡 앱 표시 가격' }), h('b', { class: 'why-red', text: '95,000원' }))),
       h('p', { text: '그래서 이 앱은 모두에게 같은 기준인 판매가로 가격 변동을 기록하고, 판매가가 내리거나 목표가에 닿으면 알려 드려요. 실제 결제 금액은 쿠팡에서 확인해 주세요.' }),
-      h('p', { class: 'fine', text: `가격은 약 ${minutesText((S.status && S.status.cycleMin) || 60)}마다 확인해요. 그사이 바뀐 가격은 다음 확인 때 반영돼요.` }),
+      h('p', { class: 'fine', text: `가격은 약 ${minutesText(cycleFor())}마다 확인해요. 그사이 바뀐 가격은 다음 확인 때 반영돼요.${alertSooner() ? ` 알림을 켜면 약 ${minutesText(S.status.cycleMin)}마다 확인해요.` : ''}` }),
       h('button', { class: 'btn wide', type: 'button', text: '확인', onclick: close }));
   });
 }
 const displayName = (w) => (w.kind === 'keyword' ? `‘${w.name}’ 최저가` : w.name || `상품 ${w.ref}`);
+
+// 가격을 다시 확인하는 대략의 간격(분). 쿠팡 호출 한도 안에서 알림을 받을 사람이 있는 상품부터 확인하므로,
+// 이 기기에서 알림을 켰는지(그리고 그 상품의 알림을 끄지 않았는지)에 따라 다르다
+const alertsOn = (w) => S.push === 'on' && (!w || w.alertRule !== 'off' || Boolean(w.targetPrice));
+function cycleFor(w) {
+  const st = S.status || {};
+  return (alertsOn(w) ? st.cycleMin : st.quietCycleMin || st.cycleMin) || 180;
+}
+/** 알림을 켜면 더 자주 확인되는지 (안내 문구용) */
+const alertSooner = () => Boolean(S.status && S.push !== 'on' && S.push !== 'unknown' && S.status.quietCycleMin && S.status.cycleMin && S.status.quietCycleMin - S.status.cycleMin >= 60);
 
 // 가격 알림 규칙 (서버 ALERT_RULES 와 같음, off = 끄기). every 만 오를 때도 알린다
 const RULES = [
@@ -476,7 +486,8 @@ function renderStatusLine() {
   const el = $('#status-line');
   if (!el || !S.status) return;
   const st = S.status;
-  const parts = [`가격은 약 ${minutesText(st.cycleMin || 60)}마다 확인해요`];
+  const parts = [`가격은 약 ${minutesText(cycleFor())}마다 확인해요`];
+  if (alertSooner()) parts.push(`알림을 켜면 약 ${minutesText(st.cycleMin)}마다`);
   if (st.lastRunAt) parts.push(`마지막 확인 ${ago(st.lastRunAt)}`);
   fill(el, h('span', { text: parts.join(' · ') }), st.pausedUntil > Date.now() ? badge('쿠팡 조회 잠시 멈춤', 'err') : null);
 }
@@ -793,7 +804,7 @@ function updateStats() {
     stat('최저가보다', gap === null ? '–' : gap === 0 ? '지금이 최저가' : `${absWon(gap)}원 비쌈`, gap ? `+${((gap / st.minPrice) * 100).toFixed(1)}%` : ''),
     stat(`${rangeLabel} 평균`, D.data && D.data.avg ? won(D.data.avg) : '–', '시간 가중 평균'),
     stat('가격 변동', `${st.changes}회`, st.firstPrice ? `처음 ${won(st.firstPrice)}` : ''),
-    stat('마지막 확인', ago(w.lastFoundAt), S.status ? `약 ${minutesText(S.status.cycleMin || 60)}마다 확인` : ''));
+    stat('마지막 확인', ago(w.lastFoundAt), S.status ? `약 ${minutesText(cycleFor(w))}마다 확인` : ''));
 }
 
 // "지금 사도 될까?" — 평소 가격(최근 90일 평균)·30일 최저가와 지금 가격을 견준다

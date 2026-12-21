@@ -1,6 +1,6 @@
 // 정기 가격 확인 (Cron 으로 5분마다 실행)
-//  - 지난 1시간 호출 수 한도 안에서, 가장 오래 확인 안 한 상품/키워드부터 확인
-//  - 한 번의 검색 결과로 그 안에 들어 있는 "모든" 추적 상품 가격을 함께 갱신
+//  - 정각~정각 한 시간 호출 수 한도 안에서, 알림을 받을 사람이 있는 상품/키워드부터 (그다음 가장 오래 밀린 것부터) 확인
+//  - 한 번의 검색 결과로 그 안에 들어 있는 "모든" 추적 상품 가격을 함께 갱신 (그 상품들은 따로 다시 검색하지 않음)
 //  - 가격이 내리거나 목표가에 닿으면 푸시 알림 (밤 9시~아침 8시는 모아 두었다가 아침에)
 //  - Cloudflare 무료 플랜 한도(요청당 D1 쿼리 50개, CPU 10ms)를 넘지 않도록 일을 나눠서 한다
 import { ensureSchema, getMeta, setMeta, purgeMock, countingDb, priceChange, loadPoints, saveStats } from './db.js';
@@ -17,6 +17,9 @@ export const RUNS_PER_HOUR = 12; // wrangler.jsonc 의 cron 주기(5분)와 맞�
 const SWEEP_PER_RUN = 3; // 정각 직전 두 번의 실행에서 남은 호출을 쓸 때, 한 번에 쓰는 최대 수
 const EMPTY_KEEP = 10 * 60 * 1000; // 결과가 0개였던 검색은 잠깐만 기억한다 (다시 찾으면 쿠팡에 다시 물어본다)
 const LINK_TRIES = 4; // 딥링크로 수익 링크를 못 만든 상품은 이만큼만 다시 시도한다 (같은 실패로 매시간 호출을 버리지 않게)
+export const DEFAULT_INTERVAL_MIN = 180; // 같은 상품을 다시 확인하기까지 최소 간격(분) — 3시간
+const QUIET_CYCLE = 24 * HOUR; // 알림을 받을 사람이 없는 상품도 적어도 하루에 한 번쯤은 확인되게
+const SLOT = HOUR; // 확인할 상품이 밀려 있어도 특가 목록 갱신·수익 링크 다시 만들기는 한 시간에 한 번씩 기회를 준다
 const QUERY_STOP_TARGETS = 26; // 이만큼 쿼리를 썼으면 새 상품 확인은 다음 실행으로
 const QUERY_STOP_FEED = 20; // 특가 목록 갱신은 여유가 많을 때만
 const QUERY_STOP_STATS = 30; // 평소 가격 다시 계산은 그 실행에 쿼리 여유가 있을 때만
@@ -26,6 +29,9 @@ const ALERT_KEEP = 30 * DAY; // 받은 알림 보관 기간
 const CHAT_KEEP = 365 * DAY; // 대화방 글 보관 기간 (개인정보 처리방침과 같게)
 // 사람 수와 상관없이 문장 하나로 처리하려고 목록을 JSON 하나로 넘긴다 (SQLite json_each)
 const IN_JSON = "(SELECT value FROM json_each(?))";
+
+/** 같은 상품을 다시 확인하기까지 최소 간격(분) */
+export const checkIntervalMin = (env) => intEnv(env, 'CHECK_INTERVAL_MIN', DEFAULT_INTERVAL_MIN, 10, 24 * 60);
 
 export async function syncMode(env) {
   const mode = partnersConfigured(env) ? 'live' : 'mock';
@@ -123,9 +129,10 @@ export async function localSearch(db, keyword, { limit = 10 } = {}) {
 /**
  * 검색/특가 결과에 들어 있는 추적 상품과, 같은 검색어의 키워드 알림을 갱신한다.
  * 쿼리 수를 아끼려고 읽기 2번 + 쓰기는 한 번의 batch 로 묶는다.
+ * @param {Set<string>} [found] 옵션까지 똑같은 결과로 가격을 확인한 상품 번호를 여기에 더한다 (같은 실행에서 다시 검색하지 않게)
  * @returns {Promise<Array<{kind:string, ref:string, prev:number|null, price:number, name:string}>>}
  */
-export async function applyResults(env, keyword, items, now = Date.now(), extra = []) {
+export async function applyResults(env, keyword, items, now = Date.now(), extra = [], found = null) {
   const db = env.DB;
   const changes = [];
   const stmts = [...extra.filter(Boolean)];
@@ -142,10 +149,12 @@ export async function applyResults(env, keyword, items, now = Date.now(), extra 
     // 아무도 안 보는 상품은 건너뛴다 (다시 누가 등록하면 그때 갱신)
     const { results: rows } = await db.prepare(`SELECT id, name, image, partner_url, is_rocket, status, price, min_price, max_price FROM products WHERE id IN ${IN_JSON} AND watchers > 0`).bind(JSON.stringify(ids)).all();
     const seen = [];
+    const exact = []; // 옵션까지 똑같은 결과를 찾은 상품 (다른 검색어·특가 목록에서 찾았어도 이번 확인을 한 셈)
     for (const row of rows) {
       const it = byKey.get(row.id) || (!row.id.includes(':') ? firstByPid.get(row.id) : undefined);
       if (!it) continue;
       seen.push(row.id);
+      if (byKey.has(row.id)) { exact.push(row.id); if (found) found.add(row.id); }
       const priceChanged = row.price !== it.price;
       if (priceChanged) {
         stmts.push(...priceChange(db, 'product', row.id, row, it.price, now));
@@ -158,7 +167,11 @@ export async function applyResults(env, keyword, items, now = Date.now(), extra 
       }
     }
     if (seen.length) {
-      stmts.push(db.prepare(`UPDATE products SET status = 'ok', miss_count = 0, last_checked_at = ?, last_found_at = ? WHERE id IN ${IN_JSON}`).bind(now, now, JSON.stringify(seen)));
+      // 가격을 확인한 상품은 다음 확인을 최소 간격 뒤로 미룬다 — 같은 상품을 따로 또 검색하지 않아 호출을 아낀다
+      const next = now + checkIntervalMin(env) * MIN + Math.floor(Math.random() * 10 * MIN);
+      stmts.push(db.prepare(`UPDATE products SET status = 'ok', miss_count = 0, last_checked_at = ?1, last_found_at = ?1,
+          next_check_at = CASE WHEN id IN (SELECT value FROM json_each(?2)) THEN ?3 ELSE next_check_at END
+        WHERE id IN (SELECT value FROM json_each(?4))`).bind(now, JSON.stringify(exact), next, JSON.stringify(seen)));
     }
   }
   if (keyword && items.length) {
@@ -177,16 +190,56 @@ export async function applyResults(env, keyword, items, now = Date.now(), extra 
   return changes;
 }
 
+// 알림을 받을 사람이 있는 상품: 그 상품을 지켜보는 사람 중 누군가 푸시 알림을 켰고, 그 상품의 알림(또는 목표가)을 끄지 않았다
+const ALERTED_SQL = (kind, ref) => `EXISTS (SELECT 1 FROM watches w JOIN subscriptions s ON s.user_id = w.user_id
+    WHERE w.kind = ${kind} AND w.ref = ${ref} AND (w.notify_drop = 1 OR w.target_price IS NOT NULL))`;
+
+// 확인할 때가 된 상품·검색어. 알림을 받을 사람이 있는 것부터 확인하고, 아무도 알림을 받지 않는 것은
+// 순서를 정할 때 ?3 만큼 늦게 확인해도 되는 것으로 본다 (그보다 오래 밀리면 앞으로 온다 — 아무것도 계속 밀리지는 않는다).
+// 확인할 때가 된 것은 모두 후보라서, 호출에 여유가 있으면 알림을 받지 않는 것도 바로 확인한다
 const DUE_SQL = `
-  SELECT 'product' AS kind, id AS ref, search_keyword AS keyword, name, miss_count, status, next_check_at FROM products
-    WHERE next_check_at <= ?1 AND watchers > 0 AND search_keyword IS NOT NULL
-  UNION ALL
-  SELECT 'keyword' AS kind, id AS ref, label AS keyword, NULL AS name, 0 AS miss_count, 'ok' AS status, next_check_at FROM keywords
-    WHERE next_check_at <= ?1 AND watchers > 0
-  ORDER BY next_check_at ASC
+  SELECT t.*, CASE WHEN ${ALERTED_SQL('t.kind', 't.ref')} THEN 1 ELSE 0 END AS alerted FROM (
+    SELECT 'product' AS kind, id AS ref, search_keyword AS keyword, name, miss_count, status, next_check_at FROM products
+      WHERE next_check_at <= ?1 AND watchers > 0 AND search_keyword IS NOT NULL
+    UNION ALL
+    SELECT 'keyword' AS kind, id AS ref, label AS keyword, NULL AS name, 0 AS miss_count, 'ok' AS status, next_check_at FROM keywords
+      WHERE next_check_at <= ?1 AND watchers > 0
+  ) t
+  ORDER BY t.next_check_at + (1 - alerted) * ?3 ASC
   LIMIT ?2`;
 
-async function checkTarget(env, api, target, now, { interval, minRemaining, fresh = false }) {
+/**
+ * 알림 켠 상품을 먼저 확인할 때, 한 상품을 다시 확인하기까지 걸리는 대략의 시간(시간 단위).
+ * @param {number} alerted 알림을 받을 사람이 있는 상품·검색어 수
+ * @param {number} quiet 나머지 수
+ * @param {number} perHour 정기 확인이 한 시간에 확인하는 수
+ * @param {number} intervalH 최소 간격
+ * @param {number} waitH 알림을 받지 않는 것을 순서에서 늦춰 주는 시간 (DUE_SQL 의 ?3)
+ * @returns {{alert:number, quiet:number}}
+ */
+export function checkCycles(alerted, quiet, perHour, intervalH, waitH) {
+  const I = intervalH; const E = Math.max(0.1, perHour);
+  if ((alerted + quiet) / I <= E) return { alert: I, quiet: I }; // 모두 최소 간격마다
+  if (alerted / I < E) {
+    const q = quiet / (E - alerted / I); // 알림 켠 상품을 확인하고 남는 횟수로 나머지를 한 바퀴
+    if (q - I <= waitH) return { alert: I, quiet: Math.max(I, q) };
+  }
+  // 둘 다 밀릴 때: 알림 켠 상품이 L 시간 늦어지면 나머지는 L + waitH 늦어진다 → alerted/(I+L) + quiet/(I+L+waitH) = E
+  let lo = 0; let hi = 24 * 365;
+  for (let k = 0; k < 50; k++) {
+    const L = (lo + hi) / 2;
+    if (alerted / (I + L) + quiet / (I + L + waitH) > E) lo = L; else hi = L;
+  }
+  return { alert: I + hi, quiet: I + hi + waitH };
+}
+
+/** 알림을 받지 않는 상품을 순서에서 늦춰 주는 시간(ms) — 최소 간격과 합쳐 하루쯤 */
+export const quietWait = (intervalMs) => Math.max(0, QUIET_CYCLE - intervalMs);
+
+/** 특가·베스트 목록을 갱신하느라 한 시간에 쓰는 호출 수 (목록마다 유효 시간에 한 번) */
+export const feedsPerHour = () => FEEDS.reduce((n, [, , ttl]) => n + HOUR / ttl, 0);
+
+async function checkTarget(env, api, target, now, { interval, minRemaining, fresh = false, found = null }) {
   const db = env.DB;
   const [pid, vid] = String(target.ref).split(':');
   const r = await searchCached(env, api, target.keyword, {
@@ -212,7 +265,7 @@ async function checkTarget(env, api, target, now, { interval, minRemaining, fres
   } else {
     extra.push(db.prepare('UPDATE keywords SET next_check_at = ?, last_checked_at = ? WHERE id = ?').bind(now + interval + jitter, now, target.ref));
   }
-  const changes = await applyResults(env, target.keyword, r.items, now, extra);
+  const changes = await applyResults(env, target.keyword, r.items, now, extra, found);
   return { changes, called: !r.cached };
 }
 
@@ -465,7 +518,8 @@ export async function flushPending(env, now = Date.now(), { maxPush = 8 } = {}) 
   return res.sent;
 }
 
-export const FEEDS = [['goldbox', '오늘의 특가', 6 * HOUR], ...CATEGORIES.map(([id, label]) => [`best:${id}`, label, 12 * HOUR])];
+// 목록마다 다시 받아 오는 주기. 상품 가격 확인과 같은 한도를 나눠 쓰므로 하루 12번(시간당 0.5번)만 쓴다
+export const FEEDS = [['goldbox', '오늘의 특가', 6 * HOUR], ...CATEGORIES.map(([id, label]) => [`best:${id}`, label, 24 * HOUR])];
 
 export async function refreshFeed(env, api, key, { minRemaining = 1, now = Date.now() } = {}) {
   const items = key === 'goldbox' ? await api.goldbox({ minRemaining }) : await api.best(key.slice(5), { minRemaining });
@@ -474,13 +528,13 @@ export async function refreshFeed(env, api, key, { minRemaining = 1, now = Date.
   return { items, write };
 }
 
-async function refreshStaleFeed(env, api, now, minRemaining) {
+async function refreshStaleFeed(env, api, now, minRemaining, found = null) {
   const { results } = await env.DB.prepare('SELECT key, fetched_at FROM feed_cache').all();
   const age = new Map(results.map((r) => [r.key, r.fetched_at]));
   for (const [key, , ttl] of FEEDS) {
     if (now - (age.get(key) || 0) < ttl) continue;
     const { items, write } = await refreshFeed(env, api, key, { minRemaining, now });
-    return { key, changes: await applyResults(env, null, items, now, [write]) };
+    return { key, changes: await applyResults(env, null, items, now, [write], found) };
   }
   return null;
 }
@@ -493,11 +547,13 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
   summary.mode = await syncMode(env);
   const maxPush = intEnv(env, 'MAX_PUSH_PER_RUN', 8, 1, 45);
   summary.sent += await flushPending(env, now, { maxPush });
-  const interval = intEnv(env, 'CHECK_INTERVAL_MIN', 60, 10, 24 * 60) * MIN;
+  const interval = checkIntervalMin(env) * MIN;
 
   let last = null;
   try { last = JSON.parse((await getMeta(db, 'last_run')) || 'null'); } catch { /* 무시 */ }
   const hourly = !last || !last.hourlyAt || now - last.hourlyAt >= HOUR;
+  // 수익 링크 다시 만들기·특가 목록 갱신은 각자 마지막으로 한 때부터 한 시간마다 (호출 여유가 없던 실행이면 다음 실행에 다시)
+  const slotDue = (k) => !last || !last[k] || now - last[k] >= SLOT;
 
   let allowance = 2; let minRemaining = 0;
   if (!api.mock) {
@@ -508,23 +564,37 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
   if (fresh) api = withRunCache(api);
 
   const changes = [];
+  const found = new Set(); // 이번 실행에서 다른 검색어·특가 목록으로 이미 가격을 확인한 상품
   // 등록할 때 파트너스 링크 변환이 실패한 상품은 한 시간에 한 번 다시 만든다 (할 일이 없으면 API 호출 없음)
-  if (hourly && allowance > 0 && !api.mock) {
+  if (slotDue('linkAt') && allowance > 0 && !api.mock) {
     try {
       const fixed = await repairPartnerLinks(env, api, minRemaining);
       if (fixed !== null) { summary.calls++; summary.linksFixed = fixed; }
+      summary.linkAt = now;
     } catch (e) {
       if (e.budget) summary.stopped = 'budget';
-      else { summary.calls++; console.log('[link] 실패:', e.message); }
+      else { summary.calls++; summary.linkAt = now; console.log('[link] 실패:', e.message); }
     }
   }
-  if (allowance > 0 && !summary.stopped) {
-    const { results: due } = await db.prepare(DUE_SQL).bind(now, Math.max(allowance * 4, 8)).all();
+  // 오래된 특가·베스트 목록은 확인할 상품이 밀려 있어도 한 시간에 하나씩 갱신한다 (특가 탭이 며칠씩 그대로 있지 않게)
+  if (slotDue('feedAt') && summary.calls < allowance && !summary.stopped) {
+    try {
+      const r = await refreshStaleFeed(env, api, now, minRemaining, found);
+      if (r) { summary.calls++; summary.feed = r.key; changes.push(...r.changes); }
+      summary.feedAt = now;
+    } catch (e) {
+      if (e.budget) summary.stopped = 'budget';
+      else { summary.calls++; summary.feedAt = now; console.log('[feed] 실패:', e.message); }
+    }
+  }
+  if (summary.calls < allowance && !summary.stopped) {
+    const { results: due } = await db.prepare(DUE_SQL).bind(now, Math.max(allowance * 4, 8), quietWait(interval)).all();
     for (const target of due) {
       if (summary.calls >= allowance) break;
       if (db.used >= QUERY_STOP_TARGETS) { summary.stopped = 'query-budget'; break; }
+      if (target.kind === 'product' && found.has(target.ref)) { summary.skipped = (summary.skipped || 0) + 1; continue; } // 앞의 검색 결과로 이미 확인
       try {
-        const r = await checkTarget(env, api, target, now, { interval, minRemaining, fresh });
+        const r = await checkTarget(env, api, target, now, { interval, minRemaining, fresh, found });
         summary.checked++;
         if (r.called) summary.calls++;
         changes.push(...r.changes);
@@ -570,6 +640,7 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
     }
   }
   if (!summary.statsAt) summary.statsAt = last ? last.statsAt : undefined;
+  for (const k of ['linkAt', 'feedAt']) if (!summary[k] && last && last[k]) summary[k] = last[k];
 
   // 한 시간에 한 번: 오래된 기록 정리, 추적 수 집계
   if (hourly) {
@@ -579,11 +650,15 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
       db.prepare('DELETE FROM limits WHERE reset_at < ?').bind(now),
       db.prepare('DELETE FROM pending_alerts WHERE created_at < ?').bind(now - 3 * 24 * HOUR),
     ]);
-    const act = await db.prepare('SELECT (SELECT COUNT(*) FROM products WHERE watchers > 0) + (SELECT COUNT(*) FROM keywords WHERE watchers > 0) AS n').first();
+    const act = await db.prepare(`SELECT (SELECT COUNT(*) FROM products WHERE watchers > 0) + (SELECT COUNT(*) FROM keywords WHERE watchers > 0) AS n,
+        (SELECT COUNT(*) FROM (SELECT DISTINCT w.kind, w.ref FROM watches w JOIN subscriptions s ON s.user_id = w.user_id
+          WHERE w.notify_drop = 1 OR w.target_price IS NOT NULL)) AS alerted`).first();
     summary.active = act ? act.n : 0;
+    summary.alerted = act ? Math.min(act.alerted, act.n) : 0; // 알림을 받을 사람이 있는 것 (먼저 확인한다)
     summary.hourlyAt = now;
   } else {
     summary.active = last.active || 0;
+    summary.alerted = last.alerted || 0;
     summary.hourlyAt = last.hourlyAt;
   }
   summary.queries = db.used + 1;

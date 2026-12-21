@@ -4,7 +4,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import worker from '../src/index.js';
-import { runChecks, flushPending, budgetPlan, cronAllowance } from '../src/checker.js';
+import { runChecks, flushPending, budgetPlan, cronAllowance, checkCycles, quietWait, FEEDS } from '../src/checker.js';
 import { Budget } from '../src/coupang.js';
 import { notifyAdmins, notifyMentioned } from '../src/chat.js';
 import { countFirstVisit, ensureSchema } from '../src/db.js';
@@ -157,7 +157,7 @@ test('공유 문구 → 상품 찾기 → 알림 등록 → 가격이 내리면 
 });
 
 test('키워드 최저가 알림과 한 번의 검색으로 여러 상품 갱신', async () => {
-  const env = makeEnv();
+  const env = makeEnv({ API_HOURLY_LIMIT: '100' }); // 한 번 실행에 여러 번 부를 수 있게
   const token = await newUser(env);
   const r = await call(env, 'POST', '/api/resolve', { token, body: { text: '생수' } });
   assert.equal(r.data.results.length, 2);
@@ -171,17 +171,28 @@ test('키워드 최저가 알림과 한 번의 검색으로 여러 상품 갱신
   fake.state.catalog[112].price = 5500;
   fake.state.catalog[111].price = 7500;
   const before = fake.calls.length;
-  const s = await runChecks(env, { now: Date.now() + 2 * HOUR });
+  const t1 = Date.now() + 2 * HOUR;
+  const s = await runChecks(env, { now: t1 });
   const searches = fake.calls.slice(before).filter((c) => c.path.endsWith('/products/search')).map((c) => c.query.keyword);
-  // 상품은 그 옵션의 정확한 이름으로, 키워드 알림은 '생수'로 — 검색어마다 한 번씩만
-  assert.deepEqual(searches.slice().sort(), ['생수', '테스트 샘물 2L 12개'].sort(), JSON.stringify(searches));
+  // '생수' 검색 결과에 그 상품(옵션)도 들어 있으니 상품은 따로 검색하지 않는다 (같은 가격을 쿠팡에 두 번 묻지 않음)
+  assert.deepEqual(searches, ['생수'], JSON.stringify(searches));
   assert.equal(s.changes, 2);
+  const p111 = env.DB._sqlite.prepare("SELECT id, next_check_at FROM products WHERE id LIKE '111%'").get();
+  assert.ok(p111.next_check_at >= t1 + HOUR, '다른 검색어로 확인한 상품도 다음 확인은 최소 간격 뒤');
   const me = await call(env, 'GET', '/api/me', { token });
   const byKind = Object.fromEntries(me.data.watches.map((w) => [w.kind, w]));
   assert.equal(byKind.keyword.price, 5500);
   assert.equal(byKind.product.price, 7500);
   const kwDetail = await call(env, 'GET', `/api/watches/${byKind.keyword.id}`, { token });
   assert.equal(kwDetail.data.watch.results.length, 2);
+
+  // 상품만 확인할 때가 되면 그 옵션의 정확한 이름으로 검색한다 (특가 목록은 막 받아 온 것으로 — 목록에 든 상품이 먼저 확인되지 않게)
+  for (const [key] of FEEDS) env.DB._sqlite.prepare('INSERT OR REPLACE INTO feed_cache (key, data, fetched_at) VALUES (?, ?, ?)').run(key, '[]', t1 + 2 * HOUR);
+  env.DB._sqlite.exec(`UPDATE products SET next_check_at = 0; UPDATE keywords SET next_check_at = ${t1 + 24 * HOUR}`);
+  const before2 = fake.calls.length;
+  await runChecks(env, { now: t1 + 2 * HOUR });
+  const searches2 = fake.calls.slice(before2).filter((c) => c.path.endsWith('/products/search')).map((c) => c.query.keyword);
+  assert.deepEqual(searches2, ['테스트 샘물 2L 12개'], JSON.stringify(searches2));
 });
 
 test('검색 결과에 없는 상품은 3번 못 찾으면 "찾을 수 없음"', async () => {
@@ -1199,4 +1210,122 @@ test('방문자 누적을 0부터 다시 시작하면(visits_from) 그 뒤에 �
   assert.deepEqual(visits(), { '2026-12-20': 1 });
   await come(noon + 22 * HOUR); // 다음 날 → +1
   assert.deepEqual(visits(), { '2026-12-20': 1, '2026-12-21': 1 });
+});
+
+const userIdOf = (env) => env.DB._sqlite.prepare('SELECT id FROM users ORDER BY rowid DESC LIMIT 1').get().id;
+const addSub = (env, userId) => env.DB._sqlite.prepare("INSERT INTO subscriptions (endpoint, user_id, p256dh, auth, created_at) VALUES (?, ?, 'p', 'a', 0)").run(`https://push.test/${userId}`, userId);
+const searchesSince = (n) => fake.calls.slice(n).filter((c) => c.path.endsWith('/products/search')).map((c) => c.query.keyword);
+// 이 시각부터: 분이 50 미만이라 정기 확인이 사용자 몫을 남기고 계획대로 쓴다
+const quarterPast = (ms) => Math.ceil(ms / HOUR) * HOUR + 10 * MIN_MS;
+
+test('알림을 켠 사람이 있는 상품부터 확인하고, 아무도 알림을 받지 않는 상품도 하루 넘게 밀리지는 않는다', async () => {
+  const env = makeEnv({ API_HOURLY_LIMIT: '40', CHECK_INTERVAL_MIN: '180' }); // 한 번 실행에 3번
+  const tokenA = await newUser(env);
+  await call(env, 'POST', '/api/watches', { token: tokenA, body: { kind: 'product', productId: '222', keyword: '이어폰' } });
+  addSub(env, userIdOf(env)); // A 는 이 기기에서 푸시 알림을 켰다
+  const tokenB = await newUser(env);
+  await call(env, 'POST', '/api/watches', { token: tokenB, body: { kind: 'product', productId: '111', keyword: '샘물' } });
+  const t0 = quarterPast(Date.now() + 2 * HOUR);
+  // B 의 상품이 더 오래 밀려 있어도, 알림을 받을 사람이 있는 A 의 상품을 먼저 확인한다
+  env.DB._sqlite.exec(`UPDATE products SET next_check_at = ${t0 - 2 * HOUR} WHERE id = '111'; UPDATE products SET next_check_at = ${t0 - HOUR} WHERE id = '222'`);
+  let n = fake.calls.length;
+  const s1 = await runChecks(env, { now: t0 });
+  assert.deepEqual(searchesSince(n), ['이어폰', '샘물'], JSON.stringify(s1));
+  assert.equal(s1.alerted, 1, '알림을 받을 사람이 있는 것 1개');
+  assert.equal(s1.active, 2);
+  // 알림을 받지 않는 상품이 하루쯤(간격 3시간 + 21시간) 넘게 밀리면 먼저 확인한다
+  assert.equal(quietWait(3 * HOUR), 21 * HOUR);
+  env.DB._sqlite.exec(`UPDATE products SET next_check_at = ${t0 - 23 * HOUR} WHERE id = '111'; UPDATE products SET next_check_at = ${t0 - HOUR} WHERE id = '222'`);
+  n = fake.calls.length;
+  await runChecks(env, { now: t0 + 15 * MIN_MS }); // 같은 검색어는 10분 동안 저장해 둔 결과를 쓰므로 그 뒤에
+  assert.deepEqual(searchesSince(n), ['샘물', '이어폰']);
+  // 알림을 꺼 둔 상품은 푸시를 켜 둔 사람이라도 먼저 확인할 까닭이 없다
+  env.DB._sqlite.exec(`UPDATE watches SET notify_drop = 0; UPDATE products SET next_check_at = ${t0 - 2 * HOUR} WHERE id = '111'; UPDATE products SET next_check_at = ${t0 - HOUR} WHERE id = '222'`);
+  n = fake.calls.length;
+  await runChecks(env, { now: t0 + 30 * MIN_MS });
+  assert.deepEqual(searchesSince(n), ['샘물', '이어폰']);
+  // 앱에는 알림 켠 상품·나머지 상품의 확인 간격을 따로 알려 준다 (여유가 많으면 둘 다 3시간)
+  const me = await call(env, 'GET', '/api/me', { token: tokenA });
+  assert.equal(me.data.status.cycleMin, 180);
+  assert.equal(me.data.status.quietCycleMin, 180);
+});
+
+test('확인 간격 어림: 알림 켠 상품이 먼저, 나머지는 남는 횟수로 (밀려도 하루쯤에서 멈춘다)', () => {
+  assert.deepEqual(checkCycles(5, 5, 8, 3, 21), { alert: 3, quiet: 3 }, '여유가 있으면 모두 3시간마다');
+  const roomy = checkCycles(18, 47, 9, 3, 21); // 알림 켠 상품 18개는 시간당 6번이면 되고, 남는 3번으로 나머지 47개를
+  assert.equal(roomy.alert, 3);
+  assert.ok(Math.abs(roomy.quiet - 47 / 3) < 0.01, JSON.stringify(roomy));
+  const tight = checkCycles(18, 47, 7.5, 3, 21); // 남는 횟수가 적으면 나머지는 하루쯤, 알림 켠 상품은 조금 늦어진다
+  assert.ok(tight.alert > 3 && tight.alert < 3.5, JSON.stringify(tight));
+  assert.ok(Math.abs(tight.quiet - (tight.alert + 21)) < 0.01);
+  assert.ok(Math.abs(18 / tight.alert + 47 / tight.quiet - 7.5) < 0.01, '한 시간에 확인하는 수가 맞는다');
+  const crowded = checkCycles(40, 40, 8, 3, 21); // 알림 켠 상품만으로도 넘치면 둘 다 늦어진다
+  assert.ok(crowded.alert > 5.5 && crowded.alert < 7, JSON.stringify(crowded));
+});
+
+test('쿠팡이 읽을 수 없는 응답을 주면 "못 찾음"으로 세지 않고 15분 뒤 다시 확인한다', async () => {
+  const env = makeEnv({ API_HOURLY_LIMIT: '100' });
+  const token = await newUser(env);
+  await call(env, 'POST', '/api/watches', { token, body: { kind: 'product', productId: '222', keyword: '이어폰' } });
+  const t0 = quarterPast(Date.now() + 2 * HOUR);
+  env.DB._sqlite.exec('UPDATE products SET next_check_at = 0');
+  fake.state.garbled = true;
+  let s;
+  try { s = await runChecks(env, { now: t0 }); } finally { fake.state.garbled = false; }
+  assert.equal(s.errors, 1, JSON.stringify(s));
+  const p = env.DB._sqlite.prepare("SELECT miss_count, status, next_check_at FROM products WHERE id = '222'").get();
+  assert.equal(p.miss_count, 0);
+  assert.equal(p.status, 'pending');
+  assert.equal(p.next_check_at, t0 + 15 * MIN_MS);
+  const err = JSON.parse(env.DB._sqlite.prepare("SELECT value FROM meta WHERE key = 'last_api_error'").get().value);
+  assert.match(err.message, /읽을 수 없는 응답/);
+  // 사용자 검색도 '결과 없음'이 아니라 '잠시 후 다시'로 알려 준다
+  fake.state.garbled = true;
+  let r;
+  try { r = await call(env, 'POST', '/api/resolve', { token, body: { text: '새 이어폰 찾기' } }); } finally { fake.state.garbled = false; }
+  assert.equal(r.data.unavailable, true, JSON.stringify(r.data));
+  assert.ok(!r.data.empty);
+});
+
+test('확인할 상품이 밀려 있어도 오래된 특가 목록은 한 시간에 하나씩 갱신한다', async () => {
+  const env = makeEnv({ API_HOURLY_LIMIT: '4' }); // 사용자 몫 2번, 정기 확인은 한 번에 1번
+  const token = await newUser(env);
+  await call(env, 'POST', '/api/watches', { token, body: { kind: 'product', productId: '222', keyword: '이어폰' } });
+  env.DB._sqlite.exec('DELETE FROM api_log; UPDATE products SET next_check_at = 0'); // 이번 시간에 아직 안 부른 것으로
+  const t0 = quarterPast(Date.now() + 2 * HOUR);
+  const s1 = await runChecks(env, { now: t0 });
+  assert.equal(s1.feed, 'goldbox', JSON.stringify(s1));
+  assert.equal(s1.checked, 0, '이번 실행의 1번은 특가 목록에');
+  env.DB._sqlite.exec('DELETE FROM api_log');
+  const s2 = await runChecks(env, { now: t0 + 5 * MIN_MS });
+  assert.equal(s2.feed, undefined, '한 시간이 지나야 다음 목록');
+  assert.equal(s2.checked, 1);
+  env.DB._sqlite.exec('DELETE FROM api_log; UPDATE products SET next_check_at = 0');
+  const s3 = await runChecks(env, { now: t0 + 65 * MIN_MS });
+  assert.equal(s3.feed, FEEDS[1][0], '오늘의 특가는 6시간 동안 그대로 쓰고, 다음 오래된 목록을');
+  assert.equal(FEEDS.find(([k]) => k === 'goldbox')[2], 6 * HOUR);
+  assert.ok(FEEDS.filter(([k]) => k.startsWith('best:')).every(([, , ttl]) => ttl === 24 * HOUR), '분야별 베스트는 하루에 한 번');
+});
+
+test('한 번의 실행에서 앞의 검색 결과로 이미 가격을 확인한 상품은 따로 검색하지 않는다', async () => {
+  const env = makeEnv({ API_HOURLY_LIMIT: '100' });
+  const token = await newUser(env);
+  await call(env, 'POST', '/api/resolve', { token, body: { text: '생수' } });
+  await call(env, 'POST', '/api/watches', { token, body: { kind: 'keyword', keyword: '생수' } });
+  const prod = await call(env, 'POST', '/api/watches', { token, body: { kind: 'product', productId: '111', vendorItemId: '2', keyword: '생수' } });
+  assert.equal(prod.data.watch.ref, '111:2');
+  const t0 = quarterPast(Date.now() + 2 * HOUR);
+  // 특가 목록은 모두 막 받아 온 것으로 (이번 실행에서 특가 목록이 상품을 먼저 확인하지 않게)
+  for (const [key] of FEEDS) env.DB._sqlite.prepare('INSERT OR REPLACE INTO feed_cache (key, data, fetched_at) VALUES (?, ?, ?)').run(key, '[]', t0);
+  env.DB._sqlite.exec(`UPDATE keywords SET next_check_at = ${t0 - 2 * HOUR}; UPDATE products SET next_check_at = ${t0 - HOUR}`);
+  fake.state.catalog[111].price = 8800;
+  const n = fake.calls.length;
+  const s = await runChecks(env, { now: t0 });
+  assert.deepEqual(searchesSince(n), ['생수'], JSON.stringify(s));
+  assert.equal(s.skipped, 1, JSON.stringify(s));
+  assert.equal(s.calls, 1);
+  const p = env.DB._sqlite.prepare("SELECT price, next_check_at FROM products WHERE id = '111:2'").get();
+  assert.equal(p.price, 8800);
+  assert.ok(p.next_check_at >= t0 + HOUR);
+  fake.state.catalog[111].price = 9900;
 });

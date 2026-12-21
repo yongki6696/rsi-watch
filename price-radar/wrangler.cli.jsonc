@@ -11,7 +11,7 @@
     "APP_NAME": "쿠팡 가격추적",
     "API_HOURLY_LIMIT": "10",
     "SEARCHES_PER_HOUR": "20",
-    "CHECK_INTERVAL_MIN": "60",
+    "CHECK_INTERVAL_MIN": "180",
     "MAX_WATCHES_PER_USER": "30",
     "MAX_PUSH_PER_RUN": "8"
   },
