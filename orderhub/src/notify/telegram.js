@@ -18,7 +18,7 @@ async function sendTelegram(config, { botToken, chatId }, msg) {
   const body = { chat_id: chatId, text, disable_web_page_preview: true };
   const link = msg.absoluteUrl;
   const rows = [];
-  if (link && /^https:\/\//.test(link)) rows.push([{ text: '주문 보기', url: link }]);
+  if (link && /^https:\/\//.test(link)) rows.push([{ text: msg.linkLabel || '주문 보기', url: link }]);
   // 판매 페이지·공급처 상품 버튼
   const extra = (msg.links || []).filter((l) => l && /^https:\/\//.test(l.url)).slice(0, 3);
   if (extra.length) rows.push(extra.map((l) => ({ text: l.label, url: l.url })));

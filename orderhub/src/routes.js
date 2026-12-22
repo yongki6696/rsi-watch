@@ -102,6 +102,54 @@ function register(router, app) {
     { public: true }
   );
 
+  // 비밀번호를 잊었을 때: 이미 연결된 본인 휴대폰 알림으로만 15분짜리 재설정 링크를 보냄
+  //   → 알림을 받는 본인 기기에서만 새 비밀번호를 정할 수 있음
+  //   ntfy 는 토픽 이름만 알면 누구나 읽을 수 있어서, 접근 토큰을 건 경우에만 링크를 보냄
+  router.post(
+    '/api/auth/forgot',
+    async () => {
+      if (!auth.hasPassword()) throw new HttpError(400, '아직 비밀번호가 없어요. 화면에서 바로 정하면 됩니다');
+      const cfg = notifier.getConfig();
+      const safe = ['webpush', 'telegram', ...(notifier.getSecrets().ntfyToken ? ['ntfy'] : [])].filter((ch) => cfg[ch]?.enabled);
+      const token = auth.createResetToken();
+      const msg = {
+        type: 'security',
+        title: '🔑 오더허브 비밀번호 재설정',
+        body: '비밀번호를 새로 정하는 링크예요. 본인이 요청했다면 15분 안에 눌러서 새 비밀번호를 정하세요. 본인이 아니면 무시하세요.',
+        url: `/#/reset/${token}`,
+        linkLabel: '비밀번호 새로 정하기',
+        tag: 'password-reset',
+      };
+      const results = {};
+      for (const ch of safe) Object.assign(results, await notifier.send(msg, { only: ch }));
+      const NAMES = { webpush: '웹앱 푸시', telegram: '텔레그램', ntfy: 'ntfy' };
+      const channels = Object.entries(results || {})
+        .filter(([, r]) => r && !r.error && r.sent > 0)
+        .map(([k]) => NAMES[k] || k);
+      if (!channels.length) {
+        auth.dropResetToken({ unsent: true });
+        throw new HttpError(400, '휴대폰 알림(웹앱 푸시·텔레그램)이 연결돼 있지 않거나 보내지 못해서 링크를 보낼 수 없어요');
+      }
+      db.addEvent({ type: 'auth', level: 'warn', message: `비밀번호 재설정 링크를 보냄 (${channels.join(', ')})` });
+      return { ok: true, channels };
+    },
+    { public: true }
+  );
+
+  router.post(
+    '/api/auth/reset',
+    (req, res) => {
+      const token = auth.resetPassword(str(req.body?.token), req.body?.password, { ip: req.ip, userAgent: req.headers['user-agent'] });
+      res.setHeader('Set-Cookie', auth.cookie(token, req.secure));
+      db.addEvent({ type: 'auth', level: 'warn', message: '비밀번호 재설정 (휴대폰 알림 링크)' });
+      notifier
+        .send({ type: 'security', title: '🔑 오더허브 비밀번호가 바뀌었어요', body: '방금 재설정 링크로 비밀번호를 새로 정했어요. 본인이 한 게 아니면 바로 확인해주세요.', url: '/', linkLabel: '오더허브 열기', tag: 'password-changed' })
+        .catch(() => {});
+      return { ok: true };
+    },
+    { public: true }
+  );
+
   router.post(
     '/api/auth/logout',
     (req, res) => {

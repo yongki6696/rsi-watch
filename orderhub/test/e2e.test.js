@@ -1177,4 +1177,42 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     await call('POST', '/api/auth/login', { password: 'newpass123' });
     assert.ok((await call('GET', '/api/orders/counts')).all > 0);
   });
+
+  await t.test('비밀번호를 잊었을 때: 휴대폰 알림 링크(15분·한 번)로 새 비밀번호', async () => {
+    await call('POST', '/api/auth/logout', {});
+    const before = mock.state.telegram.messages.length;
+    const ntfyBefore = mock.state.ntfy.messages.length;
+    const r = await call('POST', '/api/auth/forgot', {});
+    assert.ok(r.channels.includes('텔레그램'), JSON.stringify(r));
+    // 접근 토큰 없는 ntfy(누구나 읽을 수 있는 토픽)로는 링크를 보내지 않음
+    assert.ok(!r.channels.includes('ntfy'), JSON.stringify(r));
+    assert.ok(!mock.state.ntfy.messages.slice(ntfyBefore).some((m) => /reset/.test(JSON.stringify(m))));
+    const msg = mock.state.telegram.messages.slice(before).find((m) => /비밀번호 재설정/.test(m.text));
+    assert.ok(msg, '알림으로 링크');
+    const button = msg.reply_markup.inline_keyboard[0][0];
+    assert.equal(button.text, '비밀번호 새로 정하기');
+    assert.match(button.url, /^https:\/\/shop\.example\.com\/#\/reset\/[\w-]{20,}$/);
+    const token = button.url.split('#/reset/')[1];
+    // 2분 안에 다시 요청하면 거절 (알림 폭탄 방지)
+    await assert.rejects(call('POST', '/api/auth/forgot', {}), (e) => e.status === 429);
+    // 틀린 링크 / 짧은 비밀번호(링크는 그대로 남아 다시 시도 가능)
+    await assert.rejects(call('POST', '/api/auth/reset', { token: 'x'.repeat(43), password: 'Another123!' }), /맞지 않거나/);
+    await assert.rejects(call('POST', '/api/auth/reset', { token, password: 'short' }), /8자 이상/);
+    // 맞는 링크 → 새 비밀번호로 바뀌고 이 기기는 바로 로그인
+    await call('POST', '/api/auth/reset', { token, password: 'Brandnew123!' });
+    assert.ok((await call('GET', '/api/orders/counts')).all > 0);
+    // 같은 링크는 한 번만
+    await assert.rejects(call('POST', '/api/auth/reset', { token, password: 'Again12345!' }), /맞지 않거나/);
+    await call('POST', '/api/auth/logout', {});
+    await assert.rejects(call('POST', '/api/auth/login', { password: 'newpass123' }), (e) => e.status === 401);
+    await call('POST', '/api/auth/login', { password: 'Brandnew123!' });
+    // 바뀌었다는 알림
+    assert.ok(mock.state.telegram.messages.slice(before).some((m) => /비밀번호가 바뀌었어요/.test(m.text)));
+    // 15분이 지난 링크는 안 됨
+    app.db.setSetting('password_reset', { ...app.db.getSetting('password_reset'), requestedAt: new Date(Date.now() - 3 * 60000).toISOString() });
+    await call('POST', '/api/auth/forgot', {});
+    const t2 = mock.state.telegram.messages.at(-1).reply_markup.inline_keyboard[0][0].url.split('#/reset/')[1];
+    app.db.setSetting('password_reset', { ...app.db.getSetting('password_reset'), expiresAt: new Date(Date.now() - 1000).toISOString() });
+    await assert.rejects(call('POST', '/api/auth/reset', { token: t2, password: 'Late123456!' }), /15분이 지났어요/);
+  });
 });

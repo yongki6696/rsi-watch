@@ -281,6 +281,9 @@ function fixIosKeyboardLayout() {
 async function boot() {
   registerSW();
   fixIosKeyboardLayout();
+  // 재설정 링크는 로그인 여부와 상관없이 (알림을 눌러 앱이 열려 있을 때 주소만 바뀌어도)
+  window.addEventListener('hashchange', () => resetToken() && renderReset(resetToken()));
+  if (resetToken()) return renderReset(resetToken());
   try {
     const st = await api('GET', '/api/auth/status');
     if (st.setupRequired) return renderAuth(true);
@@ -298,6 +301,29 @@ function renderAuth(setup) {
   const pw = h('input', { class: 'input', type: 'password', autocomplete: setup ? 'new-password' : 'current-password', placeholder: setup ? '새 비밀번호 (8자 이상)' : '비밀번호', required: true, minlength: setup ? 8 : null });
   const pw2 = setup ? h('input', { class: 'input', type: 'password', autocomplete: 'new-password', placeholder: '비밀번호 확인', required: true }) : null;
   const btn = h('button', { class: 'btn primary block', type: 'submit' }, setup ? '시작하기' : '로그인');
+  // 비밀번호를 모를 때: 이미 연결된 휴대폰 알림으로 재설정 링크 받기
+  const sentBox = h('div', { style: { marginTop: '10px' } });
+  const forgot = setup
+    ? null
+    : h(
+        'button',
+        {
+          class: 'link-btn',
+          type: 'button',
+          style: { margin: '14px auto 0', display: 'block' },
+          onclick: (e) =>
+            withBtn(e.currentTarget, async () => {
+              if (!confirm('이 휴대폰 알림(웹앱 푸시·텔레그램)으로 비밀번호를 새로 정하는 링크를 보낼까요?')) return;
+              try {
+                const r = await api('POST', '/api/auth/forgot', {});
+                sentBox.replaceChildren(notice('ok', h('b', null, '보냈어요. '), `${r.channels.join(' · ')} 알림을 눌러 15분 안에 새 비밀번호를 정하세요.`));
+              } catch (err) {
+                sentBox.replaceChildren(notice('err', err.message));
+              }
+            }),
+        },
+        '비밀번호를 모르겠어요'
+      );
   const form = h(
     'form',
     {
@@ -325,7 +351,55 @@ function renderAuth(setup) {
         h('div', { class: 'brand-logo' }),
         h('h1', null, setup ? '오더허브 시작하기' : '오더허브'),
         h('p', null, setup ? '이 서버의 관리자 비밀번호를 정해주세요. 주문자 개인정보가 보호됩니다.' : '한 번 로그인하면 1년 동안 유지돼요 (1년에 한 번 비밀번호를 물어봐요)'),
-        form
+        form,
+        forgot,
+        sentBox
+      )
+    )
+  );
+  setTimeout(() => pw.focus(), 50);
+}
+
+// 휴대폰 알림으로 받은 재설정 링크(#/reset/토큰)로 새 비밀번호 정하기
+const resetToken = () => ((location.hash || '').match(/^#\/reset\/([\w-]+)/) || [])[1] || null;
+
+function renderReset(token) {
+  closeSheet(true);
+  document.documentElement.classList.remove('app-shell');
+  const pw = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', placeholder: '새 비밀번호 (8자 이상)', required: true, minlength: 8 });
+  const pw2 = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', placeholder: '새 비밀번호 확인', required: true });
+  const btn = h('button', { class: 'btn primary block', type: 'submit' }, '새 비밀번호로 시작하기');
+  const form = h(
+    'form',
+    {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        if (pw.value !== pw2.value) return toast('비밀번호 확인이 일치하지 않습니다', 'err');
+        await withBtn(btn, async () => {
+          await api('POST', '/api/auth/reset', { token, password: pw.value });
+          history.replaceState(null, '', '#/orders/new'); // 링크(토큰)는 주소에서 지움
+          S.authed = true;
+          toast('새 비밀번호로 바꿨어요');
+          await startApp();
+        });
+      },
+    },
+    pw,
+    pw2,
+    btn
+  );
+  $('#app').replaceChildren(
+    h(
+      'div',
+      { class: 'auth' },
+      h(
+        'div',
+        { class: 'auth-card' },
+        h('div', { class: 'brand-logo' }),
+        h('h1', null, '새 비밀번호 정하기'),
+        h('p', null, '휴대폰 알림으로 받은 링크예요. 15분 안에 새 비밀번호를 정해주세요. 정하면 다른 기기의 로그인은 모두 풀려요.'),
+        form,
+        h('a', { class: 'link-btn', href: '#/', style: { margin: '14px auto 0', display: 'block', textAlign: 'center' }, onclick: () => setTimeout(() => location.reload(), 0) }, '로그인 화면으로')
       )
     )
   );
@@ -397,7 +471,7 @@ function setNav(name) {
 }
 
 function route() {
-  if (!S.authed) return;
+  if (!S.authed || resetToken()) return;
   const hash = location.hash || '#/orders/new';
   let m;
   if ((m = hash.match(/^#\/order\/(\d+)$/))) {
