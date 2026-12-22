@@ -3,8 +3,7 @@
 const { hashPassword, verifyPassword, randomToken, sha256 } = require('./secrets');
 const { nowIso, HttpError } = require('./util');
 
-// 한 번 로그인하면 1년 유지, 쓰는 동안 하루 한 번 다시 1년으로 연장 → 쓰는 기기에선 사실상 다시 묻지 않음
-//   (브라우저 쿠키 최대 400일 안쪽. 1년 넘게 안 열었을 때만 다시 로그인)
+// 로그인하면 1년 유지 → 1년에 한 번 비밀번호를 다시 물어봄 (써도 연장하지 않음, 브라우저 쿠키 최대 400일 안쪽)
 const SESSION_DAYS = 365;
 const COOKIE = 'oh_session';
 
@@ -77,17 +76,6 @@ class Auth {
       this.db.run('DELETE FROM sessions WHERE token_hash = ?', sha256(token));
       return false;
     }
-    return true;
-  }
-
-  // 쓰는 동안에는 로그인 유지: 남은 기간이 하루 넘게 줄었으면 다시 1년으로 (하루 한 번만 저장). 늘렸으면 true
-  renew(token) {
-    if (!token) return false;
-    const row = this.db.get('SELECT expires_at FROM sessions WHERE token_hash = ?', sha256(token));
-    if (!row || row.expires_at < nowIso()) return false;
-    const now = Date.now();
-    if (Date.parse(row.expires_at) - now > (SESSION_DAYS - 1) * 86400000) return false;
-    this.db.run('UPDATE sessions SET expires_at = ? WHERE token_hash = ?', new Date(now + SESSION_DAYS * 86400000).toISOString(), sha256(token));
     return true;
   }
 
