@@ -257,46 +257,24 @@ function bindDirect(sel, inp) {
   sync();
 }
 
-// 아이폰 홈 화면 앱: 입력칸 키보드가 내려간 뒤 아래 고정 메뉴가 키보드 높이만큼 떠서 주문을 가리는 iOS 버그
-//   1) 키보드가 닫히면 스크롤을 1px 움직였다 되돌리고 메뉴를 다시 그려서 iOS 가 화면 배치를 다시 계산하게 함
-//   2) 그래도 화면(레이아웃) 높이가 키보드 높이만큼 줄어든 채로 남아 있으면, 그만큼 메뉴를 아래로 내려 실제 화면 맨 아래에 붙임
+// 아이폰 홈 화면 앱: 키보드가 닫힌 뒤 화면이 키보드 높이만큼 밀린 채 남는 iOS 버그 대비
+//   휴대폰 화면은 문서 전체가 아니라 가운데 내용(main)만 스크롤하는 구조(app-shell)라 문서 위치는 항상 맨 위가 맞음
+//   → 키보드가 닫히면(입력 중이 아닐 때만) 문서 위치만 맨 위로. 내용 스크롤에는 손대지 않아 스크롤이 끊기지 않음
 function fixIosKeyboardLayout() {
-  const vv = window.visualViewport;
-  const root = document.documentElement;
   const typing = () => {
     const el = document.activeElement;
-    return !!el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !el.readOnly && !el.disabled;
+    return !!el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
   };
-  const compensate = () => {
-    let gap = 0;
-    if (vv && !typing() && window.matchMedia('(max-width: 899px)').matches) {
-      const g = Math.round(vv.offsetTop + vv.height - window.innerHeight);
-      if (g > 40) gap = g;
-    }
-    root.style.setProperty('--kb-fix', `${gap}px`);
-  };
-  const relayout = () => {
-    if (typing()) return;
-    const x = window.scrollX;
-    const y = window.scrollY;
-    window.scrollTo(x, y > 0 ? y - 1 : y + 1);
-    window.scrollTo(x, y);
-    const nav = document.querySelector('.nav');
-    if (nav) {
-      nav.style.display = 'none';
-      void nav.offsetHeight; // 다시 그리기
-      nav.style.display = '';
-    }
-    compensate();
+  const reset = () => {
+    if (typing() || !document.documentElement.classList.contains('app-shell')) return;
+    if (window.scrollY || window.scrollX) window.scrollTo(0, 0);
   };
   const later = () => {
-    setTimeout(relayout, 60);
-    setTimeout(relayout, 450); // 키보드가 다 내려간 뒤 한 번 더
+    setTimeout(reset, 80);
+    setTimeout(reset, 500); // 키보드가 다 내려간 뒤 한 번 더
   };
   document.addEventListener('focusout', later);
-  vv?.addEventListener('resize', () => (typing() ? compensate() : later()));
-  window.addEventListener('pageshow', later);
-  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && later());
+  window.visualViewport?.addEventListener('resize', () => !typing() && later());
 }
 
 // ===================== 부팅 / 인증 =====================
@@ -316,6 +294,7 @@ async function boot() {
 
 function renderAuth(setup) {
   closeSheet(true);
+  document.documentElement.classList.remove('app-shell');
   const pw = h('input', { class: 'input', type: 'password', autocomplete: setup ? 'new-password' : 'current-password', placeholder: setup ? '새 비밀번호 (8자 이상)' : '비밀번호', required: true, minlength: setup ? 8 : null });
   const pw2 = setup ? h('input', { class: 'input', type: 'password', autocomplete: 'new-password', placeholder: '비밀번호 확인', required: true }) : null;
   const btn = h('button', { class: 'btn primary block', type: 'submit' }, setup ? '시작하기' : '로그인');
@@ -405,6 +384,7 @@ function renderShell() {
     syncBtn
   );
   const pushBanner = h('div', { class: 'push-banner hidden', id: 'pushBanner', role: 'alert' });
+  document.documentElement.classList.add('app-shell');
   $('#app').replaceChildren(h('div', { class: 'shell' }, top, nav, pushBanner, h('main', { class: 'view', id: 'view' })));
 }
 
