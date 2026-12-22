@@ -58,7 +58,6 @@ test('11번가: 국내 중계 서버를 거쳐 접속 (해외 서버용)', async
     dataDir: dir,
     dbFile: path.join(dir, 'test.db'),
     secretKey: 'unit-test-secret',
-    adminPassword: '',
     elevenstApiBase: `${mock.url}/rest`,
     elevenstGapMs: 0,
     disableScheduler: true,
@@ -87,7 +86,7 @@ test('11번가: 국내 중계 서버를 거쳐 접속 (해외 서버용)', async
     if (!res.ok) throw Object.assign(new Error(data.error), { status: res.status, data });
     return data;
   }
-  await call('POST', '/api/auth/setup', { password: 'secret1234' });
+  await call('POST', '/api/auth/device', {});
   const mockHostPort = new URL(mock.url).host;
   const proxy = `127.0.0.1:${relay.port}`;
 

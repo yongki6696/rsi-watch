@@ -65,7 +65,6 @@ test('G마켓·옥션·롯데ON: 수집 → 알림 → 주문확인 → 발송�
     dataDir: dir,
     dbFile: path.join(dir, 'test.db'),
     secretKey: 'unit-test-secret',
-    adminPassword: '',
     publicUrl: 'https://shop.example.com',
     esmApiBase: mock.url,
     lotteonApiBase: mock.url,
@@ -101,7 +100,7 @@ test('G마켓·옥션·롯데ON: 수집 → 알림 → 주문확인 → 발송�
   const byNo = async (no) => (await call('GET', `/api/orders?tab=all&q=${encodeURIComponent(no)}`)).orders.find((o) => o.order_no === String(no));
   const tg = () => mock.state.telegram.messages.map((m) => m.text);
 
-  await call('POST', '/api/auth/setup', { password: 'secret1234' });
+  await call('POST', '/api/auth/device', {});
   await call('PUT', '/api/settings', { notify: { telegram: { enabled: true, botToken: 'TGTOKEN', chatId: '12345' }, webpush: { enabled: false } } });
 
   await t.test('연결 테스트: 잘못된 키는 친절한 오류, 올바른 키는 성공 + 진단정보', async () => {

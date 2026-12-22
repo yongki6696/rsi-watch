@@ -21,7 +21,6 @@ async function setup(t, extra = {}) {
     dataDir: dir,
     dbFile: path.join(dir, 'test.db'),
     secretKey: 'unit-test-secret',
-    adminPassword: '',
     disableScheduler: true,
     backfillGapMs: 0,
     ...extra,
@@ -49,7 +48,7 @@ async function setup(t, extra = {}) {
     if (!res.ok) throw Object.assign(new Error(`${method} ${p} → ${res.status} ${data.error}`), { status: res.status });
     return data;
   }
-  await call('POST', '/api/auth/setup', { password: 'secret1234' });
+  await call('POST', '/api/auth/device', {});
   return { app, call };
 }
 

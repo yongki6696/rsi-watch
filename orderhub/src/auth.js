@@ -1,31 +1,82 @@
 'use strict';
-// 관리자 로그인 / 세션 (단일 사용자)
-const { hashPassword, verifyPassword, randomToken, sha256 } = require('./secrets');
+// 기기 로그인 (단일 사용자, 비밀번호 없음)
+//   - 오더허브 알림이 등록된 기기(웹앱 푸시 구독 정보가 서버와 같음)는 로그인이 풀려도 앱을 열면 바로 다시 들어감
+//   - 그 밖의 새 기기는 "새 기기 등록"이 열려 있을 때 처음 온 기기만 등록
+//       · 서버가 이 방식으로 처음 켜졌을 때 24시간, 두 대까지 (아이폰은 Safari 와 홈 화면 앱이 따로라서)
+//         알림이 등록된 기기가 들어오거나 어느 기기든 알림을 켜면 바로 닫힘
+//       · 등록된 기기의 [설정 → 기기 → 새 기기 등록 열기] 에서 10분, 한 대
+//   - 로그인은 1년, 쓰는 동안 하루 한 번 다시 1년으로 연장 → 쓰는 기기는 다시 묻지 않음
+//   주소만 아는 다른 사람은 들어올 수 없음 (주문자 개인정보 보호)
+const crypto = require('node:crypto');
+const { randomToken, sha256 } = require('./secrets');
 const { nowIso, HttpError } = require('./util');
 
-// 로그인하면 1년 유지 → 1년에 한 번 비밀번호를 다시 물어봄 (써도 연장하지 않음, 브라우저 쿠키 최대 400일 안쪽)
 const SESSION_DAYS = 365;
 const COOKIE = 'oh_session';
-// 비밀번호를 잊었을 때 휴대폰 알림으로 보내는 재설정 링크: 15분, 한 번만. 요청은 2분에 한 번·하루 10번까지
-const RESET_MINUTES = 15;
+// 이 이름을 바꿔 배포하면 서버가 새 기기 등록을 다시 24시간(첫 기기까지) 엶 → 등록된 기기를 모두 잃었을 때 복구용
+const BOOTSTRAP = 'device_bootstrap_1';
+const BOOTSTRAP_HOURS = 24;
+const OPEN_MINUTES = 10;
+
+// 길이가 달라도 시간 차이가 나지 않게 비교
+const same = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(String(a)).digest(), crypto.createHash('sha256').update(String(b)).digest());
+
+// 기기 이름: "iPhone · 홈 화면 앱", "Windows PC · Chrome" …
+function deviceName(ua) {
+  const s = String(ua || '');
+  const os = /iPhone/.test(s) ? 'iPhone' : /iPad/.test(s) ? 'iPad' : /Android/.test(s) ? 'Android' : /Windows/.test(s) ? 'Windows PC' : /Macintosh|Mac OS X/.test(s) ? 'Mac' : /Linux/.test(s) ? 'Linux' : '알 수 없는 기기';
+  const app =
+    /iPhone|iPad/.test(s) && !/Safari\//.test(s) ? '홈 화면 앱'
+    : /SamsungBrowser/.test(s) ? '삼성 인터넷'
+    : /EdgA?\/|Edg\//.test(s) ? 'Edge'
+    : /CriOS|Chrome\//.test(s) ? 'Chrome'
+    : /FxiOS|Firefox\//.test(s) ? 'Firefox'
+    : /Safari\//.test(s) ? 'Safari'
+    : '';
+  return app ? `${os} · ${app}` : os;
+}
 
 class Auth {
   constructor(db, config) {
     this.db = db;
     this.config = config;
     this.attempts = new Map(); // ip -> { count, resetAt }
-    if (!this.hasPassword() && config.adminPassword) {
-      this.db.setSetting('admin_password', hashPassword(config.adminPassword));
+    // 비밀번호는 더 이상 쓰지 않음 (1.10.14): 남아 있던 비밀번호·재설정 링크는 지움
+    this.db.run("DELETE FROM settings WHERE key IN ('admin_password', 'password_reset')");
+    if (!this.db.getSetting(BOOTSTRAP)) {
+      this.db.setSetting(BOOTSTRAP, { at: nowIso() });
+      this.openEnrollment(BOOTSTRAP_HOURS * 60, 'server', 2);
     }
   }
 
-  hasPassword() {
-    return !!this.db.getSetting('admin_password');
+  // ---- 새 기기 등록 (열려 있을 때 처음 온 한 대) ----
+  openEnrollment(minutes = OPEN_MINUTES, by = 'device', slots = 1) {
+    const openUntil = new Date(Date.now() + minutes * 60000).toISOString();
+    this.db.setSetting('device_enroll', { openUntil, by, slots });
+    return openUntil;
   }
 
-  setPassword(password) {
-    if (!password || String(password).length < 8) throw new HttpError(400, '비밀번호는 8자 이상으로 정해주세요');
-    this.db.setSetting('admin_password', hashPassword(password));
+  // 새 기기 한 대 받음 → 남은 자리가 없으면 닫음
+  takeSlot() {
+    const e = this.db.getSetting('device_enroll') || {};
+    const left = (Number(e.slots) || 1) - 1;
+    if (left > 0) this.db.setSetting('device_enroll', { ...e, slots: left });
+    else this.closeEnrollment();
+  }
+
+  closeEnrollment() {
+    this.db.setSetting('device_enroll', { openUntil: null });
+  }
+
+  enrollOpenUntil() {
+    const e = this.db.getSetting('device_enroll');
+    return e?.openUntil && e.openUntil > nowIso() ? e.openUntil : null;
+  }
+
+  // 서버가 처음 열어 둔 24시간 등록은 알림이 등록된 내 기기가 들어오거나 알림을 켜면 닫음
+  closeBootstrap() {
+    const e = this.db.getSetting('device_enroll');
+    if (e?.openUntil && e.by === 'server') this.closeEnrollment();
   }
 
   checkRateLimit(ip) {
@@ -33,7 +84,7 @@ class Auth {
     const a = this.attempts.get(ip);
     if (a && a.resetAt > now && a.count >= 10) {
       const min = Math.ceil((a.resetAt - now) / 60000);
-      throw new HttpError(429, `로그인 시도가 너무 많습니다. ${min}분 후 다시 시도해주세요`);
+      throw new HttpError(429, `시도가 너무 많습니다. ${min}분 후 다시 시도해주세요`);
     }
   }
 
@@ -44,50 +95,32 @@ class Auth {
     else a.count += 1;
   }
 
-  login(password, { ip, userAgent }) {
+  // 이 기기의 웹앱 푸시 구독 정보(주소 + auth 비밀값)가 서버에 등록된 것과 같은지
+  pushMatches(push) {
+    const endpoint = typeof push?.endpoint === 'string' ? push.endpoint : '';
+    const key = typeof push?.keys?.auth === 'string' ? push.keys.auth : '';
+    if (!endpoint || !key) return false;
+    const row = this.db.get('SELECT auth FROM push_subscriptions WHERE endpoint = ?', endpoint);
+    return !!row && same(row.auth, key);
+  }
+
+  // 비밀번호 없이 이 기기로 들어가기 → { token, via: 'push' | 'new' }
+  enter(push, { ip, userAgent }) {
     this.checkRateLimit(ip);
-    const stored = this.db.getSetting('admin_password');
-    if (!verifyPassword(password, stored)) {
+    let via = null;
+    if (this.pushMatches(push)) {
+      via = 'push';
+      this.closeBootstrap();
+    } else if (this.enrollOpenUntil()) {
+      via = 'new';
+      this.takeSlot();
+    }
+    if (!via) {
       this.recordFailure(ip);
-      throw new HttpError(401, '비밀번호가 올바르지 않습니다');
+      throw new HttpError(401, '등록되지 않은 기기예요');
     }
     this.attempts.delete(ip);
-    return this.createSession({ ip, userAgent });
-  }
-
-  createResetToken() {
-    const prev = this.db.getSetting('password_reset') || {};
-    const now = Date.now();
-    if (prev.requestedAt && now - Date.parse(prev.requestedAt) < 2 * 60000) {
-      throw new HttpError(429, '방금 보냈어요. 휴대폰 알림을 확인해주세요. 안 왔으면 2분 뒤에 다시 눌러주세요');
-    }
-    const day = nowIso().slice(0, 10);
-    const count = prev.day === day ? prev.count || 0 : 0;
-    if (count >= 10) throw new HttpError(429, '오늘은 재설정 링크를 더 보낼 수 없어요. 내일 다시 해주세요');
-    const token = randomToken();
-    this.db.setSetting('password_reset', { hash: sha256(token), requestedAt: nowIso(), expiresAt: new Date(now + RESET_MINUTES * 60000).toISOString(), day, count: count + 1 });
-    return token;
-  }
-
-  // 링크를 무효로 (하루 요청 횟수는 남김). 알림을 하나도 못 보냈으면(unsent) 2분 기다리지 않고 바로 다시 요청 가능
-  dropResetToken({ unsent = false } = {}) {
-    const prev = this.db.getSetting('password_reset') || {};
-    this.db.setSetting('password_reset', { ...prev, hash: null, expiresAt: null, ...(unsent ? { requestedAt: null } : {}) });
-  }
-
-  // 링크가 맞고 15분 안이면 새 비밀번호로 바꾸고, 다른 기기 로그인은 모두 풀고, 이 기기는 로그인
-  resetPassword(token, password, { ip, userAgent }) {
-    this.checkRateLimit(ip);
-    const r = this.db.getSetting('password_reset') || {};
-    if (!token || !r.hash || r.hash !== sha256(String(token)) || !r.expiresAt || r.expiresAt < nowIso()) {
-      this.recordFailure(ip);
-      throw new HttpError(400, '재설정 링크가 맞지 않거나 15분이 지났어요. 로그인 화면에서 [비밀번호를 모르겠어요]를 다시 눌러주세요');
-    }
-    this.setPassword(password); // 8자 미만이면 여기서 거절 (링크는 그대로라 다시 시도 가능)
-    this.dropResetToken();
-    this.attempts.delete(ip);
-    this.logoutAll();
-    return this.createSession({ ip, userAgent });
+    return { token: this.createSession({ ip, userAgent }), via };
   }
 
   createSession({ ip, userAgent }) {
@@ -116,12 +149,41 @@ class Auth {
     return true;
   }
 
-  logout(token) {
-    if (token) this.db.run('DELETE FROM sessions WHERE token_hash = ?', sha256(token));
+  // 쓰는 동안에는 로그인 유지: 남은 기간이 하루 넘게 줄었으면 다시 1년으로 (하루 한 번만 저장). 늘렸으면 true
+  renew(token) {
+    if (!token) return false;
+    const row = this.db.get('SELECT expires_at FROM sessions WHERE token_hash = ?', sha256(token));
+    if (!row || row.expires_at < nowIso()) return false;
+    const now = Date.now();
+    if (Date.parse(row.expires_at) - now > (SESSION_DAYS - 1) * 86400000) return false;
+    this.db.run('UPDATE sessions SET expires_at = ? WHERE token_hash = ?', new Date(now + SESSION_DAYS * 86400000).toISOString(), sha256(token));
+    return true;
   }
 
-  logoutAll() {
-    this.db.run('DELETE FROM sessions');
+  // 로그인된 기기 목록 (마지막 사용일은 하루 단위)
+  devices(token) {
+    const cur = token ? sha256(token) : '';
+    return this.db
+      .all('SELECT rowid AS id, token_hash, created_at, expires_at, user_agent, ip FROM sessions WHERE expires_at > ? ORDER BY expires_at DESC', nowIso())
+      .map((r) => ({
+        id: r.id,
+        current: r.token_hash === cur,
+        device: deviceName(r.user_agent),
+        createdAt: r.created_at,
+        usedAt: new Date(Math.max(Date.parse(r.created_at), Date.parse(r.expires_at) - SESSION_DAYS * 86400000)).toISOString(),
+        ip: r.ip || '',
+      }));
+  }
+
+  // 이 기기만 남기고 모두 내보냄: 다른 기기 로그인 + 다른 기기의 알림 등록(→ 알림으로 다시 들어오는 것도 막음)
+  removeOthers(token, keepEndpoint) {
+    const cur = token ? sha256(token) : '';
+    const sessions = Number(this.db.run('DELETE FROM sessions WHERE token_hash != ?', cur).changes || 0);
+    const push = Number(
+      (keepEndpoint ? this.db.run('DELETE FROM push_subscriptions WHERE endpoint != ?', String(keepEndpoint)) : this.db.run('DELETE FROM push_subscriptions')).changes || 0
+    );
+    this.closeEnrollment();
+    return { sessions, push };
   }
 
   cookie(token, secure) {
@@ -129,12 +191,6 @@ class Auth {
     if (secure) parts.push('Secure');
     return parts.join('; ');
   }
-
-  clearCookie(secure) {
-    const parts = [`${COOKIE}=`, 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0'];
-    if (secure) parts.push('Secure');
-    return parts.join('; ');
-  }
 }
 
-module.exports = { Auth, COOKIE };
+module.exports = { Auth, COOKIE, deviceName };

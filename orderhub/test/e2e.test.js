@@ -23,7 +23,6 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     dataDir: dir,
     dbFile: path.join(dir, 'test.db'),
     secretKey: 'unit-test-secret',
-    adminPassword: '',
     publicUrl: 'https://shop.example.com',
     naverApiBase: `${mock.url}/external`,
     coupangApiBase: mock.url,
@@ -71,44 +70,73 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
   };
   const tgTexts = () => mock.state.telegram.messages.map((m) => m.text);
 
-  await t.test('인증: 최초 비밀번호 설정 / 보호된 API / CSRF', async () => {
+  // 이 기기의 웹앱 푸시 구독 정보 (가짜, 실제로 보내지는 않음)
+  const MY_PUSH = { endpoint: 'https://web.push.apple.com/my-iphone-001', keys: { p256dh: 'B'.repeat(87), auth: 'mySecretAuth0001' } };
+  const anon = (p, init = {}) => fetch(base + p, { method: 'POST', ...init, headers: { 'X-OrderHub': '1', 'Content-Type': 'application/json', ...(init.headers || {}) } });
+
+  await t.test('인증: 비밀번호 없음, 서버를 처음 켰을 때 처음 온 두 대만 등록 / 보호된 API / CSRF', async () => {
     const st = await call('GET', '/api/auth/status');
-    assert.equal(st.setupRequired, true);
+    assert.deepEqual(st, { loggedIn: false });
     await assert.rejects(call('GET', '/api/orders'), (e) => e.status === 401);
-    await call('POST', '/api/auth/setup', { password: 'secret1234' });
-    assert.ok(cookie.startsWith('oh_session='));
-    const st2 = await call('GET', '/api/auth/status');
-    assert.equal(st2.loggedIn, true);
+    // 비밀번호 API 는 없음 (누가 먼저 비밀번호를 정해 버릴 수도 없음)
+    for (const p of ['/api/auth/setup', '/api/auth/login', '/api/auth/password', '/api/auth/forgot', '/api/auth/reset']) {
+      await assert.rejects(call('POST', p, { password: 'secret1234' }), (e) => e.status === 404, p);
+    }
+    assert.equal(app.db.getSetting('admin_password'), null);
+    // 처음 온 기기는 바로 등록 (1년, 쿠키도 1년)
+    const first = await anon('/api/auth/device', { body: '{}' });
+    assert.equal(first.status, 200);
+    assert.equal((await first.json()).via, 'new');
+    assert.match(first.headers.get('set-cookie'), /^oh_session=.*Max-Age=31536000/);
+    cookie = first.headers.get('set-cookie').split(';')[0];
+    assert.equal((await call('GET', '/api/auth/status')).loggedIn, true);
+    // 두 번째(같은 아이폰의 홈 화면 앱)까지는 등록, 세 번째 새 기기는 안 됨
+    const second = await anon('/api/auth/device', { body: '{}' });
+    assert.equal(second.status, 200);
+    assert.equal((await second.json()).via, 'new');
+    const third = await anon('/api/auth/device', { body: '{}' });
+    assert.equal(third.status, 401);
+    assert.equal(third.headers.get('set-cookie'), null);
+    assert.equal((await third.json()).error, '등록되지 않은 기기예요');
+    // 이미 로그인된 기기는 그대로
+    assert.equal((await call('POST', '/api/auth/device', {})).via, 'session');
     // 커스텀 헤더 없는 POST 차단
     const res = await fetch(`${base}/api/sync`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(res.status, 403);
-    // 두 번째 setup 불가
-    await assert.rejects(call('POST', '/api/auth/setup', { password: 'other123' }), (e) => e.status === 400);
+    app.auth.attempts.clear();
   });
 
-  await t.test('로그인 유지: 1년에 한 번 비밀번호 (써도 연장하지 않음, 지나면 다시 로그인)', async () => {
+  await t.test('로그인 유지: 쓰는 동안 계속 연장, 풀려도 알림이 등록된 이 기기는 바로 다시 들어감', async () => {
     const raw = (p) => fetch(base + p, { headers: { Cookie: cookie } });
-    const exp = () => app.db.get('SELECT expires_at FROM sessions ORDER BY rowid DESC LIMIT 1').expires_at;
-    // 로그인 유지 기간은 1년 (브라우저 쿠키도 1년)
-    const first = exp();
-    assert.ok(Date.parse(first) > Date.now() + 364.9 * 86400000 && Date.parse(first) < Date.now() + 365.1 * 86400000, '1년');
-    // 써도 기간이 늘지 않음 (1년마다 다시 입력)
-    app.db.run('UPDATE sessions SET expires_at = ?', new Date(Date.now() + 86400000).toISOString());
-    const soon = exp();
+    const exp = () => app.db.get('SELECT expires_at FROM sessions ORDER BY expires_at DESC LIMIT 1').expires_at;
+    assert.ok(Date.parse(exp()) > Date.now() + 364.9 * 86400000, '1년');
+    // 방금 로그인 → 연장할 필요 없음 (매번 저장하지 않음)
     let res = await raw('/api/orders?tab=new');
-    assert.equal(res.status, 200);
     assert.equal(res.headers.get('set-cookie'), null);
-    assert.equal(exp(), soon, '연장 안 함');
-    // 기간이 지나면 다시 로그인
-    app.db.run('UPDATE sessions SET expires_at = ?', new Date(Date.now() - 1000).toISOString());
+    // 오래 써서 하루 남음 → 쓰면 다시 1년
+    app.db.run('UPDATE sessions SET expires_at = ?', new Date(Date.now() + 86400000).toISOString());
     res = await raw('/api/orders?tab=new');
-    assert.equal(res.status, 401);
-    assert.equal((await (await raw('/api/auth/status')).json()).loggedIn, false);
-    // 다시 로그인하면 또 1년 (쿠키 Max-Age 1년)
-    const login = await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'X-OrderHub': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'secret1234' }) });
-    assert.match(login.headers.get('set-cookie') || '', /Max-Age=31536000/);
-    cookie = login.headers.get('set-cookie').split(';')[0];
-    assert.ok(Date.parse(exp()) > Date.now() + 364.9 * 86400000);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('set-cookie') || '', /oh_session=.*Max-Age=31536000/);
+    assert.ok(Date.parse(exp()) > Date.now() + 364.9 * 86400000, '다시 1년');
+    // 이 기기에서 오더허브 알림 켜기
+    await call('POST', '/api/push/subscribe', { subscription: MY_PUSH });
+    // 로그인이 풀려도 (기간 만료·쿠키 삭제 등)
+    app.db.run('UPDATE sessions SET expires_at = ?', new Date(Date.now() - 1000).toISOString());
+    assert.equal((await raw('/api/orders?tab=new')).status, 401);
+    cookie = '';
+    // 남의 기기: 구독 주소만 알거나 비밀값이 틀리면 못 들어감
+    await assert.rejects(call('POST', '/api/auth/device', { push: { ...MY_PUSH, keys: { ...MY_PUSH.keys, auth: 'wrongSecret00001' } } }), (e) => e.status === 401);
+    await assert.rejects(call('POST', '/api/auth/device', { push: { endpoint: MY_PUSH.endpoint } }), (e) => e.status === 401);
+    await assert.rejects(call('POST', '/api/auth/device', { push: { endpoint: 'https://evil.example/x', keys: { auth: MY_PUSH.keys.auth } } }), (e) => e.status === 401);
+    // 이 기기: 알림 등록 정보로 바로 다시 들어감
+    const r = await call('POST', '/api/auth/device', { push: MY_PUSH });
+    assert.equal(r.via, 'push');
+    assert.ok(cookie.startsWith('oh_session='));
+    assert.equal((await call('GET', '/api/auth/status')).loggedIn, true);
+    // 이 테스트 파일은 웹푸시를 끄고 텔레그램을 씀 → 구독은 지움
+    await call('POST', '/api/push/unsubscribe', { endpoint: MY_PUSH.endpoint });
+    app.auth.attempts.clear();
   });
 
   await t.test('알림 채널 설정 (텔레그램 + ntfy)', async () => {
@@ -1160,7 +1188,7 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     await call('POST', '/api/sync', {});
   });
 
-  await t.test('되돌리기 / 이력 / 비밀번호 변경', async () => {
+  await t.test('되돌리기 / 이력 / 기기 관리', async () => {
     naverAddOrder(mock.state, { productOrderId: '2026112200000401', orderId: '2026112290000031', name: '되돌림' });
     await call('POST', '/api/sync', {});
     const o = await orderByNo('2026112290000031');
@@ -1169,50 +1197,69 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     assert.equal(rv.status, 'NEW');
     const ev = await call('GET', '/api/events?limit=50');
     assert.ok(ev.events.length > 5);
-    await assert.rejects(call('POST', '/api/auth/password', { current: 'wrong', next: 'newpass123' }), (e) => e.status === 400);
-    await call('POST', '/api/auth/password', { current: 'secret1234', next: 'newpass123' });
-    await call('POST', '/api/auth/logout', {});
-    await assert.rejects(call('GET', '/api/orders'), (e) => e.status === 401);
-    await assert.rejects(call('POST', '/api/auth/login', { password: 'secret1234' }), (e) => e.status === 401);
-    await call('POST', '/api/auth/login', { password: 'newpass123' });
+
+    // 기기 목록: 이 기기 하나 (등록은 닫혀 있음)
+    let dv = await call('GET', '/api/auth/devices');
+    assert.equal(dv.enrollOpenUntil, null);
+    assert.equal(dv.devices.filter((d) => d.current).length, 1);
+    // 등록이 닫혀 있으면 새 기기는 못 들어옴
+    const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
+    assert.equal((await anon('/api/auth/device', { body: '{}', headers: { 'User-Agent': UA } })).status, 401);
+    // [새 기기 등록 열기] → 10분 동안 한 대
+    const op = await call('POST', '/api/auth/devices/open', {});
+    assert.ok(Date.parse(op.openUntil) > Date.now() + 9.9 * 60000 && Date.parse(op.openUntil) < Date.now() + 10.1 * 60000);
+    // 이미 쓰던 기기가 다시 들어와도(알림 등록) 열어 둔 등록은 그대로
+    await call('POST', '/api/push/subscribe', { subscription: MY_PUSH });
+    assert.equal((await anon('/api/auth/device', { body: JSON.stringify({ push: MY_PUSH }) })).status, 200);
+    assert.ok((await call('GET', '/api/auth/devices')).enrollOpenUntil);
+    const tgBefore = mock.state.telegram.messages.length;
+    const nd = await anon('/api/auth/device', { body: '{}', headers: { 'User-Agent': UA } });
+    assert.equal(nd.status, 200);
+    assert.equal((await nd.json()).via, 'new');
+    const other = nd.headers.get('set-cookie').split(';')[0];
+    assert.equal((await fetch(base + '/api/orders/counts', { headers: { Cookie: other } })).status, 200);
+    // 새 기기 등록 알림 (기기 이름 포함)
+    assert.ok(mock.state.telegram.messages.slice(tgBefore).some((m) => /새 기기가 등록됐어요/.test(m.text) && /iPhone · 홈 화면 앱/.test(m.text)), tgTexts().slice(-3).join(' | '));
+    // 한 대 들어오면 닫힘
+    assert.equal((await anon('/api/auth/device', { body: '{}' })).status, 401);
+    dv = await call('GET', '/api/auth/devices');
+    assert.equal(dv.enrollOpenUntil, null);
+    assert.ok(dv.devices.some((d) => !d.current && d.device === 'iPhone · 홈 화면 앱'));
+    // 다른 기기가 알림을 켰다면 그 등록으로 다시 들어오지 못하게 함께 지움
+    const OTHER_PUSH = { endpoint: 'https://web.push.apple.com/other-002', keys: { p256dh: 'C'.repeat(87), auth: 'otherSecret00002' } };
+    await fetch(base + '/api/push/subscribe', { method: 'POST', headers: { Cookie: other, 'X-OrderHub': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ subscription: OTHER_PUSH }) });
+    // [다른 기기 모두 내보내기]: 이 기기만 남김 (이 기기 알림 등록은 유지)
+    const rm = await call('POST', '/api/auth/devices/remove-others', { keepEndpoint: MY_PUSH.endpoint });
+    assert.ok(rm.sessions >= 2, JSON.stringify(rm));
+    assert.equal(rm.push, 1);
+    assert.equal((await fetch(base + '/api/orders/counts', { headers: { Cookie: other } })).status, 401);
+    assert.equal((await anon('/api/auth/device', { body: JSON.stringify({ push: OTHER_PUSH }) })).status, 401);
     assert.ok((await call('GET', '/api/orders/counts')).all > 0);
+    dv = await call('GET', '/api/auth/devices');
+    assert.deepEqual(dv.devices.map((d) => d.current), [true]);
+    assert.equal(app.db.get('SELECT COUNT(*) AS n FROM push_subscriptions').n, 1);
+    await call('POST', '/api/push/unsubscribe', { endpoint: MY_PUSH.endpoint });
+    app.auth.attempts.clear();
   });
 
-  await t.test('비밀번호를 잊었을 때: 휴대폰 알림 링크(15분·한 번)로 새 비밀번호', async () => {
-    await call('POST', '/api/auth/logout', {});
-    const before = mock.state.telegram.messages.length;
-    const ntfyBefore = mock.state.ntfy.messages.length;
-    const r = await call('POST', '/api/auth/forgot', {});
-    assert.ok(r.channels.includes('텔레그램'), JSON.stringify(r));
-    // 접근 토큰 없는 ntfy(누구나 읽을 수 있는 토픽)로는 링크를 보내지 않음
-    assert.ok(!r.channels.includes('ntfy'), JSON.stringify(r));
-    assert.ok(!mock.state.ntfy.messages.slice(ntfyBefore).some((m) => /reset/.test(JSON.stringify(m))));
-    const msg = mock.state.telegram.messages.slice(before).find((m) => /비밀번호 재설정/.test(m.text));
-    assert.ok(msg, '알림으로 링크');
-    const button = msg.reply_markup.inline_keyboard[0][0];
-    assert.equal(button.text, '비밀번호 새로 정하기');
-    assert.match(button.url, /^https:\/\/shop\.example\.com\/#\/reset\/[\w-]{20,}$/);
-    const token = button.url.split('#/reset/')[1];
-    // 2분 안에 다시 요청하면 거절 (알림 폭탄 방지)
-    await assert.rejects(call('POST', '/api/auth/forgot', {}), (e) => e.status === 429);
-    // 틀린 링크 / 짧은 비밀번호(링크는 그대로 남아 다시 시도 가능)
-    await assert.rejects(call('POST', '/api/auth/reset', { token: 'x'.repeat(43), password: 'Another123!' }), /맞지 않거나/);
-    await assert.rejects(call('POST', '/api/auth/reset', { token, password: 'short' }), /8자 이상/);
-    // 맞는 링크 → 새 비밀번호로 바뀌고 이 기기는 바로 로그인
-    await call('POST', '/api/auth/reset', { token, password: 'Brandnew123!' });
-    assert.ok((await call('GET', '/api/orders/counts')).all > 0);
-    // 같은 링크는 한 번만
-    await assert.rejects(call('POST', '/api/auth/reset', { token, password: 'Again12345!' }), /맞지 않거나/);
-    await call('POST', '/api/auth/logout', {});
-    await assert.rejects(call('POST', '/api/auth/login', { password: 'newpass123' }), (e) => e.status === 401);
-    await call('POST', '/api/auth/login', { password: 'Brandnew123!' });
-    // 바뀌었다는 알림
-    assert.ok(mock.state.telegram.messages.slice(before).some((m) => /비밀번호가 바뀌었어요/.test(m.text)));
-    // 15분이 지난 링크는 안 됨
-    app.db.setSetting('password_reset', { ...app.db.getSetting('password_reset'), requestedAt: new Date(Date.now() - 3 * 60000).toISOString() });
-    await call('POST', '/api/auth/forgot', {});
-    const t2 = mock.state.telegram.messages.at(-1).reply_markup.inline_keyboard[0][0].url.split('#/reset/')[1];
-    app.db.setSetting('password_reset', { ...app.db.getSetting('password_reset'), expiresAt: new Date(Date.now() - 1000).toISOString() });
-    await assert.rejects(call('POST', '/api/auth/reset', { token: t2, password: 'Late123456!' }), /15분이 지났어요/);
+  await t.test('서버를 다시 켜도 처음 등록은 다시 열리지 않음 / 복구용으로 다시 열면 알림 켜는 순간 닫힘', async () => {
+    const { Auth } = require('../src/auth');
+    const again = new Auth(app.db, {});
+    assert.equal(again.enrollOpenUntil(), null);
+    assert.equal(app.db.getSetting('admin_password'), null);
+    // 복구: 처음 등록 표시를 바꿔 배포한 것처럼 → 24시간 다시 열림
+    app.db.run("DELETE FROM settings WHERE key = 'device_bootstrap_1'");
+    const boot = new Auth(app.db, {});
+    assert.ok(Date.parse(boot.enrollOpenUntil()) > Date.now() + 23.9 * 3600000);
+    // 내 기기가 알림을 켜면 바로 닫힘
+    await call('POST', '/api/push/subscribe', { subscription: MY_PUSH });
+    assert.equal(app.auth.enrollOpenUntil(), null);
+    // 다시 열린 상태에서 알림이 등록된 내 기기가 들어와도 닫힘
+    app.db.run("DELETE FROM settings WHERE key = 'device_bootstrap_1'");
+    new Auth(app.db, {});
+    assert.ok(app.auth.enrollOpenUntil());
+    assert.equal((await anon('/api/auth/device', { body: JSON.stringify({ push: MY_PUSH }) })).status, 200);
+    assert.equal(app.auth.enrollOpenUntil(), null);
+    await call('POST', '/api/push/unsubscribe', { endpoint: MY_PUSH.endpoint });
   });
 });

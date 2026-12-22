@@ -5,7 +5,7 @@ const { MONTHS: PRODUCT_MONTHS, DEFAULT_MONTHS } = require('./products');
 const { COURIERS, trackingUrl } = require('./couriers');
 const { getAppSettings, updateAppSettings } = require('./settings');
 const { ordersToCsv } = require('./csv');
-const { verifyPassword } = require('./secrets');
+const { deviceName } = require('./auth');
 const { nowIso, mask, str, safeJson, HttpError } = require('./util');
 const { itemLinks } = require('./links');
 const { claimSummary } = require('./claims');
@@ -76,99 +76,52 @@ function register(router, app) {
     };
   }
 
-  // ---------- 인증 ----------
-  router.get('/api/auth/status', (req) => ({ setupRequired: !auth.hasPassword(), loggedIn: req.loggedIn }), { public: true });
+  // ---------- 인증 (비밀번호 없음, 등록된 기기만) ----------
+  router.get('/api/auth/status', (req) => ({ loggedIn: req.loggedIn }), { public: true });
 
+  // 이 기기로 들어가기: 알림이 등록된 기기면 바로, 새 기기는 "새 기기 등록"이 열려 있을 때 처음 온 한 대만
   router.post(
-    '/api/auth/setup',
+    '/api/auth/device',
     (req, res) => {
-      if (auth.hasPassword()) throw new HttpError(400, '이미 비밀번호가 설정되어 있습니다');
-      auth.setPassword(req.body?.password);
-      const token = auth.createSession({ ip: req.ip, userAgent: req.headers['user-agent'] });
+      if (req.loggedIn) return { ok: true, via: 'session' };
+      const { token, via } = auth.enter(req.body?.push, { ip: req.ip, userAgent: req.headers['user-agent'] });
       res.setHeader('Set-Cookie', auth.cookie(token, req.secure));
-      db.addEvent({ type: 'auth', message: '관리자 비밀번호 설정' });
-      return { ok: true };
-    },
-    { public: true }
-  );
-
-  router.post(
-    '/api/auth/login',
-    (req, res) => {
-      const token = auth.login(req.body?.password, { ip: req.ip, userAgent: req.headers['user-agent'] });
-      res.setHeader('Set-Cookie', auth.cookie(token, req.secure));
-      return { ok: true };
-    },
-    { public: true }
-  );
-
-  // 비밀번호를 잊었을 때: 이미 연결된 본인 휴대폰 알림으로만 15분짜리 재설정 링크를 보냄
-  //   → 알림을 받는 본인 기기에서만 새 비밀번호를 정할 수 있음
-  //   ntfy 는 토픽 이름만 알면 누구나 읽을 수 있어서, 접근 토큰을 건 경우에만 링크를 보냄
-  router.post(
-    '/api/auth/forgot',
-    async () => {
-      if (!auth.hasPassword()) throw new HttpError(400, '아직 비밀번호가 없어요. 화면에서 바로 정하면 됩니다');
-      const cfg = notifier.getConfig();
-      const safe = ['webpush', 'telegram', ...(notifier.getSecrets().ntfyToken ? ['ntfy'] : [])].filter((ch) => cfg[ch]?.enabled);
-      const token = auth.createResetToken();
-      const msg = {
-        type: 'security',
-        title: '🔑 오더허브 비밀번호 재설정',
-        body: '비밀번호를 새로 정하는 링크예요. 본인이 요청했다면 15분 안에 눌러서 새 비밀번호를 정하세요. 본인이 아니면 무시하세요.',
-        url: `/#/reset/${token}`,
-        linkLabel: '비밀번호 새로 정하기',
-        tag: 'password-reset',
-      };
-      const results = {};
-      for (const ch of safe) Object.assign(results, await notifier.send(msg, { only: ch }));
-      const NAMES = { webpush: '웹앱 푸시', telegram: '텔레그램', ntfy: 'ntfy' };
-      const channels = Object.entries(results || {})
-        .filter(([, r]) => r && !r.error && r.sent > 0)
-        .map(([k]) => NAMES[k] || k);
-      if (!channels.length) {
-        auth.dropResetToken({ unsent: true });
-        throw new HttpError(400, '휴대폰 알림(웹앱 푸시·텔레그램)이 연결돼 있지 않거나 보내지 못해서 링크를 보낼 수 없어요');
+      if (via === 'new') {
+        const name = deviceName(req.headers['user-agent']);
+        db.addEvent({ type: 'auth', level: 'warn', message: `새 기기 등록: ${name}${req.ip ? ` (${req.ip})` : ''}` });
+        notifier
+          .send({
+            type: 'security',
+            title: '📱 오더허브에 새 기기가 등록됐어요',
+            body: `${name}${req.ip ? ` · ${req.ip}` : ''}\n본인이 아니면 오더허브 [설정 → 기기]에서 [다른 기기 모두 내보내기]를 눌러주세요.`,
+            url: '/#/settings',
+            linkLabel: '기기 확인',
+            tag: 'device',
+          })
+          .catch(() => {});
       }
-      db.addEvent({ type: 'auth', level: 'warn', message: `비밀번호 재설정 링크를 보냄 (${channels.join(', ')})` });
-      return { ok: true, channels };
+      return { ok: true, via };
     },
     { public: true }
   );
 
-  router.post(
-    '/api/auth/reset',
-    (req, res) => {
-      const token = auth.resetPassword(str(req.body?.token), req.body?.password, { ip: req.ip, userAgent: req.headers['user-agent'] });
-      res.setHeader('Set-Cookie', auth.cookie(token, req.secure));
-      db.addEvent({ type: 'auth', level: 'warn', message: '비밀번호 재설정 (휴대폰 알림 링크)' });
-      notifier
-        .send({ type: 'security', title: '🔑 오더허브 비밀번호가 바뀌었어요', body: '방금 재설정 링크로 비밀번호를 새로 정했어요. 본인이 한 게 아니면 바로 확인해주세요.', url: '/', linkLabel: '오더허브 열기', tag: 'password-changed' })
-        .catch(() => {});
-      return { ok: true };
-    },
-    { public: true }
-  );
+  router.get('/api/auth/devices', (req) => ({ devices: auth.devices(req.sessionToken), enrollOpenUntil: auth.enrollOpenUntil() }));
 
-  router.post(
-    '/api/auth/logout',
-    (req, res) => {
-      auth.logout(req.sessionToken);
-      res.setHeader('Set-Cookie', auth.clearCookie(req.secure));
-      return { ok: true };
-    },
-    { public: true }
-  );
+  router.post('/api/auth/devices/open', () => {
+    const openUntil = auth.openEnrollment();
+    db.addEvent({ type: 'auth', message: '새 기기 등록 열기 (10분, 한 대)' });
+    return { ok: true, openUntil };
+  });
 
-  router.post('/api/auth/password', (req, res) => {
-    const { current, next } = req.body || {};
-    if (!verifyPassword(current, db.getSetting('admin_password'))) throw new HttpError(400, '현재 비밀번호가 올바르지 않습니다');
-    auth.setPassword(next);
-    auth.logoutAll();
-    const token = auth.createSession({ ip: req.ip, userAgent: req.headers['user-agent'] });
-    res.setHeader('Set-Cookie', auth.cookie(token, req.secure));
-    db.addEvent({ type: 'auth', message: '관리자 비밀번호 변경' });
+  router.post('/api/auth/devices/close', () => {
+    auth.closeEnrollment();
     return { ok: true };
+  });
+
+  router.post('/api/auth/devices/remove-others', (req) => {
+    const r = auth.removeOthers(req.sessionToken, str(req.body?.keepEndpoint));
+    db.addEvent({ type: 'auth', level: 'warn', message: `다른 기기 모두 내보냄 (로그인 ${r.sessions}개, 알림 등록 ${r.push}개 삭제)` });
+    return { ok: true, ...r };
   });
 
   // ---------- 기본 정보 ----------
@@ -516,6 +469,7 @@ function register(router, app) {
   router.get('/api/push/key', () => ({ publicKey: notifier.webpush.publicKey }));
   router.post('/api/push/subscribe', (req) => {
     notifier.webpush.subscribe(req.body?.subscription, req.headers['user-agent']);
+    auth.closeBootstrap(); // 내 기기가 알림까지 켰으면 서버가 처음 열어 둔 새 기기 등록은 닫음
     db.addEvent({ type: 'notify', message: '웹푸시 기기 등록' });
     return { ok: true, subscriptions: notifier.webpush.count() };
   });

@@ -30,7 +30,6 @@ const config = {
   dataDir: path.resolve(ROOT, env.DATA_DIR || 'data'),
   publicUrl: (env.PUBLIC_URL || '').replace(/\/$/, ''),
   secretKey: env.SECRET_KEY || '',
-  adminPassword: env.ADMIN_PASSWORD || '',
   // 리버스 프록시(Caddy 등) 뒤에서 실행할 때만 true (docker-compose 에서 설정)
   // 직접 노출된 서버에서 켜면 IP 위조로 로그인 시도 제한을 우회할 수 있음
   trustProxy: env.TRUST_PROXY === 'true',

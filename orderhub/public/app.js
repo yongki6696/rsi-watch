@@ -154,8 +154,8 @@ async function api(method, path, body) {
   const data = ct.includes('application/json') ? await res.json().catch(() => null) : null;
   if (res.status === 401 && !path.startsWith('/api/auth/')) {
     S.authed = false;
-    renderAuth(false);
-    throw new Error('로그인이 필요합니다');
+    relogin();
+    throw new Error('기기를 다시 확인하는 중입니다');
   }
   if (!res.ok) throw Object.assign(new Error((data && data.error) || `오류가 발생했습니다 (${res.status})`), { data });
   return data;
@@ -281,13 +281,10 @@ function fixIosKeyboardLayout() {
 async function boot() {
   registerSW();
   fixIosKeyboardLayout();
-  // 재설정 링크는 로그인 여부와 상관없이 (알림을 눌러 앱이 열려 있을 때 주소만 바뀌어도)
-  window.addEventListener('hashchange', () => resetToken() && renderReset(resetToken()));
-  if (resetToken()) return renderReset(resetToken());
   try {
     const st = await api('GET', '/api/auth/status');
-    if (st.setupRequired) return renderAuth(true);
-    if (!st.loggedIn) return renderAuth(false);
+    // 비밀번호 없음: 로그인이 풀렸으면 이 기기로 바로 다시 들어가기 (안 되면 안내 화면)
+    if (!st.loggedIn && !(await enterDevice())) return;
     S.authed = true;
     await startApp();
   } catch (e) {
@@ -295,99 +292,42 @@ async function boot() {
   }
 }
 
-function renderAuth(setup) {
-  closeSheet(true);
-  document.documentElement.classList.remove('app-shell');
-  const pw = h('input', { class: 'input', type: 'password', autocomplete: setup ? 'new-password' : 'current-password', placeholder: setup ? '새 비밀번호 (8자 이상)' : '비밀번호', required: true, minlength: setup ? 8 : null });
-  const pw2 = setup ? h('input', { class: 'input', type: 'password', autocomplete: 'new-password', placeholder: '비밀번호 확인', required: true }) : null;
-  const btn = h('button', { class: 'btn primary block', type: 'submit' }, setup ? '시작하기' : '로그인');
-  // 비밀번호를 모를 때: 이미 연결된 휴대폰 알림으로 재설정 링크 받기
-  const sentBox = h('div', { style: { marginTop: '10px' } });
-  const forgot = setup
-    ? null
-    : h(
-        'button',
-        {
-          class: 'link-btn',
-          type: 'button',
-          style: { margin: '14px auto 0', display: 'block' },
-          onclick: (e) =>
-            withBtn(e.currentTarget, async () => {
-              if (!confirm('이 휴대폰 알림(웹앱 푸시·텔레그램)으로 비밀번호를 새로 정하는 링크를 보낼까요?')) return;
-              try {
-                const r = await api('POST', '/api/auth/forgot', {});
-                sentBox.replaceChildren(notice('ok', h('b', null, '보냈어요. '), `${r.channels.join(' · ')} 알림을 눌러 15분 안에 새 비밀번호를 정하세요.`));
-              } catch (err) {
-                sentBox.replaceChildren(notice('err', err.message));
-              }
-            }),
-        },
-        '비밀번호를 모르겠어요'
-      );
-  const form = h(
-    'form',
-    {
-      onsubmit: async (e) => {
-        e.preventDefault();
-        if (setup && pw.value !== pw2.value) return toast('비밀번호 확인이 일치하지 않습니다', 'err');
-        await withBtn(btn, async () => {
-          await api('POST', setup ? '/api/auth/setup' : '/api/auth/login', { password: pw.value });
-          S.authed = true;
-          await startApp();
-        });
-      },
-    },
-    pw,
-    pw2,
-    btn
-  );
-  $('#app').replaceChildren(
-    h(
-      'div',
-      { class: 'auth' },
-      h(
-        'div',
-        { class: 'auth-card' },
-        h('div', { class: 'brand-logo' }),
-        h('h1', null, setup ? '오더허브 시작하기' : '오더허브'),
-        h('p', null, setup ? '이 서버의 관리자 비밀번호를 정해주세요. 주문자 개인정보가 보호됩니다.' : '한 번 로그인하면 1년 동안 유지돼요 (1년에 한 번 비밀번호를 물어봐요)'),
-        form,
-        forgot,
-        sentBox
-      )
-    )
-  );
-  setTimeout(() => pw.focus(), 50);
+// 이 휴대폰의 알림 등록 정보 (오더허브 알림을 켜 둔 기기면 이걸로 바로 들어감)
+async function myPush() {
+  try {
+    if (!('serviceWorker' in navigator)) return null;
+    const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((r) => setTimeout(() => r(null), 4000))]);
+    const sub = reg && reg.pushManager ? await reg.pushManager.getSubscription() : null;
+    return sub ? sub.toJSON() : null;
+  } catch {
+    return null;
+  }
 }
 
-// 휴대폰 알림으로 받은 재설정 링크(#/reset/토큰)로 새 비밀번호 정하기
-const resetToken = () => ((location.hash || '').match(/^#\/reset\/([\w-]+)/) || [])[1] || null;
+// 비밀번호 없이 이 기기로 들어가기. 들어가졌으면 true, 아니면 안내 화면을 띄우고 false
+async function enterDevice() {
+  try {
+    await api('POST', '/api/auth/device', { push: await myPush() });
+    // 쿠키가 저장되지 않는 브라우저(개인정보 보호 모드 등)에서 무한 반복하지 않게 확인
+    if (!(await api('GET', '/api/auth/status')).loggedIn) throw new Error('이 브라우저가 로그인 정보를 저장하지 않아요. 개인정보 보호(시크릿) 모드가 아닌 일반 창이나 홈 화면 앱에서 열어주세요.');
+    return true;
+  } catch (e) {
+    renderUnknownDevice(e.message);
+    return false;
+  }
+}
 
-function renderReset(token) {
+// 쓰는 중에 로그인이 풀렸을 때 (한 번만)
+async function relogin() {
+  if (S.relogging) return;
+  S.relogging = true;
+  if (await enterDevice()) location.reload();
+}
+
+function renderUnknownDevice(msg) {
   closeSheet(true);
   document.documentElement.classList.remove('app-shell');
-  const pw = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', placeholder: '새 비밀번호 (8자 이상)', required: true, minlength: 8 });
-  const pw2 = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', placeholder: '새 비밀번호 확인', required: true });
-  const btn = h('button', { class: 'btn primary block', type: 'submit' }, '새 비밀번호로 시작하기');
-  const form = h(
-    'form',
-    {
-      onsubmit: async (e) => {
-        e.preventDefault();
-        if (pw.value !== pw2.value) return toast('비밀번호 확인이 일치하지 않습니다', 'err');
-        await withBtn(btn, async () => {
-          await api('POST', '/api/auth/reset', { token, password: pw.value });
-          history.replaceState(null, '', '#/orders/new'); // 링크(토큰)는 주소에서 지움
-          S.authed = true;
-          toast('새 비밀번호로 바꿨어요');
-          await startApp();
-        });
-      },
-    },
-    pw,
-    pw2,
-    btn
-  );
+  const retry = h('button', { class: 'btn primary block', onclick: (e) => withBtn(e.currentTarget, async () => (await enterDevice()) && location.reload()) }, '다시 시도');
   $('#app').replaceChildren(
     h(
       'div',
@@ -396,14 +336,13 @@ function renderReset(token) {
         'div',
         { class: 'auth-card' },
         h('div', { class: 'brand-logo' }),
-        h('h1', null, '새 비밀번호 정하기'),
-        h('p', null, '휴대폰 알림으로 받은 링크예요. 15분 안에 새 비밀번호를 정해주세요. 정하면 다른 기기의 로그인은 모두 풀려요.'),
-        form,
-        h('a', { class: 'link-btn', href: '#/', style: { margin: '14px auto 0', display: 'block', textAlign: 'center' }, onclick: () => setTimeout(() => location.reload(), 0) }, '로그인 화면으로')
+        h('h1', null, '등록되지 않은 기기예요'),
+        h('p', null, '오더허브는 등록된 기기에서만 열려요 (주문자 개인정보 보호). 새 기기를 쓰려면 이미 쓰고 있는 기기(같은 휴대폰의 Safari 포함)의 오더허브에서 [설정] → [기기] → [새 기기 등록 열기]를 누른 뒤, 10분 안에 여기서 [다시 시도]를 눌러주세요.'),
+        msg && !/등록되지 않은 기기/.test(msg) ? notice('err', msg) : null,
+        retry
       )
     )
   );
-  setTimeout(() => pw.focus(), 50);
 }
 
 async function startApp() {
@@ -471,7 +410,7 @@ function setNav(name) {
 }
 
 function route() {
-  if (!S.authed || resetToken()) return;
+  if (!S.authed) return;
   const hash = location.hash || '#/orders/new';
   let m;
   if ((m = hash.match(/^#\/order\/(\d+)$/))) {
@@ -2887,6 +2826,73 @@ async function renderNotify() {
 }
 
 // ===================== 설정 =====================
+// 설정 → 기기: 비밀번호 없이 등록된 기기에서만 열림. 새 기기 등록 열기 / 다른 기기 모두 내보내기
+async function renderDevices(box) {
+  let r;
+  try {
+    r = await api('GET', '/api/auth/devices');
+  } catch (e) {
+    box.replaceChildren(notice('err', e.message));
+    return;
+  }
+  const again = () => renderDevices(box);
+  const others = r.devices.filter((d) => !d.current).length;
+  box.replaceChildren(
+    ...[
+    h('p', { class: 'desc' }, '비밀번호 없이, 여기 있는 기기에서만 오더허브가 열려요. 오더허브 알림을 켜 둔 기기는 로그인이 풀려도 앱을 열면 바로 다시 들어가져요.'),
+    h(
+      'ul',
+      { class: 'events' },
+      ...r.devices.map((d) =>
+        h(
+          'li',
+          null,
+          h('span', { class: 'muted mono' }, fmtDT(d.usedAt)),
+          h('span', null, h('b', null, d.device), d.current ? ' (이 기기)' : '', h('small', { class: 'muted' }, ` · 등록 ${fmtDT(d.createdAt)}${d.ip ? ` · ${d.ip}` : ''}`))
+        )
+      )
+    ),
+    r.enrollOpenUntil ? notice('info', h('b', null, '새 기기 등록이 열려 있어요. '), `${fmtDT(r.enrollOpenUntil)}까지 새 기기에서 오더허브를 열면 한 대가 등록돼요.`) : null,
+    h(
+      'div',
+      { class: 'btn-row', style: { marginTop: '10px' } },
+      r.enrollOpenUntil
+        ? h('button', { class: 'btn sm', onclick: (e) => withBtn(e.currentTarget, async () => (await api('POST', '/api/auth/devices/close', {}), again())) }, '등록 닫기')
+        : h(
+            'button',
+            {
+              class: 'btn sm',
+              onclick: (e) =>
+                withBtn(e.currentTarget, async () => {
+                  await api('POST', '/api/auth/devices/open', {});
+                  toast('10분 동안 새 기기 한 대를 등록할 수 있어요');
+                  again();
+                }),
+            },
+            '새 기기 등록 열기 (10분)'
+          ),
+      others
+        ? h(
+            'button',
+            {
+              class: 'btn sm danger',
+              onclick: (e) =>
+                withBtn(e.currentTarget, async () => {
+                  if (!confirm(`이 기기만 남기고 다른 기기 ${others}대를 내보낼까요? 그 기기들의 오더허브 알림 등록도 지워집니다.`)) return;
+                  const sub = await myPush();
+                  const x = await api('POST', '/api/auth/devices/remove-others', { keepEndpoint: sub ? sub.endpoint : '' });
+                  toast(`다른 기기 ${x.sessions}대를 내보냈어요`, 'ok');
+                  again();
+                }),
+            },
+            '다른 기기 모두 내보내기'
+          )
+        : null
+    ),
+    ].filter(Boolean) // replaceChildren 은 null 을 "null" 글자로 넣음
+  );
+}
+
 async function renderSettings() {
   setNav('settings');
   const view = $('#view');
@@ -2909,8 +2915,7 @@ async function renderSettings() {
   const interval = h('select', { class: 'input', style: { width: 'auto' }, onchange: (e) => saveApp({ pollIntervalMin: Number(e.target.value) }) }, [1, 3, 5, 10, 15, 30, 60].map((n) => h('option', { value: n, selected: n === app.pollIntervalMin ? 'selected' : null }, `${n}분`)));
   const courier = h('select', { class: 'input', style: { width: 'auto' }, onchange: (e) => saveApp({ defaultCourier: e.target.value }) }, courierOptions('demo', app.defaultCourier, { direct: false }));
   const days = h('select', { class: 'input', style: { width: 'auto' }, onchange: (e) => saveApp({ initialDays: Number(e.target.value) }) }, [1, 2, 3, 5, 7].map((n) => h('option', { value: n, selected: n === app.initialDays ? 'selected' : null }, `${n}일`)));
-  const cur = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', placeholder: '현재 비밀번호' });
-  const nxt = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', placeholder: '새 비밀번호 (8자 이상)' });
+  const devBox = h('div', null, h('p', { class: 'desc' }, '불러오는 중…'));
   const eventsBox = h('ul', { class: 'events' }, h('li', null, '불러오는 중…'));
   view.replaceChildren(
     h('div', { class: 'page-title' }, '설정'),
@@ -2939,30 +2944,16 @@ async function renderSettings() {
       h('div', { class: 'setting-row' }, h('div', { class: 'label' }, h('b', null, '기본 택배사'), h('small', null, '송장 입력 시 기본으로 선택')), courier),
       h('div', { class: 'setting-row' }, h('div', { class: 'label' }, h('b', null, '스토어 첫 연결 시 불러올 기간'), h('small', null, '처리 대기 중인 과거 주문을 가져옵니다 (알림 없음)')), days)
     ),
-    h(
-      'div',
-      { class: 'card panel' },
-      h('h2', null, '비밀번호 변경'),
-      h('div', { class: 'grid2' }, cur, nxt),
-      h('div', { class: 'btn-row', style: { marginTop: '10px' } }, h('button', {
-        class: 'btn sm primary',
-        onclick: (e) =>
-          withBtn(e.currentTarget, async () => {
-            await api('POST', '/api/auth/password', { current: cur.value, next: nxt.value });
-            cur.value = nxt.value = '';
-            toast('비밀번호를 변경했습니다. 다른 기기는 다시 로그인해야 합니다.', 'ok');
-          }),
-      }, '변경'))
-    ),
+    h('div', { class: 'card panel' }, h('h2', null, '기기'), devBox),
     h('div', { class: 'card panel' }, h('h2', null, '최근 활동 기록'), eventsBox),
     h(
       'div',
       { class: 'card panel' },
       h('h2', null, '정보'),
-      h('p', { class: 'desc' }, `오더허브 v${S.meta.version} · 데이터는 이 서버에만 저장됩니다.`),
-      h('button', { class: 'btn sm danger', onclick: async () => (await api('POST', '/api/auth/logout').catch(() => null), location.reload()) }, icon('logout', 'sm'), '로그아웃')
+      h('p', { class: 'desc' }, `오더허브 v${S.meta.version} · 데이터는 이 서버에만 저장됩니다.`)
     )
   );
+  renderDevices(devBox);
   try {
     const { events } = await api('GET', '/api/events?limit=80');
     eventsBox.replaceChildren(
