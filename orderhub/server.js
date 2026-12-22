@@ -68,6 +68,8 @@ function createApp(cfg = config) {
       const cookies = parseCookies(req.headers.cookie);
       req.sessionToken = cookies[COOKIE];
       req.loggedIn = auth.validate(req.sessionToken);
+      // 쓰는 동안에는 로그인 연장 (브라우저 쿠키 기간도 다시 1년으로). 로그인·로그아웃 API 는 아래에서 자기 쿠키로 덮어씀
+      if (req.loggedIn && auth.renew(req.sessionToken)) res.setHeader('Set-Cookie', auth.cookie(req.sessionToken, req.secure));
       if (!m.route.opts.public && !req.loggedIn) throw new HttpError(401, '로그인이 필요합니다');
       // CSRF 방지: 상태를 바꾸는 요청은 앱에서 보낸 커스텀 헤더 필수
       if (req.method !== 'GET' && req.headers['x-orderhub'] !== '1') throw new HttpError(403, '잘못된 요청입니다');

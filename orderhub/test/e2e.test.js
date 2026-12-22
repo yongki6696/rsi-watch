@@ -86,6 +86,35 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     await assert.rejects(call('POST', '/api/auth/setup', { password: 'other123' }), (e) => e.status === 400);
   });
 
+  await t.test('로그인 유지: 한 번 로그인하면 1년, 쓰는 동안에는 계속 연장되고 기간이 지나면 다시 로그인', async () => {
+    const raw = (p) => fetch(base + p, { headers: { Cookie: cookie } });
+    const exp = () => app.db.get('SELECT expires_at FROM sessions ORDER BY rowid DESC LIMIT 1').expires_at;
+    // 방금 로그인한 상태: 연장할 필요 없음 (매번 저장하지 않음)
+    let res = await raw('/api/auth/status');
+    assert.equal((await res.json()).loggedIn, true);
+    assert.equal(res.headers.get('set-cookie'), null);
+    // 처음 로그인 기간은 1년
+    assert.ok(Date.parse(exp()) > Date.now() + 364.9 * 86400000, '1년');
+    // 오래 써서 하루 남음 → 쓰면 다시 1년, 브라우저 쿠키 기간도 다시 1년
+    app.db.run('UPDATE sessions SET expires_at = ?', new Date(Date.now() + 86400000).toISOString());
+    res = await raw('/api/orders?tab=new');
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('set-cookie') || '', /oh_session=.*Max-Age=31536000/);
+    assert.ok(Date.parse(exp()) > Date.now() + 364.9 * 86400000, '1년으로 연장');
+    // 하루 안에 다시 써도 또 저장하지 않음
+    res = await raw('/api/orders?tab=new');
+    assert.equal(res.headers.get('set-cookie'), null);
+    // 이미 지난 로그인은 연장하지 않음 → 다시 로그인
+    const keep = exp();
+    app.db.run('UPDATE sessions SET expires_at = ?', new Date(Date.now() - 1000).toISOString());
+    res = await raw('/api/orders?tab=new');
+    assert.equal(res.status, 401);
+    assert.equal((await (await raw('/api/auth/status')).json()).loggedIn, false);
+    // 다음 테스트를 위해 다시 로그인
+    await call('POST', '/api/auth/login', { password: 'secret1234' });
+    assert.notEqual(exp(), keep);
+  });
+
   await t.test('알림 채널 설정 (텔레그램 + ntfy)', async () => {
     const det = await call('POST', '/api/notify/telegram/detect', { botToken: 'TGTOKEN' });
     assert.equal(det.chats[0].id, '12345');

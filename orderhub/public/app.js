@@ -324,7 +324,7 @@ function renderAuth(setup) {
         { class: 'auth-card' },
         h('div', { class: 'brand-logo' }),
         h('h1', null, setup ? '오더허브 시작하기' : '오더허브'),
-        h('p', null, setup ? '이 서버의 관리자 비밀번호를 정해주세요. 주문자 개인정보가 보호됩니다.' : '스마트스토어·쿠팡·11번가 주문 관리'),
+        h('p', null, setup ? '이 서버의 관리자 비밀번호를 정해주세요. 주문자 개인정보가 보호됩니다.' : '이 휴대폰에서 한 번만 입력하면 계속 로그인돼요 (1년 넘게 안 쓰면 다시 물어봐요)'),
         form
       )
     )
