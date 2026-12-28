@@ -7,9 +7,10 @@ import { makeApi, partnersConfigured, Budget, ApiError, itemKey } from './coupan
 import { parseInput, parseProductUrl, isShortLink, idsFromLinkPage, normalizeKeyword, keywordFromName, cleanName } from './parse.js';
 import { runChecks, searchCached, applyResults, refreshFeed, FEEDS, budgetPlan, testPush, ALERT_RULES, localSearch, bumpLinkTries, checkIntervalMin, checkCycles, quietWait, feedsPerHour } from './checker.js';
 import { verdict, roundUsual } from '../public/verdict.js';
+import { retryAt } from '../public/time-words.js';
 import { vapidKeys, validEndpoint } from './push.js';
 import { chatRoute, rememberDeleted } from './chat.js';
-import { json, HttpError, randomToken, sha256Hex, intEnv, toInt, kstDayStart, kstHour } from './util.js';
+import { json, HttpError, randomToken, sha256Hex, intEnv, toInt, kstDayStart } from './util.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -29,7 +30,7 @@ export default {
       return await route(request, env, url, ctx);
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.message, ...e.extra }, e.status);
-      if (e && e.budget) return json({ error: e.message, budget: true }, 429);
+      if (e && e.budget) return json({ error: budgetMessage(e, Date.now()), budget: true, resetAt: e.resetAt || null }, 429);
       console.log('[api] 오류', (e && e.stack) || e);
       return json({ error: '서버 오류가 났어요. 잠시 후 다시 시도해 주세요.' }, 500);
     }
@@ -149,23 +150,15 @@ function itemCard(x) {
 /** 최근에 확인해 둔 상품(쿠팡 검색 대신) — 그 가격을 확인한 시각을 함께 준다 */
 const seenCard = (x) => ({ ...itemCard(x), seenAt: x.seenAt || null });
 
-/** 한국 시각으로 '오전 9시' 같은 정각 이름 */
-function clockName(ms) {
-  const h = kstHour(ms);
-  if (h === 0) return '밤 12시';
-  if (h === 12) return '낮 12시';
-  return h < 12 ? `오전 ${h}시` : `오후 ${h - 12}시`;
-}
+/** 언제 다시 하면 되는지: "오후 10시(12분 뒤) 이후에" (모르면 "잠시 후") */
+const retryWhen = (resetAt, now) => (resetAt && resetAt > now ? `${retryAt(resetAt, now)} 이후에` : '잠시 후');
 
-/** 쿠팡 검색을 지금 부를 수 없을 때의 안내 (BudgetError). 1분 한도는 곧, 한 시간 몫은 다음 정각에 다시 채워진다 */
+/**
+ * 쿠팡 검색이 한도에 막혔을 때의 안내 (BudgetError): 1시간 몫을 다 썼을 때(다음 정각), 쿠팡이 빈 결과를 줄 때(다음 정각),
+ * 1분 한도(1분쯤 뒤), 쿠팡의 한도 경고로 멈췄을 때(24시간 뒤) 모두 몇 시 이후에 다시 하면 되는지 알려 준다
+ */
 function budgetMessage(e, now) {
-  if (e.paused) return e.message;
-  const resetAt = e.resetAt || null;
-  if (!resetAt || e.reason === 'minute') return '지금은 쿠팡 검색이 몰려 있어요. 1분쯤 뒤에 다시 찾아 주세요.';
-  const mins = Math.max(1, Math.ceil((resetAt - now) / MIN));
-  const when = `${clockName(resetAt)}(${mins}분 뒤)부터 다시 찾을 수 있어요.`;
-  if (e.reason === 'throttle') return `이번 시간에는 쿠팡이 검색 결과를 보내 주지 않고 있어요. ${when}`;
-  return `이번 시간의 쿠팡 검색 한도${e.limit ? `(1시간 ${e.limit}번)` : ''}를 다 썼어요. ${when}`;
+  return `쿠팡 검색 한도에 막혀서 지금은 찾을 수 없어요. ${retryWhen(e.resetAt, now)} 다시 시도해 주세요.`;
 }
 
 const productLink = (productId, itemId, vendorItemId) => {
@@ -351,11 +344,14 @@ async function route(request, env, url, ctx) {
         hintProductId: productId,
         hintVendorItemId: vendorItemId,
         beforeCall: async () => {
-          if (!(await hitLimit(db, `search:${user.id}`, perHour, HOUR, now))) throw Object.assign(new Error('limited'), { limited: true });
+          if (!(await hitLimit(db, `search:${user.id}`, perHour, HOUR, now))) {
+            const row = await db.prepare('SELECT reset_at FROM limits WHERE key = ?').bind(`search:${user.id}`).first();
+            throw Object.assign(new Error('limited'), { limited: true, resetAt: row ? row.reset_at : null });
+          }
         },
       });
     } catch (e) {
-      if (e && e.limited) trouble = { limited: true, message: `지금은 검색을 많이 해서 바로 찾을 수 없어요 (1시간에 ${perHour}번까지).` };
+      if (e && e.limited) trouble = { limited: true, resetAt: e.resetAt, message: `검색을 많이 해서 한도에 막혔어요 (한 사람당 1시간에 ${perHour}번). ${retryWhen(e.resetAt, now)} 다시 시도해 주세요.` };
       else if (e && e.budget) trouble = { budget: true, resetAt: e.resetAt || null, message: budgetMessage(e, now) };
       else if (e instanceof ApiError) trouble = { message: '지금은 쿠팡에서 가격을 가져오지 못했어요. 잠시 후 다시 시도해 주세요.' };
       else throw e;
@@ -521,7 +517,8 @@ async function route(request, env, url, ctx) {
         row = { data: JSON.stringify(items), fetched_at: now };
       } catch (e) {
         if (!(e && e.budget) && !(e instanceof ApiError)) throw e;
-        note = '목록을 준비하고 있어요. 잠시 후 다시 확인해 주세요.';
+        note = e && e.budget ? `쿠팡 조회 한도에 막혀서 목록을 아직 받지 못했어요. ${retryWhen(e.resetAt, now)} 다시 확인해 주세요.`
+          : '목록을 준비하고 있어요. 잠시 후 다시 확인해 주세요.';
       }
     }
     const items = row ? JSON.parse(row.data).map(itemCard) : [];

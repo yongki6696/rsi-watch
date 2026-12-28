@@ -4,6 +4,7 @@ import { PriceChart, RANGES, hoverText } from './chart.js';
 import { priceStats, verdict, verdictText, roundUsual, MIN_DAYS, LOW_DAYS, USUAL_DAYS } from './verdict.js';
 import { NICK_MIN, NICK_MAX, MSG_MAX, nickProblem, cleanMessage, MENTION_RE } from './chat-rules.js';
 import { installPlatform, openOutsideUrl, androidBrowser, isIosDevice } from './install.js';
+import { clockText } from './time-words.js';
 
 const S = {
   token: null,
@@ -489,7 +490,8 @@ function renderStatusLine() {
   const parts = [`가격은 약 ${minutesText(cycleFor())}마다 확인해요`];
   if (alertSooner()) parts.push(`알림을 켜면 약 ${minutesText(st.cycleMin)}마다`);
   if (st.lastRunAt) parts.push(`마지막 확인 ${ago(st.lastRunAt)}`);
-  fill(el, h('span', { text: parts.join(' · ') }), st.pausedUntil > Date.now() ? badge('쿠팡 조회 잠시 멈춤', 'err') : null);
+  // 쿠팡이 한도 경고를 보내 조회를 멈췄을 때: 언제 다시 되는지 함께 보여 준다
+  fill(el, h('span', { text: parts.join(' · ') }), st.pausedUntil > Date.now() ? badge(`쿠팡 한도에 막혀 멈춤 · ${clockText(st.pausedUntil)} 이후 다시`, 'err') : null);
 }
 
 // 상품을 누르면 바로 쿠팡 구매 링크(파트너스)로, 오른쪽 '차트'를 누르면 가격 차트로

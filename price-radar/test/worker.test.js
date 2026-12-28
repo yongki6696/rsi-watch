@@ -10,6 +10,7 @@ import { notifyAdmins, notifyMentioned } from '../src/chat.js';
 import { countFirstVisit, ensureSchema } from '../src/db.js';
 import { createD1, startFakePartners, makeSubscriptionKeys, decryptPush, makeVapidKeys, LINK_PAGE } from './helpers.js';
 import { sha256Hex, kstDay, kstDayStart } from '../src/util.js';
+import { clockText, retryAt } from '../public/time-words.js';
 
 const HOUR = 3600 * 1000;
 // 응답 뒤에 이어지는 일(ctx.waitUntil)을 모아 두었다가 settle() 로 끝날 때까지 기다린다
@@ -322,7 +323,8 @@ test('공유 링크를 끝내 못 읽으면 이유를 남기고, 검색 한도�
     assert.equal(r.data.limited, true);
     assert.ok(!r.data.productId);
     assert.equal(r.data.shortLink, true, '화면에서 "잠시 후 다시 찾기" 안내를 띄울 수 있게');
-    assert.match(r.data.message, /1시간에 1번까지/);
+    assert.match(r.data.message, /검색을 많이 해서 한도에 막혔어요 \(한 사람당 1시간에 1번\)\. (오전|오후|낮|밤) \d+시( \d+분)?\((\d+분|약 1시간) 뒤\) 이후에 다시 시도해 주세요\./);
+    assert.ok(r.data.resetAt > Date.now(), '언제 다시 되는지 함께 준다');
     assert.equal(seen.length, 2, '한 번 더 시도한다');
   });
   const row = await env.DB.prepare("SELECT value FROM meta WHERE key = 'last_link_error'").first();
@@ -413,8 +415,7 @@ test('한도를 다 쓰면 다음 정각 시각을 알려 주고, 그동안은 �
   assert.equal(r3.data.budget, true);
   assert.equal(r3.data.unavailable, true);
   assert.equal(r3.data.resetAt, start + HOUR);
-  assert.match(r3.data.message, /1시간 4번/);
-  assert.match(r3.data.message, /(오전|오후|낮|밤) \d+시\(\d+분 뒤\)부터 다시 찾을 수 있어요/);
+  assert.match(r3.data.message, /쿠팡 검색 한도에 막혀서 지금은 찾을 수 없어요\. (오전|오후|낮|밤) \d+시\(\d+분 뒤\) 이후에 다시 시도해 주세요\./);
   assert.equal(r3.data.fallback, true);
   assert.deepEqual(r3.data.results.map((x) => x.name), ['다른 생수 2L 6개']);
   assert.ok(r3.data.results[0].seenAt > 0, '언제 확인한 가격인지 함께 준다');
@@ -456,7 +457,7 @@ test('쿠팡이 빈 결과를 주면 생수로 한 번 더 찾아 보고, 그것
   assert.equal(r.status, 200);
   assert.equal(r.data.budget, true, '결과 없음이 아니라 지금 못 찾는 것');
   assert.equal(r.data.unavailable, true);
-  assert.match(r.data.message, /이번 시간에는 쿠팡이 검색 결과를 보내 주지 않고 있어요\. (오전|오후|낮|밤) \d+시\(\d+분 뒤\)부터/);
+  assert.match(r.data.message, /쿠팡 검색 한도에 막혀서 지금은 찾을 수 없어요\. (오전|오후|낮|밤) \d+시\(\d+분 뒤\) 이후에 다시 시도해 주세요\./);
   assert.equal(r.data.fallback, true);
   assert.deepEqual(r.data.results.map((x) => x.name), ['테스트 샘물 2L 12개']);
   assert.equal(env.DB._sqlite.prepare("SELECT COUNT(*) AS n FROM search_cache WHERE keyword = '샘물 12개'").get().n, 0, '빈 결과를 기억하지 않는다');
@@ -1463,11 +1464,11 @@ test('쿠팡 공식 한도(검색 1분 50번, 모든 API 1분 100번)의 80%에�
   logCalls(env, 39, now - 20 * 1000, 'best'); // 지난 1분에 모두 80번
   await assert.rejects(api.goldbox(), (e) => e.budget && e.reason === 'minute');
   assert.equal(fake.calls.length, n0 + 1);
-  // 사용자에게는 1분쯤 뒤에 다시 찾으라고 안내한다
+  // 사용자에게는 몇 시 몇 분 이후에 다시 하면 되는지 알려 준다
   const token = await newUser(env);
   const r = await call(env, 'POST', '/api/resolve', { token, body: { text: '이어폰' } });
   assert.equal(r.data.budget, true);
-  assert.match(r.data.message, /1분쯤 뒤에 다시 찾아 주세요/);
+  assert.match(r.data.message, /쿠팡 검색 한도에 막혀서 지금은 찾을 수 없어요\. (오전|오후|낮|밤) \d+시( \d+분)?\(1분 뒤\) 이후에 다시 시도해 주세요\./);
   // 1분이 지난 호출은 세지 않는다
   env.DB._sqlite.prepare('UPDATE api_log SET t = t - ?').run(MIN_MS);
   assert.equal((await api.search('생수')).length, 2);
@@ -1497,6 +1498,7 @@ test('쿠팡이 호출 한도 경고를 보내면 24시간 동안 부르지 않�
   const n0 = fake.calls.length;
   const r2 = await call(env, 'POST', '/api/resolve', { token, body: { text: '이어폰' } });
   assert.equal(r2.data.budget, true);
+  assert.match(r2.data.message, /쿠팡 검색 한도에 막혀서 지금은 찾을 수 없어요\. (내일 )?(오전|오후|낮|밤) \d+시( \d+분)?\(약 24시간 뒤\) 이후에 다시 시도해 주세요\./);
   const s = await runChecks(env, { now: Date.now() + HOUR });
   assert.equal(s.stopped, 'paused');
   assert.equal(fake.calls.length, n0, '그동안 쿠팡을 부르지 않는다');
@@ -1545,4 +1547,22 @@ test('앱 상태와 운영 통계는 지금 쓰는 한 시간 수(쿠팡이 받�
   const fast = (await call(env, 'GET', '/api/me', { token })).data.status;
   assert.equal(fast.cycleMin, 180);
   assert.ok(fast.quietCycleMin < slow.quietCycleMin);
+});
+
+test('다시 시도할 시각은 한국 시각으로: 오늘은 시각만, 다른 날은 "내일"·날짜, 0시대는 그 전날 밤 12시로', () => {
+  const K = (d, h, m = 0) => Date.UTC(2026, 11, d, h - 9, m); // 2026-12-d h:m (한국 시각)
+  const cases = [
+    [K(28, 22), K(28, 21, 31), '오후 10시(29분 뒤)'],
+    [K(28, 21, 32), K(28, 21, 31), '오후 9시 32분(1분 뒤)'],
+    [K(29, 21, 31), K(28, 21, 31), '내일 오후 9시 31분(약 24시간 뒤)'],
+    [K(29, 0), K(28, 23, 30), '밤 12시(30분 뒤)'],
+    [K(29, 0, 5), K(28, 23, 30), '밤 12시 5분(35분 뒤)'],
+    [K(29, 0, 30), K(28, 8), '밤 12시 30분(약 17시간 뒤)'],
+    [K(30, 0, 30), K(28, 8), '내일 밤 12시 30분(약 41시간 뒤)'],
+    [K(29, 12), K(28, 21, 31), '내일 낮 12시(약 14시간 뒤)'],
+    [K(30, 10, 5), K(28, 21, 31), '12월 30일 오전 10시 5분(약 37시간 뒤)'],
+    [K(29, 1), K(29, 0, 20), '오전 1시(40분 뒤)'],
+  ];
+  for (const [t, now, want] of cases) assert.equal(retryAt(t, now), want);
+  assert.equal(clockText(K(28, 9, 5), K(28, 8)), '오전 9시 5분');
 });
