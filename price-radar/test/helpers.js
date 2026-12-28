@@ -133,10 +133,10 @@ export function startFakePartners({ accessKey = 'test-access', secretKey = 'test
       return send(200, { rCode: '0', rMessage: '', data: { landingUrl: 'https://link.coupang.com/a/test', productData: hits.slice(0, limit).map((e, i) => ({ ...item(e), rank: i + 1, keyword: kw })) } });
     }
     if (req.method === 'GET' && u.pathname === `${API_PATH}/products/goldbox`) {
-      return send(200, { rCode: '0', rMessage: '', data: Object.entries(state.catalog).slice(0, 5).map(item) });
+      return send(200, { rCode: '0', rMessage: '', data: state.emptyFeeds ? [] : Object.entries(state.catalog).slice(0, 5).map(item) });
     }
     if (req.method === 'GET' && u.pathname.startsWith(`${API_PATH}/products/bestcategories/`)) {
-      return send(200, { rCode: '0', rMessage: '', data: Object.entries(state.catalog).slice(0, 3).map(item) });
+      return send(200, { rCode: '0', rMessage: '', data: state.emptyFeeds ? [] : Object.entries(state.catalog).slice(0, 3).map(item) });
     }
     if (req.method === 'POST' && u.pathname === `${API_PATH}/deeplink`) {
       let raw = '';

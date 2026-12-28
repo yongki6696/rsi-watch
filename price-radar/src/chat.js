@@ -75,6 +75,19 @@ export async function notifyAdmins(env, nick, text, now = Date.now()) {
   return sent;
 }
 
+/** 운영자에게 바로 알린다 (밤에 알림을 끈 운영자에게는 아침에). 쿠팡 호출 한도 경고 같은 일에 쓴다 */
+export async function alertAdmins(env, payload, now = Date.now()) {
+  const db = env.DB;
+  const { results } = await db.prepare("SELECT p.user_id, u.night_ok FROM chat_profiles p JOIN users u ON u.id = p.user_id WHERE p.role = 'admin'").all();
+  const night = isNight(now);
+  let sent = 0;
+  for (const r of results) {
+    if (night && !r.night_ok) await queueOnce(db, r.user_id, payload, now);
+    else sent += await sendToUser(env, r.user_id, payload);
+  }
+  return sent;
+}
+
 /** 운영자가 @대화명 으로 부른 사람에게 알림 (최대 5명) */
 export async function notifyMentioned(env, fromId, text, now = Date.now()) {
   const keys = mentionKeys(text);

@@ -3,7 +3,7 @@
 //  - 그 밖의 주소 : public/ 폴더의 화면 파일
 //  - 10분마다 : 가격 확인 (checker.js)
 import { ensureSchema, getMeta, setMeta, hitLimit, refreshWatchers, history, countingDb, countVisit, countFirstVisit, visitorStats } from './db.js';
-import { makeApi, partnersConfigured, Budget, ApiError, itemKey, DEFAULT_HOURLY_LIMIT } from './coupang.js';
+import { makeApi, partnersConfigured, Budget, ApiError, itemKey } from './coupang.js';
 import { parseInput, parseProductUrl, isShortLink, idsFromLinkPage, normalizeKeyword, keywordFromName, cleanName } from './parse.js';
 import { runChecks, searchCached, applyResults, refreshFeed, FEEDS, budgetPlan, testPush, ALERT_RULES, localSearch, bumpLinkTries, checkIntervalMin, checkCycles, quietWait, feedsPerHour } from './checker.js';
 import { verdict, roundUsual } from '../public/verdict.js';
@@ -123,10 +123,11 @@ function shapeWatch(r) {
 }
 
 async function statusInfo(env) {
-  const limit = intEnv(env, 'API_HOURLY_LIMIT', DEFAULT_HOURLY_LIMIT, 1, 1000);
+  // 지금 쓰는 한 시간 수: 쿠팡이 실제로 결과를 준 만큼 (공식 한도 안에서 조금씩 늘려 간다)
+  const st = await new Budget(env).state(Date.now());
   let last = null;
   try { last = JSON.parse((await getMeta(env.DB, 'last_run')) || 'null'); } catch { /* 무시 */ }
-  const plan = budgetPlan(limit);
+  const plan = budgetPlan(st.limit);
   const active = last && last.active ? last.active : 0;
   const alerted = Math.min(active, last && last.alerted ? last.alerted : 0);
   const interval = checkIntervalMin(env);
@@ -135,7 +136,7 @@ async function statusInfo(env) {
   return {
     mode: partnersConfigured(env) ? 'live' : 'mock',
     lastRunAt: last ? last.at : null,
-    pausedUntil: Number(await getMeta(env.DB, 'api_paused_until')) || 0,
+    pausedUntil: st.pausedUntil,
     cycleMin: Math.ceil(c.alert * 60), // 알림을 켠 상품 하나를 다시 확인하기까지 걸리는 대략의 시간(분)
     quietCycleMin: Math.ceil(c.quiet * 60), // 알림을 받는 사람이 없는 상품
     intervalMin: interval,
@@ -156,11 +157,15 @@ function clockName(ms) {
   return h < 12 ? `오전 ${h}시` : `오후 ${h - 12}시`;
 }
 
-/** 이번 시간의 쿠팡 검색 한도를 다 썼을 때의 안내 (정각에 다시 채워진다) */
-function budgetMessage(limit, resetAt, now) {
-  if (!resetAt) return '지금은 쿠팡 검색이 몰려 있어요. 잠시 후 다시 찾아 주세요.';
+/** 쿠팡 검색을 지금 부를 수 없을 때의 안내 (BudgetError). 1분 한도는 곧, 한 시간 몫은 다음 정각에 다시 채워진다 */
+function budgetMessage(e, now) {
+  if (e.paused) return e.message;
+  const resetAt = e.resetAt || null;
+  if (!resetAt || e.reason === 'minute') return '지금은 쿠팡 검색이 몰려 있어요. 1분쯤 뒤에 다시 찾아 주세요.';
   const mins = Math.max(1, Math.ceil((resetAt - now) / MIN));
-  return `이번 시간의 쿠팡 검색 한도(1시간 ${limit}번)를 다 썼어요. ${clockName(resetAt)}(${mins}분 뒤)부터 다시 찾을 수 있어요.`;
+  const when = `${clockName(resetAt)}(${mins}분 뒤)부터 다시 찾을 수 있어요.`;
+  if (e.reason === 'throttle') return `이번 시간에는 쿠팡이 검색 결과를 보내 주지 않고 있어요. ${when}`;
+  return `이번 시간의 쿠팡 검색 한도${e.limit ? `(1시간 ${e.limit}번)` : ''}를 다 썼어요. ${when}`;
 }
 
 const productLink = (productId, itemId, vendorItemId) => {
@@ -351,7 +356,7 @@ async function route(request, env, url, ctx) {
       });
     } catch (e) {
       if (e && e.limited) trouble = { limited: true, message: `지금은 검색을 많이 해서 바로 찾을 수 없어요 (1시간에 ${perHour}번까지).` };
-      else if (e && e.budget) trouble = { budget: true, resetAt: e.resetAt || null, message: e.paused ? e.message : budgetMessage(intEnv(env, 'API_HOURLY_LIMIT', DEFAULT_HOURLY_LIMIT, 1, 1000), e.resetAt, now) };
+      else if (e && e.budget) trouble = { budget: true, resetAt: e.resetAt || null, message: budgetMessage(e, now) };
       else if (e instanceof ApiError) trouble = { message: '지금은 쿠팡에서 가격을 가져오지 못했어요. 잠시 후 다시 시도해 주세요.' };
       else throw e;
     }
@@ -510,7 +515,7 @@ async function route(request, env, url, ctx) {
       // 아직 한 번도 안 받아 온 목록이면, 한도에 여유가 있을 때만 바로 받아 온다
       try {
         const api = makeApi(env);
-        const minRemaining = api.mock ? 0 : budgetPlan(api.budget.limit).reserve;
+        const minRemaining = api.mock ? 0 : budgetPlan((await api.budget.state(now)).limit).reserve;
         const { items, write } = await refreshFeed(env, api, key, { minRemaining, now });
         await applyResults(env, null, items, now, [write]);
         row = { data: JSON.stringify(items), fetched_at: now };
@@ -592,7 +597,7 @@ async function route(request, env, url, ctx) {
   if (pathname === '/api/admin/stats' && m === 'GET') {
     adminAuth(request, env);
     const q = async (sql, ...b) => (await db.prepare(sql).bind(...b).first()).n;
-    const budget = new Budget(env);
+    const st = await new Budget(env).state(now);
     let last = null; let lastErr = null;
     try { last = JSON.parse((await getMeta(db, 'last_run')) || 'null'); } catch { /* 무시 */ }
     try { lastErr = JSON.parse((await getMeta(db, 'last_api_error')) || 'null'); } catch { /* 무시 */ }
@@ -607,10 +612,13 @@ async function route(request, env, url, ctx) {
       notFound: await q("SELECT COUNT(*) AS n FROM products WHERE watchers > 0 AND status = 'not_found'"),
       dueNow: (await q('SELECT COUNT(*) AS n FROM products WHERE watchers > 0 AND next_check_at <= ?', now)) + (await q('SELECT COUNT(*) AS n FROM keywords WHERE watchers > 0 AND next_check_at <= ?', now)),
       devices: await q('SELECT COUNT(*) AS n FROM subscriptions'),
-      apiCallsLastHour: await budget.used(now),
+      apiCallsLastHour: st.used,
+      apiCallsLastMinute: st.minuteAll,
       apiCalls24h: await q('SELECT COUNT(*) AS n FROM api_log WHERE t > ?', now - 24 * HOUR),
-      apiHourlyLimit: budget.limit,
-      apiPausedUntil: await budget.pausedUntil(),
+      apiHourlyLimit: st.limit, // 지금 쓰는 한 시간 수 (쿠팡이 실제로 받아 준 만큼)
+      apiHourlyMax: st.max, // 설정한 최대 (API_HOURLY_LIMIT)
+      apiLevel: st.stored, // 언제 늘렸는지, 언제 쿠팡이 빈 결과를 주기 시작했는지
+      apiPausedUntil: st.pausedUntil,
       lastApiError: lastErr,
       lastRun: last,
     });

@@ -4,7 +4,7 @@
 //  - 가격이 내리거나 목표가에 닿으면 푸시 알림 (밤 9시~아침 8시는 모아 두었다가 아침에)
 //  - Cloudflare 무료 플랜 한도(요청당 D1 쿼리 50개, CPU 10ms)를 넘지 않도록 일을 나눠서 한다
 import { ensureSchema, getMeta, setMeta, purgeMock, countingDb, priceChange, loadPoints, saveStats } from './db.js';
-import { makeApi, partnersConfigured, CATEGORIES, itemKey } from './coupang.js';
+import { makeApi, partnersConfigured, CATEGORIES, itemKey, ApiError } from './coupang.js';
 import { normalizeKeyword, keywordFromName } from './parse.js';
 import { intEnv, isNight } from './util.js';
 import { sendPush, vapidKeys } from './push.js';
@@ -14,6 +14,8 @@ const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 export const INTERACTIVE_SHARE = 0.3; // 한도의 30%는 사용자가 직접 찾는 검색용으로 남겨 둔다
 export const RUNS_PER_HOUR = 12; // wrangler.jsonc 의 cron 주기(5분)와 맞춘다
+// 무료 플랜은 실행 한 번에 D1 쿼리 50개까지라, 한 번에 확인하는 상품은 3개쯤이 최대다 (QUERY_STOP_TARGETS)
+export const CHECKS_PER_RUN = 3;
 const SWEEP_PER_RUN = 3; // 정각 직전 두 번의 실행에서 남은 호출을 쓸 때, 한 번에 쓰는 최대 수
 const EMPTY_KEEP = 10 * 60 * 1000; // 결과가 0개였던 검색은 잠깐만 기억한다 (다시 찾으면 쿠팡에 다시 물어본다)
 const LINK_TRIES = 4; // 딥링크로 수익 링크를 못 만든 상품은 이만큼만 다시 시도한다 (같은 실패로 매시간 호출을 버리지 않게)
@@ -51,7 +53,10 @@ export async function syncMode(env) {
 export function budgetPlan(limit) {
   const reserve = Math.ceil(limit * INTERACTIVE_SHARE);
   const cronPerHour = Math.max(1, limit - reserve);
-  return { reserve, perRun: Math.max(1, Math.ceil(cronPerHour / RUNS_PER_HOUR)), cronPerHour, expectedPerHour: Math.max(1, limit - Math.ceil(reserve / 2)) };
+  return {
+    reserve, perRun: Math.max(1, Math.ceil(cronPerHour / RUNS_PER_HOUR)), cronPerHour,
+    expectedPerHour: Math.min(CHECKS_PER_RUN * RUNS_PER_HOUR, Math.max(1, limit - Math.ceil(reserve / 2))),
+  };
 }
 
 /**
@@ -64,7 +69,9 @@ export function cronAllowance(plan, st, now) {
   const minute = Math.floor((now % (60 * MIN)) / MIN);
   const keep = minute >= 55 ? 0 : minute >= 50 ? Math.min(1, plan.reserve) : plan.reserve;
   const most = minute >= 50 ? Math.max(plan.perRun, SWEEP_PER_RUN) : plan.perRun;
-  return { allowance: Math.max(0, Math.min(most, st.remaining - keep)), minRemaining: keep + 1 };
+  // 55분: 쿠팡이 실제로 받아 주는 수를 알아보려고 몇 번 더 불러 본다 (막혀도 몇 분 뒤 정각이면 다시 채워진다)
+  const left = minute >= 55 && st.probeRemaining !== undefined ? st.probeRemaining : st.remaining;
+  return { allowance: Math.max(0, Math.min(most, left - keep)), minRemaining: keep + 1, probe: minute >= 55 };
 }
 
 const cacheUpsert = (db, key, items, now) => db.prepare('INSERT INTO search_cache (keyword, results, fetched_at) VALUES (?, ?, ?) ON CONFLICT(keyword) DO UPDATE SET results = excluded.results, fetched_at = excluded.fetched_at')
@@ -523,16 +530,19 @@ export const FEEDS = [['goldbox', '오늘의 특가', 6 * HOUR], ...CATEGORIES.m
 
 export async function refreshFeed(env, api, key, { minRemaining = 1, now = Date.now() } = {}) {
   const items = key === 'goldbox' ? await api.goldbox({ minRemaining }) : await api.best(key.slice(5), { minRemaining });
+  // 빈 목록으로는 덮어쓰지 않는다 (쿠팡이 막았을 때 특가 탭이 비지 않게) — 한 시간 뒤 다시 받아 온다
+  if (!items.length) throw Object.assign(new ApiError(`쿠팡 API: 빈 목록 (${key})`), { emptyFeed: key });
   const write = env.DB.prepare('INSERT INTO feed_cache (key, data, fetched_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at')
     .bind(key, JSON.stringify(items), now);
   return { items, write };
 }
 
-async function refreshStaleFeed(env, api, now, minRemaining, found = null) {
+/** skip: 최근에 빈 목록이 와서 잠시 건너뛸 목록 { key: 시각 } */
+async function refreshStaleFeed(env, api, now, minRemaining, found = null, skip = null) {
   const { results } = await env.DB.prepare('SELECT key, fetched_at FROM feed_cache').all();
   const age = new Map(results.map((r) => [r.key, r.fetched_at]));
   for (const [key, , ttl] of FEEDS) {
-    if (now - (age.get(key) || 0) < ttl) continue;
+    if (now - (age.get(key) || 0) < ttl || (skip && skip[key])) continue;
     const { items, write } = await refreshFeed(env, api, key, { minRemaining, now });
     return { key, changes: await applyResults(env, null, items, now, [write], found) };
   }
@@ -554,12 +564,21 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
   const hourly = !last || !last.hourlyAt || now - last.hourlyAt >= HOUR;
   // 수익 링크 다시 만들기·특가 목록 갱신은 각자 마지막으로 한 때부터 한 시간마다 (호출 여유가 없던 실행이면 다음 실행에 다시)
   const slotDue = (k) => !last || !last[k] || now - last[k] >= SLOT;
+  // 빈 목록이 온 특가·베스트 목록은 한 시간 동안 다시 받지 않는다 (예전 목록은 그대로 둔다)
+  const feedFails = {};
+  if (last && last.feedFails) for (const [k, t] of Object.entries(last.feedFails)) if (now - t < SLOT) feedFails[k] = t;
+  const feedFailed = (e) => { if (e && e.emptyFeed) feedFails[e.emptyFeed] = now; };
+  const budgetStop = (e) => (e.reason === 'throttle' ? 'throttled' : 'budget');
 
   let allowance = 2; let minRemaining = 0;
   if (!api.mock) {
     const st = await api.budget.state(now);
-    ({ allowance, minRemaining } = cronAllowance(budgetPlan(api.budget.limit), st, now));
+    let probe;
+    ({ allowance, minRemaining, probe } = cronAllowance(budgetPlan(st.limit), st, now));
+    api.probe = probe;
+    summary.level = st.limit; // 지금 쓰는 한 시간 수 (쿠팡이 실제로 받아 준 만큼)
     if (st.pausedUntil > now) { allowance = 0; summary.stopped = 'paused'; }
+    else if (st.full) { allowance = 0; summary.stopped = 'throttled'; }
   }
   if (fresh) api = withRunCache(api);
 
@@ -572,19 +591,19 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
       if (fixed !== null) { summary.calls++; summary.linksFixed = fixed; }
       summary.linkAt = now;
     } catch (e) {
-      if (e.budget) summary.stopped = 'budget';
+      if (e.budget) summary.stopped = budgetStop(e);
       else { summary.calls++; summary.linkAt = now; console.log('[link] 실패:', e.message); }
     }
   }
   // 오래된 특가·베스트 목록은 확인할 상품이 밀려 있어도 한 시간에 하나씩 갱신한다 (특가 탭이 며칠씩 그대로 있지 않게)
   if (slotDue('feedAt') && summary.calls < allowance && !summary.stopped) {
     try {
-      const r = await refreshStaleFeed(env, api, now, minRemaining, found);
+      const r = await refreshStaleFeed(env, api, now, minRemaining, found, feedFails);
       if (r) { summary.calls++; summary.feed = r.key; changes.push(...r.changes); }
       summary.feedAt = now;
     } catch (e) {
-      if (e.budget) summary.stopped = 'budget';
-      else { summary.calls++; summary.feedAt = now; console.log('[feed] 실패:', e.message); }
+      if (e.budget) summary.stopped = budgetStop(e);
+      else { summary.calls++; summary.feedAt = now; feedFailed(e); console.log('[feed] 실패:', e.message); }
     }
   }
   if (summary.calls < allowance && !summary.stopped) {
@@ -600,7 +619,7 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
         changes.push(...r.changes);
       } catch (e) {
         summary.errors++;
-        if (e.budget) { summary.stopped = 'budget'; break; }
+        if (e.budget) { summary.stopped = budgetStop(e); break; }
         summary.calls++;
         const table = target.kind === 'keyword' ? 'keywords' : 'products';
         await db.prepare(`UPDATE ${table} SET next_check_at = ? WHERE id = ?`).bind(now + 15 * MIN, target.ref).run();
@@ -610,10 +629,11 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
     // 남는 호출이 있으면 특가/베스트 목록을 하나 갱신
     if (!summary.stopped && summary.calls < allowance && db.used < QUERY_STOP_FEED) {
       try {
-        const r = await refreshStaleFeed(env, api, now, minRemaining);
+        const r = await refreshStaleFeed(env, api, now, minRemaining, null, feedFails);
         if (r) { summary.calls++; summary.feed = r.key; changes.push(...r.changes); }
       } catch (e) {
-        if (!e.budget) console.log('[feed] 실패:', e.message);
+        if (e.budget) summary.stopped = budgetStop(e);
+        else { summary.calls++; feedFailed(e); console.log('[feed] 실패:', e.message); }
       }
     }
   }
@@ -641,6 +661,7 @@ export async function runChecks(rawEnv, { now = Date.now(), api = makeApi(rawEnv
   }
   if (!summary.statsAt) summary.statsAt = last ? last.statsAt : undefined;
   for (const k of ['linkAt', 'feedAt']) if (!summary[k] && last && last[k]) summary[k] = last[k];
+  if (Object.keys(feedFails).length) summary.feedFails = feedFails;
 
   // 한 시간에 한 번: 오래된 기록 정리, 추적 수 집계
   if (hourly) {
