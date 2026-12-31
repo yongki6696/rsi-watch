@@ -1,7 +1,7 @@
 'use strict';
 // REST API
 const { listConnectors, getConnector } = require('./connectors');
-const { MONTHS: PRODUCT_MONTHS, DEFAULT_MONTHS } = require('./products');
+const { MONTHS: PRODUCT_MONTHS, DEFAULT_MONTHS, MAX_BATCH } = require('./products');
 const { COURIERS, trackingUrl } = require('./couriers');
 const { getAppSettings, updateAppSettings } = require('./settings');
 const { ordersToCsv } = require('./csv');
@@ -309,6 +309,7 @@ function register(router, app) {
       actions: products.actionsOf(r.connector),
       guide: r.connector.productGuide || '',
       candidates: r.candidates.map(({ extra, ...c }) => c),
+      maxBatch: MAX_BATCH,
       job: products.jobView(),
     };
   });

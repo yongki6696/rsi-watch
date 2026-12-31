@@ -10,6 +10,8 @@ const kstDay = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10);
 const PERIOD_DAYS = { 6: 180, 12: 365 };
 const MONTHS = Object.keys(PERIOD_DAYS).map(Number);
 const DEFAULT_MONTHS = 12;
+// 판매중지·삭제를 한 번에 처리하는 최대 개수 (마켓 API 를 한 개씩 부르므로 너무 오래 걸리지 않게)
+const MAX_BATCH = 1000;
 const periodDays = (months) => PERIOD_DAYS[months] || PERIOD_DAYS[DEFAULT_MONTHS];
 
 class ProductStore {
@@ -282,12 +284,12 @@ class ProductService {
     return this.jobView();
   }
 
-  // 판매중지 / 삭제 (백그라운드, 한 개씩) - 지금 기준 안 팔린 상품만
+  // 판매중지 / 삭제 (백그라운드, 한 개씩) - 지금 기준 안 팔린 상품만. 한 번에 MAX_BATCH 개까지 (화면은 오래된 순서로 나눠 고름)
   startAction(storeId, action, ids, months) {
     if (!['suspend', 'delete'].includes(action)) throw new HttpError(400, '판매중지 또는 삭제를 골라주세요');
     const list = Array.isArray(ids) ? [...new Set(ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))] : [];
     if (!list.length) throw new HttpError(400, '정리할 상품을 골라주세요');
-    if (list.length > 1000) throw new HttpError(400, '한 번에 1000개까지 처리할 수 있습니다');
+    if (list.length > MAX_BATCH) throw new HttpError(400, `한 번에 ${MAX_BATCH}개까지 처리할 수 있습니다`);
     const { store, connector, candidates, coverage } = this.candidates(storeId, months);
     const label = this.actionsOf(connector)[action];
     if (!label) throw new HttpError(400, action === 'delete' ? `${connector.label}은(는) 마켓 API로 상품을 삭제할 수 없어요. 판매중지만 할 수 있어요` : `${connector.label}은(는) 판매중지를 지원하지 않습니다`);
@@ -353,4 +355,4 @@ class ProductService {
   }
 }
 
-module.exports = { ProductStore, ProductService, PERIOD_DAYS, MONTHS, DEFAULT_MONTHS };
+module.exports = { ProductStore, ProductService, PERIOD_DAYS, MONTHS, DEFAULT_MONTHS, MAX_BATCH };

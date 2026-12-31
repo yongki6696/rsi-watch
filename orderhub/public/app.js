@@ -1964,7 +1964,11 @@ async function paintProducts(box) {
   if (subEl) subEl.textContent = [...new Set(r.stores.map((s) => connector(s.type).label))].join(' · ');
   const periodLabel = r.months === 12 ? '1년' : `${r.months}개월`;
   const acts = r.actions || { suspend: '판매중지', delete: '삭제' };
-  if (P.storeId !== r.storeId) P.selected = new Set();
+  if (P.storeId !== r.storeId) {
+    P.selected = new Set();
+    P.skip = new Set();
+    P.batch = P.cont = null;
+  }
   P.storeId = r.storeId;
   const store = r.stores.find((s) => s.id === r.storeId);
   const c = connector(store.type);
@@ -1979,7 +1983,7 @@ async function paintProducts(box) {
     { class: 'store-filter', style: { marginBottom: '8px' } },
     r.stores.map((s) => {
       const cc = connector(s.type);
-      return h('button', { class: `chip-btn ${s.id === r.storeId ? 'on' : ''}`, onclick: () => ((P.storeId = s.id), (P.selected = new Set()), repaint()) }, h('span', { class: 'mk', style: { '--c': cc.color } }, cc.short), s.name);
+      return h('button', { class: `chip-btn ${s.id === r.storeId ? 'on' : ''}`, onclick: () => ((P.storeId = s.id), (P.selected = new Set()), (P.skip = new Set()), (P.batch = P.cont = null), repaint()) }, h('span', { class: 'mk', style: { '--c': cc.color } }, cc.short), s.name);
     })
   );
   const period = h(
@@ -2074,7 +2078,8 @@ async function paintProducts(box) {
     const label = job.label || (job.type === 'suspend' ? '판매중지' : '삭제');
     if (job.running) append(jobBox, notice('info', h('b', null, `${label} 중… `), `${job.done} / ${job.total}개`));
     else {
-      append(jobBox, notice(job.failed.length ? 'warn' : 'ok', h('b', null, `${label} 완료: `), `성공 ${job.ok}개${job.failed.length ? ` · 실패 ${job.failed.length}개` : ''}`));
+      if (job.error) append(jobBox, notice('err', h('b', null, `${label} 중단 (${job.done} / ${job.total}개에서): `), job.error));
+      append(jobBox, notice(job.failed.length ? 'warn' : 'ok', h('b', null, `${label} ${job.error ? '된 것' : '완료'}: `), `성공 ${job.ok}개${job.failed.length ? ` · 실패 ${job.failed.length}개` : ''}`));
       if (job.failed.length) append(jobBox, h('ul', { class: 'fail-list' }, job.failed.slice(0, 50).map((f) => h('li', null, h('b', null, f.name || '상품'), ` - ${f.message}`))));
     }
   }
@@ -2099,23 +2104,44 @@ async function paintProducts(box) {
           ].map(([k, label]) => h('button', { class: `chip-btn ${P.show === k ? 'on' : ''}`, onclick: () => ((P.show = k), (P.selected = new Set()), repaint()) }, label))
         )
       : null;
+  // 한 번에 MAX개까지 → 목록(오래 전에 등록한 순서)에서 MAX개씩 골라 차례차례 정리
+  const MAX = r.maxBatch || 1000;
+  const many = list.length > MAX;
+  P.skip = P.skip || new Set(); // 이번에 실패한 상품은 다음 묶음에서 뺌 (같은 상품만 계속 다시 고르지 않게)
+  const nextBatch = (action) => list.filter((p) => !P.skip.has(p.id) && !(action === 'suspend' && stopped(p))).slice(0, MAX);
+  // 방금 끝난 묶음이면 다음 묶음을 골라 둠
+  if (P.batch && job && job.startedAt === P.batch.startedAt && !job.running) {
+    const done = P.batch;
+    P.batch = null;
+    for (const f of job.failed || []) if (f.id) P.skip.add(f.id);
+    const next = job.error ? [] : nextBatch(done.action);
+    if (next.length) {
+      P.selected = new Set(next.map((p) => p.id));
+      P.cont = { action: done.action, ids: next.map((p) => p.id), left: list.filter((p) => !P.skip.has(p.id) && !(done.action === 'suspend' && stopped(p))).length };
+    } else P.cont = null;
+  }
   const sel = P.selected;
   for (const id of [...sel]) if (!list.some((x) => x.id === id)) sel.delete(id);
+  const isCont = (action) => !!(P.cont && P.cont.action === action && P.cont.ids.length === sel.size && P.cont.ids.every((id) => sel.has(id)));
   const countEl = h('b');
   const suspendBtn = acts.suspend ? h('button', { class: 'btn' }, '판매중지') : null;
   const deleteBtn = acts.delete ? h('button', { class: 'btn danger' }, acts.delete) : null;
   const canAct = cov.ok && !busy;
   const paintBar = () => {
-    countEl.textContent = `${sel.size}개 선택`;
-    allBtn.textContent = list.length && sel.size === list.length ? '선택 해제' : '전체 선택';
-    for (const b of [suspendBtn, deleteBtn]) if (b) b.disabled = !sel.size || !canAct;
+    countEl.textContent = `${sel.size.toLocaleString('ko-KR')}개 선택`;
+    allBtn.textContent = many ? (sel.size ? '선택 해제' : `오래된 순 ${MAX}개 선택`) : list.length && sel.size === list.length ? '선택 해제' : '전체 선택';
+    for (const b of [suspendBtn, deleteBtn]) if (b) b.disabled = !sel.size || sel.size > MAX || !canAct;
   };
   const act = (action) => async (e) =>
     withBtn(e.currentTarget, async () => {
       const n = sel.size;
       if (!n) return;
       const del = acts.delete || '삭제';
-      if (action === 'suspend') {
+      if (n > MAX) return toast(`한 번에 ${MAX}개까지 할 수 있어요. [선택 해제] 뒤 [오래된 순 ${MAX}개 선택]을 눌러주세요`, 'err');
+      if (isCont(action)) {
+        // 앞 묶음에 이어서 골라 둔 다음 묶음: 한 번만 확인
+        if (!confirm(`이어서 다음 ${n}개 상품을 ${c.label}에서 ${action === 'suspend' ? '판매중지' : `${del}`}할까요?${action === 'suspend' ? '' : `\n${del}하면 되돌릴 수 없어요.`}`)) return;
+      } else if (action === 'suspend') {
         if (!confirm(`선택한 ${n}개 상품을 ${c.label}에서 판매중지할까요?\n판매중지는 셀러센터에서 다시 판매로 바꿀 수 있어요.`)) return;
       } else {
         const linked = list.filter((p) => sel.has(p.id) && p.other).length;
@@ -2123,17 +2149,31 @@ async function paintProducts(box) {
         if (!confirm(`선택한 ${n}개 상품을 ${c.label}에서 ${del}할까요?\n${del}하면 되돌릴 수 없어요.${extraLine}`)) return;
         if (!confirm(`정말 ${n}개 상품을 ${del}할까요? (되돌릴 수 없음)`)) return;
       }
-      await api('POST', '/api/products/action', { storeId: r.storeId, action, ids: [...sel], months: r.months });
+      const res = await api('POST', '/api/products/action', { storeId: r.storeId, action, ids: [...sel], months: r.months });
       P.selected = new Set();
+      P.cont = null;
+      // 오래된 순서로 나눠 하는 중이면 이 묶음이 끝날 때 다음 묶음을 골라 둠
+      P.batch = res && res.job ? { action, startedAt: res.job.startedAt } : null;
       toast(action === 'suspend' ? '판매중지를 시작했어요' : `${del}를 시작했어요`);
       repaint();
     });
   if (suspendBtn) suspendBtn.onclick = act('suspend');
   if (deleteBtn) deleteBtn.onclick = act('delete');
-  const allBtn = h('button', { class: 'btn sm', onclick: () => (sel.size === list.length ? sel.clear() : list.forEach((x) => sel.add(x.id)), rows.forEach((row) => (row.querySelector('input').checked = sel.has(Number(row.dataset.id)))), paintBar()) }, '전체 선택');
+  const toggleAll = () => {
+    if (many ? sel.size : sel.size === list.length) sel.clear();
+    else if (many) {
+      sel.clear();
+      nextBatch(null).forEach((x) => sel.add(x.id));
+      toast(`한 번에 ${MAX}개까지라 오래 전에 등록한 순서로 ${sel.size}개를 골랐어요`);
+    } else list.forEach((x) => sel.add(x.id));
+    P.cont = null;
+    rows.forEach((row) => (row.querySelector('input').checked = sel.has(Number(row.dataset.id))));
+    paintBar();
+  };
+  const allBtn = h('button', { class: 'btn sm', onclick: toggleAll }, '전체 선택');
   const shown = list.slice(0, 500);
   const rows = shown.map((p) => {
-    const cb = h('input', { type: 'checkbox', checked: sel.has(p.id), 'aria-label': '선택', onchange: (e) => (e.target.checked ? sel.add(p.id) : sel.delete(p.id), paintBar()) });
+    const cb = h('input', { type: 'checkbox', checked: sel.has(p.id), 'aria-label': '선택', onchange: (e) => (e.target.checked ? sel.add(p.id) : sel.delete(p.id), (P.cont = null), paintBar()) });
     return h(
       'label',
       { class: 'prod-row', 'data-id': p.id },
@@ -2182,9 +2222,19 @@ async function paintProducts(box) {
     showPick,
     !r.fetchedAt ? h('div', { class: 'empty' }, '② 상품 목록을 먼저 불러와주세요.') : !all.length ? h('div', { class: 'empty' }, '안 팔린 상품이 없어요 👍') : null,
     list.length ? h('div', { class: 'bulkbar prod-bar' }, countEl, allBtn, suspendBtn, deleteBtn) : null,
+    // 이어서 할 다음 묶음을 골라 뒀을 때
+    P.cont && isCont(P.cont.action) && !busy
+      ? notice(
+          'ok',
+          h('b', null, `다음 ${sel.size.toLocaleString('ko-KR')}개를 골라 뒀어요. `),
+          `[${P.cont.action === 'suspend' ? '판매중지' : acts.delete || '삭제'}]를 누르면 이어서 해요 · 남은 상품 ${P.cont.left.toLocaleString('ko-KR')}개${P.skip.size ? ` (실패한 ${P.skip.size.toLocaleString('ko-KR')}개는 빼고)` : ''} · 오래 전에 등록한 순서`
+        )
+      : many && cov.ok
+      ? h('div', { class: 'muted small', style: { margin: '6px 0' } }, `한 번에 ${MAX}개까지 정리할 수 있어서 오래 전에 등록한 순서로 ${MAX}개씩 골라요 · ${list.length.toLocaleString('ko-KR')}개 → ${Math.ceil(list.length / MAX)}번에 나눠서. 한 번이 끝나면 다음 ${MAX}개를 자동으로 골라 둬요.`)
+      : null,
     list.length && !cov.ok ? notice('warn', '① 판매 기록을 먼저 불러와야 정리할 수 있어요.') : null,
     list.length ? h('div', { class: 'prod-list' }, rows) : null,
-    list.length > shown.length ? h('div', { class: 'muted small' }, `처음 ${shown.length}개만 보여요 ([전체 선택]은 ${list.length}개 모두 선택)`) : null
+    list.length > shown.length ? h('div', { class: 'muted small' }, many ? `처음 ${shown.length}개만 보여요 (고르기는 오래 전에 등록한 순서로 ${MAX}개씩)` : `처음 ${shown.length}개만 보여요 ([전체 선택]은 ${list.length}개 모두 선택)`) : null
   );
   paintBar();
   const step3Final = cov.limited

@@ -1000,6 +1000,9 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     const soldId = db.get("SELECT id FROM products WHERE product_key = '9001'").id;
     await assert.rejects(call('POST', '/api/products/action', { storeId: naver.id, action: 'delete', ids: [soldId] }), /팔린 상품/);
     await assert.rejects(call('POST', '/api/products/action', { storeId: naver.id, action: 'archive', ids: [tumbler.id] }), /판매중지 또는 삭제/);
+    // 한 번에 1000개까지 (화면은 이 숫자대로 오래된 순서로 나눠 고름)
+    assert.equal(r.maxBatch, 1000);
+    await assert.rejects(call('POST', '/api/products/action', { storeId: naver.id, action: 'delete', ids: Array.from({ length: 1001 }, (_, i) => i + 1) }), /한 번에 1000개까지/);
 
     // 판매중지
     await call('POST', '/api/products/action', { storeId: naver.id, action: 'suspend', ids: [tumbler.id] });
