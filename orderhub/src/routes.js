@@ -1,7 +1,7 @@
 'use strict';
 // REST API
 const { listConnectors, getConnector } = require('./connectors');
-const { MONTHS: PRODUCT_MONTHS, DEFAULT_MONTHS, MAX_BATCH } = require('./products');
+const { MONTHS: PRODUCT_MONTHS, DEFAULT_MONTHS } = require('./products');
 const { COURIERS, trackingUrl } = require('./couriers');
 const { getAppSettings, updateAppSettings } = require('./settings');
 const { ordersToCsv } = require('./csv');
@@ -295,8 +295,9 @@ function register(router, app) {
     // 고른 스토어가 지워졌거나 꺼졌으면 첫 스토어로
     const want = Number(req.query.store);
     const storeId = supported.some((s) => s.id === want) ? want : supported[0]?.id || null;
-    if (!storeId) return { stores: supported, months, job: products.jobView() };
+    if (!storeId) return { stores: supported, months, work: products.work() };
     const r = products.candidates(storeId, months);
+    const q = products.queuedFor(r.store.id);
     return {
       stores: supported,
       storeId: r.store.id,
@@ -309,16 +310,28 @@ function register(router, app) {
       actions: products.actionsOf(r.connector),
       guide: r.connector.productGuide || '',
       candidates: r.candidates.map(({ extra, ...c }) => c),
-      maxBatch: MAX_BATCH,
-      job: products.jobView(),
+      // 이미 맡긴 상품 (진행 중·대기) - 다시 고르지 않게. queuedAll: 스토어 통째로 맡긴 작업이 시작 전
+      queued: [...q.ids],
+      queuedAll: q.all,
+      work: products.work(),
     };
   });
-  router.get('/api/products/job', () => ({ job: products.jobView() }));
-  router.post('/api/products/fetch', (req) => ({ job: products.startFetch(Number(req.body?.storeId)) }));
-  router.post('/api/products/action', (req) => {
-    const months = PRODUCT_MONTHS.includes(Number(req.body?.months)) ? Number(req.body.months) : DEFAULT_MONTHS;
-    return { job: products.startAction(Number(req.body?.storeId), str(req.body?.action), req.body?.ids, months) };
-  });
+  const prodMonths = (v) => (PRODUCT_MONTHS.includes(Number(v)) ? Number(v) : DEFAULT_MONTHS);
+  // 맡긴 작업 (진행 중 · 기다리는 중 · 끝난 것)
+  router.get('/api/products/job', () => ({ work: products.work() }));
+  // 여러 스토어 한 번에 맡기기: 스토어마다 지금 상태
+  router.get('/api/products/overview', (req) => ({ months: prodMonths(req.query.months), stores: products.overview(prodMonths(req.query.months)) }));
+  router.post('/api/products/fetch', (req) => ({ ...products.startFetch(Number(req.body?.storeId)), work: products.work() }));
+  router.post('/api/products/action', (req) => ({ ...products.startAction(Number(req.body?.storeId), str(req.body?.action), req.body?.ids, prodMonths(req.body?.months)), work: products.work() }));
+  router.post('/api/products/bulk', (req) => ({
+    ...products.bulk({ action: str(req.body?.action), storeIds: req.body?.storeIds, months: prodMonths(req.body?.months), fallback6: !!req.body?.fallback6 }),
+    work: products.work(),
+  }));
+  router.post('/api/products/stop', (req) => ({ work: req.body?.all ? products.stopAll() : products.stop(Number(req.body?.storeId)) }));
+  router.post('/api/products/queue/move', (req) => ({ work: products.move(str(req.body?.id), Number(req.body?.dir)) }));
+  router.post('/api/products/queue/now', (req) => ({ work: products.retryNow(str(req.body?.id)) }));
+  router.post('/api/products/queue/cancel', (req) => ({ work: products.cancel(str(req.body?.id)) }));
+  router.post('/api/products/done/clear', () => ({ work: products.clearDone() }));
 
   // ---------- 고객 문의 ----------
   router.get('/api/inquiries', (req) => {
@@ -439,6 +452,7 @@ function register(router, app) {
   router.delete('/api/stores/:id', (req) => {
     const s = db.get('SELECT * FROM stores WHERE id = ?', Number(req.params.id));
     if (!s) throw new HttpError(404, '스토어를 찾을 수 없습니다');
+    products.dropStore(s.id); // 맡겨 둔 상품 정리 작업부터 멈춤
     db.run('DELETE FROM stores WHERE id = ?', s.id);
     db.addEvent({ type: 'store', message: `스토어 삭제: ${s.name} (주문 기록 포함)` });
     return { ok: true };

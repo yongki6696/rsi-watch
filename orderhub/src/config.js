@@ -43,6 +43,8 @@ const config = {
   esmOrderIntervalMs: env.ESM_ORDER_INTERVAL_MS !== undefined ? Number(env.ESM_ORDER_INTERVAL_MS) : 5200,
   // 지난 주문 불러오기 때 마켓 API 호출 사이 쉬는 시간(ms)
   backfillGapMs: env.BACKFILL_GAP_MS !== undefined ? Number(env.BACKFILL_GAP_MS) : 150,
+  // 안 팔린 상품 정리 때 초당 호출 수 (비우면 마켓별 기본값, 0 이면 제한 없음 - 테스트용)
+  productPerSec: env.PRODUCT_PER_SEC !== undefined && env.PRODUCT_PER_SEC !== '' ? Number(env.PRODUCT_PER_SEC) : null,
   telegramApiBase: env.TELEGRAM_API_BASE || 'https://api.telegram.org',
   disableScheduler: env.DISABLE_SCHEDULER === 'true',
   logLevel: env.LOG_LEVEL || 'info',

@@ -6,7 +6,7 @@
 const net = require('node:net');
 const tls = require('node:tls');
 const nodeHttp = require('node:http');
-const { request, decodeText, openTunnel, parseProxy, htmlNotice, maintenanceError } = require('./http');
+const { request, decodeText, openTunnel, parseProxy, htmlNotice, maintenanceError, troubleOf, itemFailure } = require('./http');
 const { kstCompact, toIso, toInt, str, sleep } = require('../util');
 const { courierCode } = require('../couriers');
 const { isNoData, dateRanges, compact, plainText } = require('./inquiry-util');
@@ -93,6 +93,7 @@ async function api(ctx, path, opts = {}, attempt = 0) {
   if (!key) throw new Error('11번가 Open API Key를 입력해주세요');
   const proxy = str(ctx.creds.proxy) || undefined;
   const method = opts.method || 'GET';
+  if (ctx.limiter) await ctx.limiter(); // 상품 정리: 11번가 스토어가 여러 개여도 합쳐서 이 빠르기로
   await pace(ctx, key);
   let res;
   try {
@@ -130,7 +131,7 @@ async function api(ctx, path, opts = {}, attempt = 0) {
     if (page) throw Object.assign(new Error(`11번가 서버 오류 (HTTP ${res.status}): ${page.text} - 잠시 뒤 자동으로 다시 시도합니다`), { status: res.status });
     const r = resultOf(xml);
     const hint = res.status === 401 || res.status === 403 ? ' (API Key 또는 등록된 서버 IP를 확인해주세요)' : '';
-    throw new Error(`11번가 API 오류 (HTTP ${res.status})${hint}: ${r.text || xml.slice(0, 200)}`);
+    throw Object.assign(new Error(`11번가 API 오류 (HTTP ${res.status})${hint}: ${r.text || xml.slice(0, 200)}`), { httpStatus: res.status, answered: !!r.text }); // answered: 11번가가 이유를 적어 준 오류 (서버 장애가 아님)
   }
   const r = resultOf(xml);
   if (r.code !== null && ERROR_CODES.has(r.code)) {
@@ -580,8 +581,8 @@ async function stopDisplay(ctx, products) {
       if (code !== undefined && !['200', '0'].includes(code)) throw new Error(`11번가 전시중지 실패 (${code}): ${msg || '알 수 없는 오류'}`);
       ok.push(p.key);
     } catch (e) {
-      if (e.network) throw e;
-      failed.push({ key: p.key, message: e.message });
+      if (troubleOf(e)) return { ok, failed, error: e }; // 마켓·연결·권한 문제는 상품 탓이 아님
+      failed.push(itemFailure(p.key, e));
     }
   }
   return { ok, failed };
@@ -599,6 +600,8 @@ const meta = {
   backfill: true,
   backfillMaxDays: 372,
   suspendLabel: '판매중지(전시중지)',
+  // 안 팔린 상품 정리 속도: 한 개씩 0.7초마다. 11번가 스토어끼리는 같은 중계 서버(IP)를 써서 합쳐서 이만큼 (몰리면 11번가가 접속을 막고, 그러면 주문 수집까지 끊김)
+  productSpeed: { perSec: 1 / 0.7, concurrency: 1, shared: true },
   productGuide: '11번가는 판매중지가 \'전시중지\'로 처리돼요 (셀러오피스에서 다시 전시할 수 있음). 11번가 API에는 상품 삭제가 없어서, 지우려면 셀러오피스에서 해주세요.',
   sellerCenter: 'https://soffice.11st.co.kr/',
   fields: [

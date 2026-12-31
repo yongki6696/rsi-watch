@@ -9,7 +9,7 @@ const path = require('node:path');
 const baseConfig = require('../src/config');
 const { createApp } = require('../server');
 const { setCachedPublicIp } = require('../src/publicip');
-const { startMock, naverAddOrder, naverChange, coupangAddSheet, elevenAddOrder, NAVER, COUPANG, ELEVEN } = require('./mock-markets');
+const { startMock, naverAddOrder, naverChange, coupangAddSheet, elevenAddOrder, NAVER, COUPANG, ELEVEN, makeGate } = require('./mock-markets');
 
 const BIG_BOX = '642538970006401429'; // JS Number 로는 정확히 표현 불가 (> 2^53)
 const BIG_BOX2 = '642538970006401433';
@@ -30,6 +30,8 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     elevenstGapMs: 0,
     backfillGapMs: 0,
     productGapMs: 0,
+    productPerSec: 0,
+    productRetryMs: 30,
     elevenstProductPage: 2,
     coupangRetryMs: 0,
     telegramApiBase: `${mock.url}/tg`,
@@ -939,9 +941,10 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
       }
       throw new Error('시간 초과');
     };
+    // 맡긴 작업이 다 끝날 때까지 기다렸다가 마지막 작업 결과
     const waitJob = () => wait(async () => {
-      const j = (await call('GET', '/api/products/job')).job;
-      return j && !j.running ? j : null;
+      const w = (await call('GET', '/api/products/job')).work;
+      return !w.running.length && !w.waiting.length && w.latest && !w.latest.running ? w.latest : null;
     });
     const waitBackfill = () => wait(async () => {
       const b = (await call('GET', '/api/sales/backfill')).backfill;
@@ -1000,9 +1003,8 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     const soldId = db.get("SELECT id FROM products WHERE product_key = '9001'").id;
     await assert.rejects(call('POST', '/api/products/action', { storeId: naver.id, action: 'delete', ids: [soldId] }), /팔린 상품/);
     await assert.rejects(call('POST', '/api/products/action', { storeId: naver.id, action: 'archive', ids: [tumbler.id] }), /판매중지 또는 삭제/);
-    // 한 번에 1000개까지 (화면은 이 숫자대로 오래된 순서로 나눠 고름)
-    assert.equal(r.maxBatch, 1000);
-    await assert.rejects(call('POST', '/api/products/action', { storeId: naver.id, action: 'delete', ids: Array.from({ length: 1001 }, (_, i) => i + 1) }), /한 번에 1000개까지/);
+    // 고른 상품은 한 번에 5만 개까지 맡길 수 있음 (1000개 제한 없음)
+    await assert.rejects(call('POST', '/api/products/action', { storeId: naver.id, action: 'delete', ids: Array.from({ length: 50001 }, (_, i) => i + 1) }), /50,000개까지/);
 
     // 판매중지
     await call('POST', '/api/products/action', { storeId: naver.id, action: 'suspend', ids: [tumbler.id] });
@@ -1140,6 +1142,365 @@ test('주문 수집 → 알림 → 발주 → 송장 → 발송처리 전체 흐
     job = await waitJob();
     assert.equal(job.ok, 1);
     assert.equal(mock.state.eleven.calls.stopDisplay.length, 1);
+  });
+
+  await t.test('상품 작업 맡기기: 스토어마다 동시에 · 같은 스토어는 차례로 · 멈추기 · 다시 시작해도 이어서 · 통째로 맡기기 · 끊기면 다시', async () => {
+    const wait = async (fn, n = 800) => {
+      for (let i = 0; i < n; i++) {
+        const v = await fn();
+        if (v) return v;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      throw new Error('시간 초과');
+    };
+    const work = async () => (await call('GET', '/api/products/job')).work;
+    const idle = () => wait(async () => {
+      const w = await work();
+      return !w.running.length && !w.waiting.length ? w : null;
+    });
+    const stores = (await call('GET', '/api/stores')).stores;
+    const naver = stores.find((s) => s.type === 'naver');
+    const coupang = stores.find((s) => s.type === 'coupang');
+    const eleven = stores.find((s) => s.type === 'elevenst');
+    const old = '2025-01-10T10:00:00.000+09:00';
+    const nvp = (no, name) => ({ originProductNo: no, channelProducts: [{ originProductNo: no, channelProductNo: no + 100000, name, statusType: 'SALE', regDate: old, salePrice: 1000, stockQuantity: 1 }] });
+    for (let i = 1; i <= 12; i++) mock.state.naver.products.push(nvp(9100 + i, `정리할 상품 ${i}`));
+    mock.state.coupang.products.push(
+      { sellerProductId: 5101, sellerProductName: '쿠팡 정리 1', statusName: '승인완료', createdAt: '2025-02-01T10:00:00', items: [{ vendorItemId: 881001, name: 'A' }] },
+      { sellerProductId: 5102, sellerProductName: '쿠팡 정리 2', statusName: '승인완료', createdAt: '2025-02-02T10:00:00', items: [{ vendorItemId: 881002, name: 'A' }] }
+    );
+    await call('POST', '/api/products/fetch', { storeId: naver.id });
+    // 다른 스토어(쿠팡) 목록 불러오기는 기다리지 않고 동시에
+    assert.equal((await call('POST', '/api/products/fetch', { storeId: coupang.id })).started, true);
+    await idle();
+    let r = await call('GET', `/api/products?store=${naver.id}`);
+    const ids = r.candidates.map((c) => c.id);
+    assert.equal(ids.length, 12);
+    assert.deepEqual(r.queued, []);
+
+    // 한 스토어 안에서도 마켓 한도 안에서 여러 개를 동시에 (스마트스토어 3개씩)
+    mock.state.naver.gate = makeGate(); // 확인하는 동안 마켓이 답을 안 주고 붙잡고 있음
+    mock.state.coupang.gate = makeGate();
+    mock.state.naver.maxInFlight = 0;
+    let res = await call('POST', '/api/products/action', { storeId: naver.id, action: 'suspend', ids: ids.slice(0, 6) });
+    assert.equal(res.started, true);
+    // 같은 스토어에 또 맡기면 기다렸다가 차례로 (이미 맡긴 상품은 빼고)
+    res = await call('POST', '/api/products/fetch', { storeId: naver.id });
+    assert.equal(res.started, false);
+    await assert.rejects(call('POST', '/api/products/fetch', { storeId: naver.id }), /이미 상품 목록 불러오기를 맡겨/);
+    res = await call('POST', '/api/products/action', { storeId: naver.id, action: 'suspend', ids: ids.slice(4, 9) });
+    assert.deepEqual([res.started, res.count, res.dup], [false, 3, 2]);
+    await assert.rejects(call('POST', '/api/products/action', { storeId: naver.id, action: 'delete', ids: ids.slice(0, 2) }), /이미 맡긴 작업/);
+    // 다른 스토어(쿠팡)는 기다리지 않고 동시에
+    r = await call('GET', `/api/products?store=${coupang.id}&months=6`);
+    const cids = r.candidates.filter((c) => c.name.startsWith('쿠팡 정리')).map((c) => c.id);
+    res = await call('POST', '/api/products/action', { storeId: coupang.id, action: 'suspend', ids: cids, months: 6 });
+    assert.equal(res.started, true);
+    let w = res.work;
+    assert.deepEqual(w.running.map((j) => j.storeId).sort(), [naver.id, coupang.id].sort());
+    assert.deepEqual(w.waiting.map((x) => [x.type, x.after, x.up, x.down]), [['fetch', true, false, true], ['suspend', true, true, false]]);
+    // 같은 스토어의 기다리는 작업끼리 순서 바꾸기
+    w = (await call('POST', '/api/products/queue/move', { id: w.waiting[1].id, dir: -1 })).work;
+    assert.deepEqual(w.waiting.map((x) => x.type), ['suspend', 'fetch']);
+    // 화면: 맡긴 상품은 다시 못 고르게
+    r = await call('GET', `/api/products?store=${naver.id}`);
+    assert.deepEqual(r.queued.sort((a, b) => a - b), ids.slice(0, 9));
+    // 맡긴 작업은 DB 에 저장 (서버가 다시 시작돼도 이어서): 진행 중인 것 먼저, 그다음 기다리는 순서대로
+    const savedTasks = app.db.getSetting('product_tasks');
+    assert.deepEqual(savedTasks.filter((x) => x.storeId === naver.id).map((x) => x.type), ['suspend', 'suspend', 'fetch']);
+    await wait(async () => mock.state.naver.inFlight >= 3);
+    mock.state.naver.gate.release();
+    mock.state.coupang.gate.release();
+    mock.state.naver.gate = mock.state.coupang.gate = null;
+    w = await idle();
+    assert.equal(mock.state.naver.maxInFlight, 3, '동시에 3개까지만');
+    assert.deepEqual(app.db.getSetting('product_tasks'), []);
+    assert.equal(w.done.find((j) => j.storeId === naver.id).type, 'fetch', '순서를 바꾼 대로 목록 불러오기가 마지막');
+    assert.equal(w.done.find((j) => j.storeId === coupang.id).ok, 2);
+    r = await call('GET', `/api/products?store=${naver.id}`);
+    assert.equal(r.candidates.filter((c) => c.status === 'SUSPENSION').length, 9);
+
+    // 멈추기: 마켓에 보내 둔 것만 끝내고 멈춤, 남은 상품은 그대로 (다시 시작해도 하지 않음)
+    mock.state.naver.gate = makeGate(3); // 세 개는 바로 되고 그다음부터 붙잡힘
+    await call('POST', '/api/products/action', { storeId: naver.id, action: 'delete', ids });
+    await wait(async () => ((await work()).running[0]?.done || 0) >= 3);
+    w = (await call('POST', '/api/products/stop', { storeId: naver.id })).work;
+    assert.equal(w.running[0].stopping, true);
+    assert.deepEqual(app.db.getSetting('product_tasks'), [], '멈춘 작업은 다시 시작하지 않음');
+    mock.state.naver.gate.release();
+    mock.state.naver.gate = null;
+    w = await idle();
+    let job = w.done.find((j) => j.storeId === naver.id);
+    assert.equal(job.stopped, true);
+    assert.ok(job.ok >= 3 && job.ok <= 6, `${job.ok}개 하고 멈춤 (보내 둔 것까지만)`);
+    const deleted = job.ok;
+
+    // 서버가 다시 시작되면: 저장돼 있던 작업을 이어받아 남은 것만 (꺼지기 전에 지운 상품은 다시 안 보내고 '성공'에 넣음)
+    const remain = (await call('GET', `/api/products?store=${naver.id}`)).candidates.filter((c) => ids.includes(c.id)).length;
+    assert.equal(remain, 12 - deleted);
+    const now = new Date().toISOString();
+    app.db.setSetting('product_tasks', [{ id: 'resume01', storeId: naver.id, type: 'delete', label: '삭제', months: 12, picked: true, ids, addedAt: now, startedAt: now }]);
+    const { ProductService } = require('../src/products');
+    const svc2 = new ProductService({ db: app.db, products: app.products.products, sync: app.sync });
+    assert.equal(svc2.work().paused, true, '서버가 다 뜰 때까지 기다림');
+    assert.equal(svc2.resume(), 1);
+    await wait(async () => svc2.latest && !svc2.latest.running);
+    job = svc2.jobView(svc2.latest);
+    assert.deepEqual([job.resumed, job.total, job.ok, job.skipped, job.error], [true, 12, 12, 0, null]);
+    assert.equal(ids.length - deleted, remain);
+    assert.equal(new Set(mock.state.naver.calls.productDelete).size, mock.state.naver.calls.productDelete.length, '같은 상품을 두 번 지우지 않음');
+    assert.deepEqual(app.db.getSetting('product_tasks'), []);
+
+    // 여러 스토어를 통째로 한 번에: 쿠팡은 1년 기록이 없어 6개월로, 11번가는 삭제가 없어 빠짐
+    const sent = [];
+    app.products.notifier = { send: async (m) => sent.push(m) };
+    for (let i = 13; i <= 15; i++) mock.state.naver.products.push(nvp(9100 + i, `정리할 상품 ${i}`));
+    app.db.run('UPDATE products SET fetched_at = ? WHERE store_id = ?', new Date(Date.now() - 7 * 3600000).toISOString(), naver.id);
+    const ov = (await call('GET', '/api/products/overview?months=12')).stores;
+    assert.deepEqual(ov.map((s) => s.id).sort(), [naver.id, coupang.id, eleven.id].sort());
+    assert.equal(ov.find((s) => s.id === naver.id).coverage.ok, true);
+    const ovC = ov.find((s) => s.id === coupang.id);
+    assert.ok(ovC.coverage.limited);
+    assert.equal(ovC.six.ok, true);
+    assert.equal(ovC.six.unsold, 3);
+    assert.deepEqual(ov.find((s) => s.id === eleven.id).actions.delete, null);
+    const stopsBefore = mock.state.coupang.calls.itemStop.length;
+    res = await call('POST', '/api/products/bulk', { action: 'delete', storeIds: [naver.id, coupang.id, eleven.id], months: 12, fallback6: true });
+    assert.deepEqual(res.added.map((a) => [a.storeId, a.months]), [[naver.id, 12], [coupang.id, 6]]);
+    assert.equal(res.skipped.length, 1);
+    assert.match(res.skipped[0].reason, /삭제할 수 없어요/);
+    assert.match((await call('POST', '/api/products/bulk', { action: 'delete', storeIds: [naver.id], months: 12 })).skipped[0].reason, /이미 통째로/);
+    w = await idle();
+    // 목록이 오래돼(6시간 넘음) 새로 불러온 뒤 그때 안 팔린 상품 전부 (새로 올라온 13~15 포함)
+    r = await call('GET', `/api/products?store=${naver.id}`);
+    assert.equal(r.candidates.length, 0);
+    assert.ok(['9113', '9114', '9115'].every((k) => mock.state.naver.calls.productDelete.includes(k)));
+    assert.equal(w.done.find((j) => j.storeId === naver.id).all, true);
+    // 쿠팡: 오더허브에서 판매중지한 상품이라 옵션 판매중지 없이 바로 삭제
+    assert.equal(mock.state.coupang.calls.itemStop.length, stopsBefore);
+    assert.ok(['5003', '5101', '5102'].every((k) => mock.state.coupang.calls.productDelete.includes(k)));
+    // 끝나면 스토어마다 휴대폰 알림
+    assert.equal(sent.length, 2);
+    assert.ok(sent.every((m) => m.type === 'product' && /삭제 끝났어요/.test(m.title) && m.url === '/#/products'));
+    assert.match(sent.at(-1).body, /맡긴 작업을 모두 마쳤어요/);
+
+    // 판매 기록이 모자란 스토어를 통째로 맡기면 지난 주문부터 불러온 뒤 정리
+    const est = JSON.parse(app.db.get('SELECT state FROM stores WHERE id = ?', eleven.id).state);
+    est.coverageFrom = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+    app.db.run('UPDATE stores SET state = ? WHERE id = ?', JSON.stringify(est), eleven.id);
+    assert.equal((await call('GET', `/api/products?store=${eleven.id}`)).coverage.ok, false);
+    await assert.rejects(call('POST', '/api/products/action', { storeId: eleven.id, action: 'suspend', ids: [1] }), /판매 기록이/);
+    res = await call('POST', '/api/products/bulk', { action: 'suspend', storeIds: [eleven.id], months: 12 });
+    assert.equal(res.added[0].backfill, true);
+    w = await idle();
+    job = w.done.find((j) => j.storeId === eleven.id);
+    assert.equal(job.error, null, job.error);
+    assert.equal(app.sync.backfillState.storeId, eleven.id);
+    assert.equal(app.sync.backfillState.days, 372);
+    assert.ok(mock.state.eleven.calls.stopDisplay.includes('8800000002'));
+    assert.equal(mock.state.eleven.calls.stopDisplay.filter((k) => k === '8800000001').length, 1, '이미 판매중지한 상품은 다시 안 보냄');
+
+    // 연결이 끊기면 조금 뒤 한 번 더, 그래도 안 되면 멈췄다가 나중에(테스트는 30ms 뒤) 남은 것부터 다시
+    for (let i = 16; i <= 18; i++) mock.state.naver.products.push(nvp(9100 + i, `정리할 상품 ${i}`));
+    await call('POST', '/api/products/fetch', { storeId: naver.id });
+    await idle();
+    sent.length = 0;
+    mock.state.naver.dropProducts = 6;
+    await call('POST', '/api/products/bulk', { action: 'delete', storeIds: [naver.id], months: 12 });
+    w = await idle();
+    job = w.done.find((j) => j.storeId === naver.id);
+    assert.deepEqual([job.error, job.ok, mock.state.naver.dropProducts], [null, 3, 0]);
+    const ev = app.db.all("SELECT message FROM events WHERE type = 'product' ORDER BY id DESC LIMIT 6").map((e) => e.message);
+    assert.ok(ev.some((m) => /잠시 멈춤/.test(m) && /남은 것부터 다시/.test(m)), ev.join('\n'));
+    assert.equal(sent.length, 1, '다시 해서 끝났을 때만 알림');
+
+    // 전부 멈추기: 기다리는 작업은 취소, 진행 중인 작업은 멈춤
+    for (let i = 19; i <= 24; i++) mock.state.naver.products.push(nvp(9100 + i, `정리할 상품 ${i}`));
+    await call('POST', '/api/products/fetch', { storeId: naver.id });
+    await idle();
+    mock.state.naver.gate = makeGate();
+    await call('POST', '/api/products/bulk', { action: 'suspend', storeIds: [naver.id], months: 12 });
+    await call('POST', '/api/products/fetch', { storeId: naver.id });
+    w = (await call('POST', '/api/products/stop', { all: true })).work;
+    assert.equal(w.waiting.length, 0);
+    mock.state.naver.gate.release();
+    mock.state.naver.gate = null;
+    w = await idle();
+    assert.equal(w.done.find((j) => j.storeId === naver.id).stopped, true);
+    // 끝난 작업 결과 지우기
+    w = (await call('POST', '/api/products/done/clear', {})).work;
+    assert.equal(w.done.length, 0);
+  });
+
+  await t.test('상품 작업을 맡겨 두고 자리를 비워도: 마켓 점검이면 멈췄다 이어서 · 권한 오류면 바로 중단 · 한 상품만 안 되면 넘어감 · 주문 수집이 멈춰 있으면 안 지움', async () => {
+    const wait = async (fn, n = 800) => {
+      for (let i = 0; i < n; i++) {
+        const v = await fn();
+        if (v) return v;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      throw new Error('시간 초과');
+    };
+    const work = async () => (await call('GET', '/api/products/job')).work;
+    const idle = () => wait(async () => {
+      const w = await work();
+      return !w.running.length && !w.waiting.length ? w : null;
+    });
+    const nst = mock.state.naver;
+    const naver = (await call('GET', '/api/stores')).stores.find((s) => s.type === 'naver');
+    const old = '2025-01-10T10:00:00.000+09:00';
+    const add = async (from, to) => {
+      for (let no = from; no <= to; no++) nst.products.push({ originProductNo: no, channelProducts: [{ originProductNo: no, channelProductNo: no + 100000, name: `상품 ${no}`, statusType: 'SALE', regDate: old, salePrice: 1000, stockQuantity: 1 }] });
+      await call('POST', '/api/products/fetch', { storeId: naver.id });
+      await idle();
+      const c = (await call('GET', `/api/products?store=${naver.id}`)).candidates;
+      return c.filter((x) => Number(x.key) >= from && Number(x.key) <= to).map((x) => x.id);
+    };
+    const sent = [];
+    app.products.notifier = { send: async (m) => sent.push(m) };
+    const RETRY = app.products.sync.config.productRetryMs;
+    await call('POST', '/api/products/done/clear', {});
+
+    // 1) 하는 중에 마켓 시스템 점검(503): 남은 상품을 '실패'로 쌓지 않고 멈췄다가, 점검이 끝나면 남은 것부터. 결과는 합쳐서
+    let ids = await add(9201, 9220);
+    app.products.sync.config.productRetryMs = 60000; // 저절로 다시 하지 않게 (여기선 [지금 다시]로)
+    nst.gate = makeGate(5); // 다섯 개는 바로 되고 그다음부터 붙잡힘
+    await call('POST', '/api/products/action', { storeId: naver.id, action: 'delete', ids });
+    await wait(async () => ((await work()).running[0]?.done || 0) >= 5);
+    app.products.sync.config.productRetryMs = 20; // 바로 한 번 더 보내 보는 간격은 짧게
+    nst.productDown = true;
+    nst.gate.release();
+    nst.gate = null;
+    let w = await wait(async () => {
+      const x = await work();
+      return x.waiting[0]?.retryAt || (!x.running.length && !x.waiting.length) ? x : null;
+    });
+    // 점검 중에는 여러 번 다시 해도 실패로 남지 않음 (맨 뒤로 돌려가며)
+    const paused = w.waiting[0] || w.running[0];
+    assert.ok(paused, '점검 중에는 끝나지 않고 기다림');
+    assert.ok(w.done.every((d) => d.type !== 'delete'), '멈춘 동안은 끝난 작업에 없음');
+    app.products.sync.config.productRetryMs = 60000;
+    w = await wait(async () => {
+      const x = await work();
+      return x.waiting[0]?.retryAt && Date.parse(x.waiting[0].retryAt) - Date.now() > 5000 ? x : null;
+    });
+    assert.ok(w.waiting[0].done >= 5 && w.waiting[0].done < 20, `${w.waiting[0].done}개 하고 멈춤`);
+    assert.equal(w.waiting[0].total, 20);
+    assert.ok(w.waiting[0].reason, '왜 멈췄는지 보임');
+    // 멈춘 동안 서버가 다시 시작돼도: 남은 상품과 지금까지의 결과가 저장돼 있음
+    const saved = app.db.getSetting('product_tasks')[0];
+    assert.equal(saved.ids.length, 20 - w.waiting[0].done);
+    assert.equal(saved.total, 20);
+    assert.equal(sent.length, 0, '다시 할 거라 알림은 아직');
+    // 점검 끝 → [지금 다시]
+    nst.productDown = false;
+    app.products.sync.config.productRetryMs = RETRY;
+    await call('POST', '/api/products/queue/now', { id: w.waiting[0].id });
+    w = await idle();
+    let job = w.done[0];
+    assert.deepEqual([job.type, job.total, job.done, job.ok + job.failedCount, job.left, job.error], ['delete', 20, 20, 20, 0, null]);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].title, /삭제 끝났어요/);
+
+    // 2) 권한이 없으면(403): 만 개를 다 보내 보지 않고 바로 중단하고 이유를 알림. 남은 상품은 실패로 안 침
+    ids = await add(9301, 9330);
+    sent.length = 0;
+    nst.productCalls = 0;
+    nst.productDenied = true;
+    await call('POST', '/api/products/action', { storeId: naver.id, action: 'suspend', ids });
+    w = await idle();
+    job = w.done[0];
+    assert.match(job.error, /상품 API 권한이 없습니다/);
+    assert.deepEqual([job.ok, job.failedCount, job.left], [0, 0, 30]);
+    assert.ok(nst.productCalls <= 6, `${nst.productCalls}번만 보내고 멈춤`);
+    assert.match(sent[0].title, /중단됐어요/);
+    assert.match(sent[0].body, /못 한 것 30개/);
+    nst.productDenied = false;
+
+    // 3) 한 상품만 계속 응답이 없으면(504): 나머지는 다 하고, 그 상품은 세 번 해 본 뒤 실패로
+    nst.productTimeoutKeys = new Set(['9305']);
+    await call('POST', '/api/products/action', { storeId: naver.id, action: 'suspend', ids });
+    w = await idle();
+    job = w.done[0];
+    assert.deepEqual([job.ok, job.failedCount, job.left, job.error], [29, 1, 0, null]);
+    assert.equal(job.failed[0].name, '상품 9305');
+    nst.productTimeoutKeys = null;
+    // 같은 스토어의 앞 결과도 그대로 남아 있음 (삭제 → 판매중지 중단 → 판매중지)
+    assert.deepEqual(w.done.filter((d) => d.storeId === naver.id && d.type !== 'fetch').map((d) => d.type), ['suspend', 'suspend', 'delete']);
+    // 서버가 다시 시작돼도 결과를 볼 수 있음
+    const { ProductService } = require('../src/products');
+    const svc2 = new ProductService({ db: app.db, products: app.products.products, sync: app.sync });
+    assert.equal(svc2.work().done[0].id, job.id);
+
+    // 4) 이 스토어의 주문 수집이 6시간 넘게 멈춰 있으면: 그 사이 팔렸는지 몰라서 지우지 않고 기다림 → 수집되면 이어서
+    const okAt = app.db.get('SELECT last_success_at AS at FROM stores WHERE id = ?', naver.id).at;
+    app.db.run('UPDATE stores SET last_success_at = ? WHERE id = ?', new Date(Date.now() - 7 * 3600000).toISOString(), naver.id);
+    app.products.sync.config.productRetryMs = 60000;
+    nst.productCalls = 0;
+    await call('POST', '/api/products/action', { storeId: naver.id, action: 'delete', ids: ids.slice(0, 5) });
+    w = await wait(async () => {
+      const x = await work();
+      return x.waiting[0]?.retryAt ? x : null;
+    });
+    assert.match(w.waiting[0].reason, /주문 수집이 6시간 넘게 안 돼서/);
+    assert.equal(nst.productCalls, 0, '마켓에 아무것도 안 보냄');
+    app.db.run('UPDATE stores SET last_success_at = ? WHERE id = ?', okAt, naver.id);
+    app.products.sync.config.productRetryMs = RETRY;
+    await call('POST', '/api/products/queue/now', { id: w.waiting[0].id });
+    w = await idle();
+    assert.deepEqual([w.done[0].type, w.done[0].ok, w.done[0].error], ['delete', 5, null]);
+
+    // 상품 한 개만 맡겨도 (동시에 하는 일꾼 수보다 적은 개수)
+    for (const n of [1, 2]) {
+      await call('POST', '/api/products/action', { storeId: naver.id, action: 'delete', ids: ids.slice(5 + n * 2, 5 + n * 3) });
+      w = await idle();
+      assert.deepEqual([w.done[0].total, w.done[0].ok, w.done[0].error], [n, n, null]);
+    }
+
+    // 실제 마켓 응답으로: 지워졌는데 답만 못 받은 상품(다시 보내면 404)은 성공, 인증 서버가 잠깐 안 되는 것(500)은 키 문제가 아니라 잠시 멈춤
+    ids = await add(9401, 9406);
+    nst.dropAfterDelete = 1;
+    await call('POST', '/api/products/action', { storeId: naver.id, action: 'delete', ids: ids.slice(0, 3) });
+    w = await idle();
+    assert.deepEqual([w.done[0].ok, w.done[0].failedCount, w.done[0].skipped, w.done[0].error], [3, 0, 0, null]);
+    app.products.sync.config.productRetryMs = 3000;
+    nst.tokens.clear();
+    nst.tokenDown = true;
+    await call('POST', '/api/products/action', { storeId: naver.id, action: 'delete', ids: ids.slice(3) });
+    w = await wait(async () => {
+      const x = await work();
+      return x.waiting[0]?.retryAt || x.done[0]?.error ? x : null;
+    });
+    assert.match(w.waiting[0].reason, /인증 서버 오류/);
+    nst.tokenDown = false;
+    app.products.sync.config.productRetryMs = RETRY;
+    await call('POST', '/api/products/queue/now', { id: w.waiting[0].id });
+    w = await idle();
+    assert.deepEqual([w.done[0].ok, w.done[0].failedCount, w.done[0].error], [3, 0, null]);
+
+    // 쿠팡: 윙에서 이미 삭제한 상품은 실패가 아니라 '이미 없어짐'
+    const cp = mock.state.coupang;
+    const coupang = (await call('GET', '/api/stores')).stores.find((s) => s.type === 'coupang');
+    for (const no of [5901, 5902]) cp.products.push({ sellerProductId: no, sellerProductName: `쿠팡 상품 ${no}`, statusName: '승인완료', createdAt: '2025-02-01T10:00:00', items: [{ vendorItemId: 890000 + no, name: '기본' }] });
+    await call('POST', '/api/products/fetch', { storeId: coupang.id });
+    await idle();
+    const cids = (await call('GET', `/api/products?store=${coupang.id}&months=6`)).candidates.filter((x) => ['5901', '5902'].includes(x.key)).map((x) => x.id);
+    assert.equal(cids.length, 2);
+    cp.products.find((p) => p.sellerProductId === 5902).statusName = '상품삭제';
+    await call('POST', '/api/products/action', { storeId: coupang.id, action: 'delete', ids: cids, months: 6 });
+    w = await idle();
+    assert.deepEqual([w.done[0].ok, w.done[0].skipped, w.done[0].failedCount, w.done[0].error], [1, 1, 0, null]);
+    cp.products = cp.products.filter((p) => ![5901, 5902].includes(p.sellerProductId));
+
+    // 5) 11번가 스토어끼리는 같은 중계 서버를 쓰니 합쳐서 한 빠르기로 (둘이 동시에 몰려 접속이 막히지 않게). 스마트스토어는 스토어마다 따로
+    const { getConnector } = require('../src/connectors');
+    const conf = { productPerSec: null };
+    const lim = (type) => app.products.limiterFor(getConnector(type), conf);
+    assert.equal(lim('elevenst'), lim('elevenst'));
+    assert.equal(lim('lotteon'), lim('lotteon'));
+    assert.notEqual(lim('elevenst'), lim('lotteon'));
+    assert.notEqual(lim('naver'), lim('naver'));
+    app.products.limiters.clear();
   });
 
   await t.test('수집 오류 알림은 한 번만, 복구되면 정상화 알림', async () => {

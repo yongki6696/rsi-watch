@@ -218,6 +218,21 @@ function maintenanceError(label, status) {
   return Object.assign(new Error(`${iGa(label)} 지금 시스템 점검 중입니다 (HTTP ${status}). 점검이 끝나면 자동으로 다시 수집하고, 그동안 들어온 주문도 그때 함께 가져옵니다.`), { status, maintenance: true });
 }
 
+// 그 요청(상품) 탓이 아닌 오류인지 - 한꺼번에 많이 처리할 때 전부 '실패'로 쌓지 않게
+//   'later' 잠시 뒤 다시 하면 될 것 (연결 끊김·시스템 점검·마켓 과부하) / 'auth' 키·권한·IP 문제라 고쳐야 되는 것 / '' 그 요청만의 문제
+function troubleOf(e) {
+  const s = Number(e?.httpStatus ?? e?.status) || 0;
+  if (e?.network || e?.maintenance || [429, 502, 503, 504].includes(s)) return 'later';
+  if (e?.auth || s === 401 || s === 403) return 'auth';
+  return '';
+}
+
+// 상품 하나가 안 된 것을 결과로. again: 마켓 서버 오류(HTTP 500 등)라 그 상품 탓인지 알 수 없어 나중에 다시 해 볼 것
+function itemFailure(key, e) {
+  const s = Number(e?.httpStatus ?? e?.status) || 0;
+  return { key, message: e.message, ...(s >= 500 && !e.answered ? { again: true } : {}) };
+}
+
 function decodeText(buffer, headers, fallbackCharset = 'utf-8') {
   const ct = headers?.get?.('content-type') || '';
   const m = ct.match(/charset=([^;]+)/i);
@@ -236,4 +251,4 @@ function decodeText(buffer, headers, fallbackCharset = 'utf-8') {
   }
 }
 
-module.exports = { request, requestRaw, openTunnel, parseProxy, parseJsonBig, stringifyBig, BIG, decodeText, htmlNotice, maintenanceError };
+module.exports = { request, requestRaw, openTunnel, parseProxy, parseJsonBig, stringifyBig, BIG, decodeText, htmlNotice, maintenanceError, troubleOf, itemFailure };

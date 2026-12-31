@@ -402,6 +402,8 @@ async function handleLotteon(state, req, res, url) {
     state.lotteon.calls.statusChange.push(body);
     const lst = Array.isArray(body.spdLst) ? body.spdLst : [];
     if (!lst.length) return send(200, { returnCode: '9000', message: 'spdLst 필수' });
+    // 한 번에 보낼 수 있는 개수를 넘으면 요청 전체 실패 (실제 최대 개수는 문서를 못 구해 모름)
+    if (state.lotteon.statusMax && lst.length > state.lotteon.statusMax) return send(200, { returnCode: '9000', message: `최대 ${state.lotteon.statusMax}건까지 요청할 수 있습니다` });
     const data = lst.map((x) => {
       if (x.trGrpCd !== 'SR' || x.trNo !== LOTTEON.trNo) return { spdNo: x.spdNo, resultCode: '9001', resultMessage: '거래처번호 불일치' };
       if (!['SALE', 'SOUT', 'STP', 'END'].includes(x.slStatCd)) return { spdNo: x.spdNo, resultCode: '9000', resultMessage: '판매상태 코드 오류' };
@@ -411,6 +413,8 @@ async function handleLotteon(state, req, res, url) {
       pd.slStatCd = x.slStatCd;
       return { spdNo: x.spdNo, resultCode: '0000', resultMessage: '정상' };
     });
+    // 상품별 결과 없이 성공만 알려주는 경우
+    if (state.lotteon.statusNoRows) return send(200, { returnCode: '0000', message: '정상' });
     return send(200, { returnCode: '0000', message: '정상', data });
   }
   // 판매자 문의 (apiNo 179): 거래처번호 불필요, 접수일(yyyymmdd) / 없으면 '조회된 데이터가 없습니다' 오류 / deny 면 403

@@ -3,7 +3,7 @@
 // 인증: CEA HMAC-SHA256  message = signedDate + METHOD + path + query
 // 주문 수집: 발주서 목록(ordersheets) ACCEPT(결제완료) / INSTRUCT(상품준비중) …
 const crypto = require('node:crypto');
-const { request, parseJsonBig, stringifyBig, BIG, htmlNotice, maintenanceError } = require('./http');
+const { request, parseJsonBig, stringifyBig, BIG, htmlNotice, maintenanceError, troubleOf, itemFailure } = require('./http');
 const { kstDate, kstDateWindows, toIso, toInt, str, chunk, sleep } = require('../util');
 const { courierCode } = require('../couriers');
 const { COUPANG_FAULT, faultFromText, money } = require('../claims');
@@ -55,6 +55,7 @@ function friendlyError(status, body, text) {
 const vendorPath = (v, vendorId) => `/v2/providers/openapi/apis/api/${v}/vendors/${encodeURIComponent(vendorId)}`;
 
 async function api(ctx, method, path, { query, body } = {}, attempt = 0) {
+  if (ctx.limiter) await ctx.limiter(); // 상품 정리: 호출 속도 조절
   const { accessKey, secretKey } = ctx.creds;
   if (!accessKey || !secretKey || !ctx.creds.vendorId) throw new Error('업체코드, Access Key, Secret Key를 모두 입력해주세요');
   const qs = buildQuery(query);
@@ -74,6 +75,7 @@ async function api(ctx, method, path, { query, body } = {}, attempt = 0) {
     json = text ? parseJsonBig(text) : null;
   } catch {}
   if (res.status === 429 && attempt < 3) {
+    ctx.limiter?.slow?.(1200);
     await sleep(1200 * (attempt + 1));
     return api(ctx, method, path, { query, body }, attempt + 1);
   }
@@ -346,6 +348,9 @@ const meta = {
   answerable: true, // 오더허브에서 답변 (답변자 = Wing 로그인 아이디)
   backfill: true,
   orderHistoryDays: ORDER_HISTORY_DAYS, // 지난 주문은 최근 180일까지만 받을 수 있음
+  // 안 팔린 상품 정리 속도: 쿠팡은 업체코드(vendorId)마다 모든 API 를 합쳐 초당 5번까지 (넘으면 429)
+  //   → 주문 수집 몫을 남기고 초당 4번, 3개 상품을 동시에
+  productSpeed: { perSec: 4, concurrency: 3 },
   sellerCenter: 'https://wing.coupang.com/',
   fields: [
     { key: 'vendorId', label: '업체코드 (Vendor ID)', placeholder: '예) A00012345', required: true },
@@ -558,7 +563,7 @@ const SP = '/v2/providers/seller_api/apis/api/v1/marketplace';
 async function fetchProducts(ctx, { onProgress } = {}) {
   const out = [];
   let nextToken = '';
-  for (let page = 0; page < 300; page++) {
+  for (let page = 0; page < 1000; page++) {
     const r = await api(ctx, 'GET', `${SP}/seller-products`, { query: { vendorId: ctx.creds.vendorId, nextToken, maxPerPage: 100 } });
     const list = Array.isArray(r?.data) ? r.data : [];
     for (const p of list) {
@@ -586,11 +591,12 @@ async function fetchProducts(ctx, { onProgress } = {}) {
 // 등록상품의 옵션(vendorItemId) 전부 판매중지 - 쿠팡은 옵션 단위로만 판매중지됨
 async function stopAllItems(ctx, sellerProductId) {
   const r = await api(ctx, 'GET', `${SP}/seller-products/${encodeURIComponent(sellerProductId)}`);
+  if (/상품삭제/.test(str(r?.data?.statusName)) || str(r?.data?.status) === 'DELETED') throw Object.assign(new Error('쿠팡에서 이미 삭제된 상품이에요'), { gone: true });
   const items = Array.isArray(r?.data?.items) ? r.data.items : [];
   const vids = items.map((it) => str(it.vendorItemId)).filter(Boolean);
   for (const vid of vids) {
     await api(ctx, 'PUT', `${SP}/vendor-items/${encodeURIComponent(vid)}/sales/stop`);
-    await sleep(ctx.config.productGapMs ?? 200);
+    if (!ctx.limiter) await sleep(ctx.config.productGapMs ?? 200); // 속도 조절이 있으면 거기서 간격을 둠
   }
   return vids.length;
 }
@@ -599,26 +605,40 @@ async function stopAllItems(ctx, sellerProductId) {
 async function productAction(ctx, products, action) {
   const ok = [];
   const failed = [];
+  const gone = []; // 마켓에 이미 없는 상품
   for (const p of products) {
     try {
       if (action === 'suspend') {
         const n = await stopAllItems(ctx, p.key);
         if (!n) throw new Error('판매 중인 옵션이 없습니다 (승인 전 상품일 수 있어요)');
       } else {
-        try {
-          await stopAllItems(ctx, p.key);
-        } catch (e) {
-          if (e.network) throw e; // 승인 전 상품은 옵션번호가 없어도 바로 삭제 가능
+        let deleted = false;
+        // 오더허브에서 판매중지한 상품은 옵션이 이미 다 판매중지라 바로 삭제 (호출 1번). 안 되면 아래처럼 다시
+        if (p.suspended) {
+          try {
+            await api(ctx, 'DELETE', `${SP}/seller-products/${encodeURIComponent(p.key)}`);
+            deleted = true;
+          } catch (e) {
+            if (troubleOf(e)) throw e;
+          }
         }
-        await api(ctx, 'DELETE', `${SP}/seller-products/${encodeURIComponent(p.key)}`);
+        if (!deleted) {
+          try {
+            await stopAllItems(ctx, p.key);
+          } catch (e) {
+            if (e.gone || troubleOf(e)) throw e; // 그 밖에는 그냥 삭제해 봄: 승인 전 상품은 옵션번호가 없어도 바로 삭제 가능
+          }
+          await api(ctx, 'DELETE', `${SP}/seller-products/${encodeURIComponent(p.key)}`);
+        }
       }
       ok.push(p.key);
     } catch (e) {
-      if (e.network) throw e;
-      failed.push({ key: p.key, message: e.message });
+      if (troubleOf(e)) return { ok, failed, gone, error: e }; // 마켓·연결·권한 문제는 상품 탓이 아님
+      if (e.gone) gone.push(p.key);
+      else failed.push(itemFailure(p.key, e));
     }
   }
-  return { ok, failed };
+  return { ok, failed, gone };
 }
 
 // 상품별 고객문의 (답변은 Wing 에서)

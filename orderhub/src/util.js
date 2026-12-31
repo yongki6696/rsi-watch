@@ -114,6 +114,23 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+// 마켓 API 호출 속도 조절: 호출을 시작하는 간격을 일정하게 (초당 perSec 번 이하).
+//   동시에 여러 개가 진행 중이어도 시작은 차례로. 마켓이 429(호출이 너무 많음)를 주면 slow() 로 잠깐 더 쉼
+function rateLimiter(perSec) {
+  const gap = 1000 / perSec;
+  let next = 0;
+  const take = async () => {
+    const now = Date.now();
+    const at = Math.max(now, next);
+    next = at + gap;
+    if (at > now) await sleep(at - now);
+  };
+  take.slow = (ms = 1000) => {
+    next = Math.max(next, Date.now()) + ms;
+  };
+  return take;
+}
+
 // 전화번호 하이픈 정리 (01012345678 -> 010-1234-5678)
 function formatPhone(v) {
   const s = str(v);
@@ -164,6 +181,7 @@ module.exports = {
   str,
   chunk,
   sleep,
+  rateLimiter,
   formatPhone,
   won,
   mask,

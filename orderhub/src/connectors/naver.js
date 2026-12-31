@@ -3,7 +3,7 @@
 // 인증: client_secret_sign = base64(bcrypt(clientId + "_" + timestamp, clientSecret))
 // 주문 수집: 변경 상품 주문 내역(last-changed-statuses) → 상품 주문 상세(query)
 const bcrypt = require('bcryptjs');
-const { request, parseJsonBig } = require('./http');
+const { request, parseJsonBig, troubleOf, itemFailure } = require('./http');
 const { kstIso, toIso, toInt, str, chunk, sleep } = require('../util');
 const { courierCode } = require('../couriers');
 const { naverReason } = require('../claims');
@@ -84,13 +84,18 @@ async function getToken(ctx, force = false) {
   try {
     body = parseJsonBig(text);
   } catch {}
-  if (!res.ok || !body?.access_token) throw new Error(friendlyError(res.status, body, text.slice(0, 200)));
+  if (!res.ok || !body?.access_token) {
+    // 인증 서버가 잠깐 안 되는 것(5xx·429)은 키 문제가 아니라 조금 뒤 다시 하면 되는 것
+    const down = res.status >= 500 || res.status === 429;
+    throw Object.assign(new Error(friendlyError(res.status, body, text.slice(0, 200))), down ? { httpStatus: 503 } : { httpStatus: res.status, auth: true });
+  }
   const token = body.access_token;
   tokenCache.set(clientId, { token, expiresAt: Date.now() + (Number(body.expires_in) || 10800) * 1000 });
   return token;
 }
 
 async function api(ctx, method, path, { query, body } = {}, attempt = 0) {
+  if (ctx.limiter) await ctx.limiter(); // 상품 정리: 호출 속도 조절
   const token = await getToken(ctx, attempt > 0 && attempt < 2);
   const url = new URL(baseUrl(ctx) + path);
   for (const [k, v] of Object.entries(query || {})) {
@@ -115,10 +120,11 @@ async function api(ctx, method, path, { query, body } = {}, attempt = 0) {
     return api(ctx, method, path, { query, body }, 1);
   }
   if (res.status === 429 && attempt < 3) {
+    ctx.limiter?.slow?.(1000);
     await sleep(1000 * (attempt + 1));
     return api(ctx, method, path, { query, body }, attempt + 2);
   }
-  if (!res.ok) throw new Error(friendlyError(res.status, json, text.slice(0, 300)));
+  if (!res.ok) throw Object.assign(new Error(friendlyError(res.status, json, text.slice(0, 300))), { httpStatus: res.status, apiCode: str(json?.code) });
   return json;
 }
 
@@ -294,11 +300,12 @@ function productApiError(e) {
 
 async function fetchProducts(ctx, { onProgress } = {}) {
   const out = [];
-  for (let page = 1; page <= 200; page++) {
+  for (let page = 1; page <= 1000; page++) {
     let r;
     try {
       r = await api(ctx, 'POST', '/v1/products/search', { body: { productStatusTypes: Object.keys(PRODUCT_STATUS), page, size: 100, orderType: 'NO' } });
     } catch (e) {
+      if (page > 200 && !troubleOf(e)) break; // 아주 뒤쪽 페이지를 안 주면 받은 데까지만 (2만 개 넘는 스토어)
       throw productApiError(e);
     }
     const contents = r?.contents || [];
@@ -330,16 +337,20 @@ async function fetchProducts(ctx, { onProgress } = {}) {
 async function productAction(ctx, products, action) {
   const ok = [];
   const failed = [];
+  const gone = []; // 마켓에 이미 없는 상품
   for (const p of products) {
     try {
       if (action === 'suspend') await api(ctx, 'PUT', `/v1/products/origin-products/${encodeURIComponent(p.key)}/change-status`, { body: { statusType: 'SUSPENSION' } });
       else await api(ctx, 'DELETE', `/v2/products/origin-products/${encodeURIComponent(p.key)}`);
       ok.push(p.key);
     } catch (e) {
-      failed.push({ key: p.key, message: productApiError(e).message });
+      if (troubleOf(e)) return { ok, failed, gone, error: productApiError(e) }; // 마켓·연결·권한 문제는 상품 탓이 아님 → 여기서 멈추고 알림
+      // 404: 그 번호의 상품이 없음 (GW.* 는 상품이 아니라 API 주소 쪽 문제)
+      if (e.httpStatus === 404 && !/^GW\./i.test(e.apiCode)) gone.push(p.key);
+      else failed.push(itemFailure(p.key, productApiError(e)));
     }
   }
-  return { ok, failed };
+  return { ok, failed, gone };
 }
 
 const meta = {
@@ -351,6 +362,9 @@ const meta = {
   inquiries: true, // 고객/상품 문의 수집
   answerable: true, // 오더허브에서 답변 가능
   backfill: true, // 지난 주문 불러오기 지원
+  // 안 팔린 상품 정리 속도: 커머스API 는 '내 스토어 애플리케이션'에 API 마다 초당 2번까지 허용
+  //   (판매상태 변경·상품 삭제는 주문 API 와 따로 셈) → 초당 1.9번, 응답을 기다리는 동안 다음 상품도 보내게 3개까지 동시에
+  productSpeed: { perSec: 1.9, concurrency: 3 },
   sellerCenter: 'https://sell.smartstore.naver.com/',
   fields: [
     { key: 'clientId', label: '애플리케이션 ID', placeholder: '예) 7dMvteboKNHwyRremLXXXX', required: true },

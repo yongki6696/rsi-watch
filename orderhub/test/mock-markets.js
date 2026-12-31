@@ -123,6 +123,15 @@ function naverChange(state, productOrderId, at = new Date()) {
   });
 }
 
+// 시험에서 순서를 정확히 맞추려고: 처음 after 번은 바로 처리하고, 그다음 요청은 release() 할 때까지 붙잡아 둠
+//   (몇 ms 늦추는 방식은 컴퓨터가 바쁘면 순서가 바뀜)
+function makeGate(after = 0) {
+  let release;
+  const opened = new Promise((r) => (release = r));
+  let n = 0;
+  return { pass: () => (++n > after ? opened : null), release };
+}
+
 async function handleNaver(state, req, res, url) {
   const send = (status, obj) => {
     res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -130,6 +139,7 @@ async function handleNaver(state, req, res, url) {
   };
   const path = url.pathname.replace('/external', '');
   if (path === '/v1/oauth2/token' && req.method === 'POST') {
+    if (state.naver.tokenDown) return send(500, { code: 'INTERNAL_SERVER_ERROR', message: '인증 서버 오류' });
     const form = new URLSearchParams(await readBody(req));
     const ts = Number(form.get('timestamp'));
     if (form.get('client_id') !== NAVER.clientId) return send(400, { code: 'BadRequest', message: 'invalid client_id' });
@@ -190,7 +200,24 @@ async function handleNaver(state, req, res, url) {
     const contents = all.slice((body.page - 1) * body.size, body.page * body.size);
     return send(200, { contents, page: body.page, size: body.size, totalElements: all.length, totalPages: Math.max(1, Math.ceil(all.length / body.size)) });
   }
-  // 판매 상태 변경 / 원상품 삭제
+  // 판매 상태 변경 / 원상품 삭제: 느리게(productDelayMs) · 붙잡아 두기(gate) · 동시 요청 수 기록(maxInFlight) · 연결 끊기(dropProducts 번)
+  if (/^\/v1\/products\/origin-products\/\d+\/change-status$|^\/v2\/products\/origin-products\/\d+$/.test(path) && ['PUT', 'DELETE'].includes(req.method)) {
+    if (state.naver.dropProducts > 0) {
+      state.naver.dropProducts--;
+      req.socket.destroy();
+      return;
+    }
+    // 시스템 점검(503) · 상품 권한 없음(403) · 어떤 상품만 응답 없음(504)
+    state.naver.productCalls = (state.naver.productCalls || 0) + 1;
+    if (state.naver.productDown) return send(503, { code: 'SERVICE_UNAVAILABLE', message: '서비스 점검 중입니다' });
+    if (state.naver.productDenied) return send(403, { code: 'GW.AUTHZ', message: '요청을 보낼 권한이 없습니다' });
+    if (state.naver.productTimeoutKeys?.has((path.match(/origin-products\/(\d+)/) || [])[1])) return send(504, { code: 'TIMEOUT', message: 'Gateway Timeout' });
+    state.naver.inFlight = (state.naver.inFlight || 0) + 1;
+    state.naver.maxInFlight = Math.max(state.naver.maxInFlight || 0, state.naver.inFlight);
+    if (state.naver.productDelayMs) await new Promise((r) => setTimeout(r, state.naver.productDelayMs));
+    await state.naver.gate?.pass();
+    state.naver.inFlight--;
+  }
   let pm;
   if ((pm = path.match(/^\/v1\/products\/origin-products\/(\d+)\/change-status$/)) && req.method === 'PUT') {
     const body = JSON.parse((await readBody(req)) || '{}');
@@ -205,6 +232,12 @@ async function handleNaver(state, req, res, url) {
     const i = state.naver.products.findIndex((x) => String(x.originProductNo) === pm[1]);
     if (i < 0) return send(404, { code: 'NotFound', message: '상품 없음' });
     state.naver.products.splice(i, 1);
+    // 지우기는 했는데 답을 보내기 전에 연결이 끊김
+    if (state.naver.dropAfterDelete > 0) {
+      state.naver.dropAfterDelete--;
+      req.socket.destroy();
+      return;
+    }
     res.writeHead(204);
     return res.end();
   }
@@ -435,14 +468,15 @@ async function handleCoupang(state, req, res, url) {
     return send(200, { code: 'SUCCESS', message: '', nextToken: next, data: page });
   }
   if ((m = url.pathname.match(/^\/v2\/providers\/seller_api\/apis\/api\/v1\/marketplace\/seller-products\/(\d+)$/))) {
+    await state.coupang.gate?.pass();
     const p = state.coupang.products.find((x) => String(x.sellerProductId) === m[1]);
     if (req.method === 'GET') {
       if (!p) return send(404, { code: 'ERROR', message: '상품 없음' });
-      return send(200, { code: 'SUCCESS', data: { sellerProductId: p.sellerProductId, items: p.items.map((it) => ({ vendorItemId: it.vendorItemId, itemName: it.name })) } });
+      return send(200, { code: 'SUCCESS', data: { sellerProductId: p.sellerProductId, statusName: p.statusName, items: p.items.map((it) => ({ vendorItemId: it.vendorItemId, itemName: it.name })) } });
     }
     if (req.method === 'DELETE') {
       state.coupang.calls.productDelete.push(m[1]);
-      if (!p) return send(400, { code: 'ERROR', message: '상품 없음' });
+      if (!p || p.statusName === '상품삭제') return send(400, { code: 'ERROR', message: '상품 없음' });
       if (p.items.some((it) => !it.stopped)) return send(400, { code: 'ERROR', message: '판매중인 옵션이 있어 삭제할 수 없습니다' });
       state.coupang.products.splice(state.coupang.products.indexOf(p), 1);
       return send(200, { code: 'SUCCESS', message: '삭제되었습니다' });
@@ -778,4 +812,4 @@ function startMock() {
   });
 }
 
-module.exports = { startMock, naverAddOrder, naverChange, coupangAddSheet, elevenAddOrder, NAVER, COUPANG, ELEVEN };
+module.exports = { startMock, naverAddOrder, naverChange, coupangAddSheet, elevenAddOrder, NAVER, COUPANG, ELEVEN, makeGate };

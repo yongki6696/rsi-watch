@@ -36,7 +36,7 @@ function createApp(cfg = config) {
   const sync = new SyncEngine({ db, secrets, config: cfg, notifier, orders, inquiries });
   const actions = new Actions({ db, orders, sync });
   sync.actions = actions;
-  const products = new ProductService({ db, products: new ProductStore(db), sync });
+  const products = new ProductService({ db, products: new ProductStore(db), sync, notifier });
 
   const router = new Router();
   const app = { db, secrets, auth, orders, inquiries, sales, notifier, sync, actions, products, config: cfg, router };
@@ -116,10 +116,15 @@ if (require.main === module) {
     if (ip) console.log(`  📌 마켓 API에 등록할 서버 공인 IP: ${ip}`);
     console.log('');
     app.sync.start();
+    // 서버가 다시 시작되기 전에 맡겨 둔 상품 정리 작업을 이어서 (자동 업데이트로 재시작돼도 끝까지)
+    const resumed = app.products.resume();
+    if (resumed) console.log(`  🧹 맡겨 둔 상품 정리 작업 ${resumed}개를 이어서 합니다.`);
   });
   const shutdown = () => {
     app.sync.stop();
-    server.close(() => {
+    const saved = app.products.close().catch(() => {}); // 하던 상품 정리는 어디까지 했는지 저장하고 (다시 켜지면 이어서)
+    server.close(async () => {
+      await saved;
       app.db.close();
       process.exit(0);
     });

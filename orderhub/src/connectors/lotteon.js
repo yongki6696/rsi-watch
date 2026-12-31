@@ -11,7 +11,7 @@
 // 발주확인/발송처리: 배송상태 통보 SellerDeliveryProgressStateInform (apiNo 137) - 12 상품준비 / 13 발송완료(+택배사·송장)
 // ※ 주문정보 조회(getOrderList)는 일반 판매자 키로는 403(접근 거부)이라 쓰지 않음
 // 문의: 상품 Q&A (apiNo 99) + 판매자 문의 (apiNo 179) - 답변은 스토어센터에서
-const { request, requestRaw, parseJsonBig, htmlNotice, maintenanceError } = require('./http');
+const { request, requestRaw, parseJsonBig, htmlNotice, maintenanceError, troubleOf, itemFailure } = require('./http');
 const { pick, findArray, findCustomsCode, shape } = require('./fields');
 const { kstParts, toIso, toInt, str, sleep } = require('../util');
 const { courierCode } = require('../couriers');
@@ -151,6 +151,7 @@ function headerHint(res) {
 }
 
 async function api(ctx, path, body) {
+  if (ctx.limiter) await ctx.limiter(); // 상품 정리: 호출 속도 조절
   const key = str(ctx.creds?.apiKey);
   if (!key) throw new Error('롯데ON OpenAPI 인증키를 입력해주세요');
   const headers = {
@@ -761,22 +762,66 @@ async function fetchProducts(ctx, { onProgress } = {}) {
   return [...out.values()];
 }
 
+// 여러 상품을 한 번에 보냄 (spdLst). 롯데ON 이 상품마다 결과를 돌려줄 때만 한꺼번에 처리된 걸로 봄.
+//   요청 전체가 실패하면(한 번에 보낼 수 있는 개수를 넘었거나 한 상품 때문에) 반씩 나눠 다시 보내고, 끝까지 안 되면 한 개씩.
+//   상품별 결과 없이 성공만 오면 한꺼번에 처리됐는지 알 수 없어서 그 거래처는 그 뒤로 한 개씩 보냄
+const STATUS_PATH = '/v1/openapi/product/v1/product/status/change';
+const singleOnly = new Set(); // 거래처번호: 상품별 결과를 안 줘서 한 개씩 보내야 하는 곳
+
 async function changeProductStatus(ctx, products, slStatCd, label) {
   const tr = trInfo(ctx);
   const ok = [];
   const failed = [];
-  for (const p of products) {
+  const codeOf = (row) => (row ? str(pick(row, ['resultCode', 'rsltCd', 'returnCode'])) : '');
+  const rowError = (row) => {
+    const rc = codeOf(row);
+    return rc && !OK_CODES.includes(rc.toUpperCase()) ? `롯데ON ${label} 실패 [${rc}] ${str(pick(row, ['resultMessage', 'rsltMsg', 'message']))}`.trim() : null;
+  };
+  const one = async (p) => {
     try {
-      const json = await api(ctx, '/v1/openapi/product/v1/product/status/change', { spdLst: [{ ...tr, lrtrNo: '', spdNo: String(p.key), slStatCd }] });
+      const json = await api(ctx, STATUS_PATH, { spdLst: [{ ...tr, lrtrNo: '', spdNo: String(p.key), slStatCd }] });
       const rows = findArray(json?.data, ['spdLst', 'rsltList']);
-      const row = rows.find((r) => str(r.spdNo) === String(p.key)) || rows[0];
-      const rc = row ? str(pick(row, ['resultCode', 'rsltCd', 'returnCode'])) : '';
-      if (rc && !OK_CODES.includes(rc.toUpperCase())) throw new Error(`롯데ON ${label} 실패 [${rc}] ${str(pick(row, ['resultMessage', 'rsltMsg', 'message']))}`.trim());
+      const err = rowError(rows.find((r) => str(r.spdNo) === String(p.key)) || rows[0]);
+      if (err) throw new Error(err);
       ok.push(p.key);
     } catch (e) {
-      if (e.network) throw e;
-      failed.push({ key: p.key, message: e.message });
+      if (troubleOf(e)) throw e;
+      failed.push(itemFailure(p.key, e));
     }
+  };
+  const many = async (list) => {
+    if (list.length === 1 || singleOnly.has(tr.trNo)) {
+      for (const p of list) await one(p);
+      return;
+    }
+    let json = null;
+    try {
+      json = await api(ctx, STATUS_PATH, { spdLst: list.map((p) => ({ ...tr, lrtrNo: '', spdNo: String(p.key), slStatCd })) });
+    } catch (e) {
+      if (troubleOf(e)) throw e; // 마켓·연결·권한 문제면 나눠 보내도 똑같음
+    }
+    if (json) {
+      const byNo = new Map(findArray(json.data, ['spdLst', 'rsltList']).map((r) => [str(r.spdNo), r]));
+      if (list.every((p) => codeOf(byNo.get(String(p.key))))) {
+        for (const p of list) {
+          const err = rowError(byNo.get(String(p.key)));
+          if (err) failed.push({ key: p.key, message: err });
+          else ok.push(p.key);
+        }
+        return;
+      }
+      singleOnly.add(tr.trNo); // 성공은 했는데 상품별 결과 코드가 없음 → 이 묶음과 그 뒤는 한 개씩 (이미 바뀐 상품은 다시 보내도 그대로)
+      for (const p of list) await one(p);
+      return;
+    }
+    const half = Math.ceil(list.length / 2);
+    await many(list.slice(0, half));
+    await many(list.slice(half));
+  };
+  try {
+    await many(products);
+  } catch (e) {
+    return { ok, failed, error: e }; // 마켓·연결·권한 문제: 여기까지 된 것은 그대로 알려줌
   }
   return { ok, failed };
 }
@@ -792,6 +837,8 @@ module.exports = {
   backfill: true,
   backfillMaxDays: 372,
   deleteLabel: '판매종료',
+  // 안 팔린 상품 정리 속도: 판매상태 변경은 50개씩 한 번에, 초당 2번까지 (롯데ON 앞단 보안이 접속 IP 로 봐서 롯데ON 스토어끼리 합쳐서)
+  productSpeed: { perSec: 2, concurrency: 1, batch: 50, shared: true },
   productGuide: '롯데ON은 상품 삭제가 없어서 삭제 대신 \'판매종료\'로 처리해요 (판매종료는 되돌릴 수 없어요). 판매중지는 스토어센터에서 다시 판매로 바꿀 수 있어요.',
   sellerCenter: 'https://store.lotteon.com/',
   fields: [

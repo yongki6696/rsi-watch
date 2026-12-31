@@ -72,6 +72,7 @@ test('G마켓·옥션·롯데ON: 수집 → 알림 → 주문확인 → 발송�
     esmOrderIntervalMs: 0,
     esmProductGapMs: 0,
     productGapMs: 0,
+    productPerSec: 0,
     disableScheduler: true,
   });
   const server = http.createServer(app.handler);
@@ -499,9 +500,10 @@ test('G마켓·옥션·롯데ON: 수집 → 알림 → 주문확인 → 발송�
       }
       throw new Error('시간 초과');
     };
+    // 맡긴 작업이 다 끝날 때까지 기다렸다가 마지막 작업 결과
     const waitJob = () => wait(async () => {
-      const j = (await call('GET', '/api/products/job')).job;
-      return j && !j.running ? j : null;
+      const w = (await call('GET', '/api/products/job')).work;
+      return !w.running.length && !w.waiting.length && w.latest && !w.latest.running ? w.latest : null;
     });
     const waitBackfill = () => wait(async () => {
       const b = (await call('GET', '/api/sales/backfill')).backfill;
@@ -640,5 +642,36 @@ test('G마켓·옥션·롯데ON: 수집 → 알림 → 주문확인 → 발송�
     assert.equal(mock.state.lotteon.products.find((x) => x.spdNo === 'LP1000000002').slStatCd, 'END');
     r = await call('GET', `/api/products?store=${l.id}`);
     assert.deepEqual(r.candidates.map((c) => c.key), ['LP1000000001']);
+
+    // 여러 상품을 한 번에 보냄 (spdLst). 롯데ON 이 상품마다 결과를 줄 때만 한꺼번에 된 걸로 봄
+    for (let i = 1; i <= 5; i++) mock.state.lotteon.products.push({ spdNo: `LP200000000${i}`, spdNm: `롯데ON 묶음 ${i}`, slStatCd: 'SALE', regDttm: '20250110100000' });
+    await call('POST', '/api/products/fetch', { storeId: l.id });
+    await waitJob();
+    r = await call('GET', `/api/products?store=${l.id}`);
+    const bids = r.candidates.filter((c) => c.name.startsWith('롯데ON 묶음')).map((c) => c.id);
+    assert.equal(bids.length, 5);
+    const sc = mock.state.lotteon.calls.statusChange;
+    let before = sc.length;
+    await call('POST', '/api/products/action', { storeId: l.id, action: 'suspend', ids: bids.slice(0, 3) });
+    job = await waitJob();
+    assert.equal(job.ok, 3, JSON.stringify(job.failed));
+    assert.deepEqual(sc.slice(before).map((c) => c.spdLst.length), [3], '세 개를 한 번에');
+    // 한 번에 보낼 수 있는 개수를 넘어 요청 전체가 실패하면 반씩 나눠 다시
+    mock.state.lotteon.statusMax = 1;
+    before = sc.length;
+    await call('POST', '/api/products/action', { storeId: l.id, action: 'delete', ids: bids.slice(0, 2) });
+    job = await waitJob();
+    assert.equal(job.ok, 2, JSON.stringify(job.failed));
+    assert.deepEqual(sc.slice(before).map((c) => c.spdLst.length), [2, 1, 1]);
+    assert.equal(mock.state.lotteon.products.find((x) => x.spdNo === 'LP2000000001').slStatCd, 'END');
+    mock.state.lotteon.statusMax = 0;
+    // 상품별 결과 없이 성공만 오면 한꺼번에 됐는지 알 수 없어 한 개씩 다시 (그 뒤로도 한 개씩)
+    mock.state.lotteon.statusNoRows = true;
+    before = sc.length;
+    await call('POST', '/api/products/action', { storeId: l.id, action: 'suspend', ids: bids.slice(3, 5) });
+    job = await waitJob();
+    assert.equal(job.ok, 2, JSON.stringify(job.failed));
+    assert.deepEqual(sc.slice(before).map((c) => c.spdLst.length), [2, 1, 1]);
+    mock.state.lotteon.statusNoRows = false;
   });
 });

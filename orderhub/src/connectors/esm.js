@@ -3,7 +3,7 @@
 // 인증: JWT(HS256) 헤더 kid=ESM+ 마스터ID, 페이로드 ssi="G:판매자ID" 또는 "A:판매자ID", aud=sa.esmplus.com
 // 주문조회(RequestOrders)는 판매자 ID별 5초당 1회 제한 → 호출 간격을 자동으로 맞춘다
 const crypto = require('node:crypto');
-const { request, parseJsonBig, stringifyBig, BIG } = require('./http');
+const { request, parseJsonBig, stringifyBig, BIG, troubleOf, itemFailure } = require('./http');
 const { pick, findArray, findCustomsCode, shape } = require('./fields');
 const { kstDate, kstDateWindows, toIso, toInt, str, sleep } = require('../util');
 const { courierCode } = require('../couriers');
@@ -256,7 +256,7 @@ function makeConnector(type) {
     const out = [];
     const seen = new Set();
     let got = 0;
-    for (let page = 1; page <= 400; page++) {
+    for (let page = 1; page <= 1000; page++) {
       if (page > 1) await sleep(ctx.config.esmProductGapMs ?? 3200);
       const r = await searchGoods(ctx, { query: { siteId: [site.siteType], siteSellerId: [c.sellerId] }, pageIndex: page, pageSize: 500, sortField: 0, sortOrder: 0 });
       const items = findArray(r, ['items', 'Items']);
@@ -329,8 +329,8 @@ function makeConnector(type) {
         }
         ok.push(p.key);
       } catch (e) {
-        if (e.network) throw e;
-        failed.push({ key: p.key, message: e.message });
+        if (troubleOf(e)) return { ok, failed, error: e }; // 마켓·연결·권한 문제는 상품 탓이 아님
+        failed.push(itemFailure(p.key, e));
       }
     }
     return { ok, failed };
@@ -456,6 +456,8 @@ function makeConnector(type) {
     backfill: true,
     backfillMaxDays: 372,
     linkedType: type === 'gmarket' ? 'auction' : 'gmarket', // 한 상품을 두 사이트에 같이 올릴 수 있음
+    // 상품 정리 작업 줄: 같은 ESM 마스터 계정의 G마켓·옥션은 호출 한도를 같이 써서 동시에 하지 않고 차례로
+    productLane: (ctx) => `esm:${str(ctx.creds?.masterId).toLowerCase()}`,
     productGuide: `G마켓·옥션은 판매중지 상태로 1개월이 지나면 ESM이 상품을 자동으로 삭제해요 (최근 3년 안에 상품평이 있는 상품은 제외). 판매중지는 ${site.label}에서만 멈춰요. ${otherSite.label}에도 같이 등록된 상품은 삭제하면 ${otherSite.label} 상품도 지워져서, 오더허브에 연결된 ${otherSite.label} 스토어에서도 안 팔린 경우에만 삭제해요.`,
     sellerCenter: 'https://www.esmplus.com/',
     fields: [
